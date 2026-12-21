@@ -36,6 +36,7 @@ import {
   nativePickColor,
   nativeShapeCommit,
   nativeShapePreview,
+  updateNativeLayer,
   type NativeFillReferMode,
   type NativeShapeParams,
 } from '../../utils/nativeEngineBridge';
@@ -340,6 +341,25 @@ export function useShapeAndFillTools({
   const upsertTextLayerRef = useRef(upsertTextLayer);
   upsertTextLayerRef.current = upsertTextLayer;
   const textDragRef = useRef<{ start: { x: number; y: number }; end: { x: number; y: number } } | null>(null);
+  const layersRef = useRef(layers);
+  layersRef.current = layers;
+
+  // Hide the edited text layer in the compositor: the overlay previews the text itself,
+  // and stale pixels (e.g. CSP's own rendering of an imported layer) must not show through.
+  const editingTextLayerId = textSession?.editingLayerId ?? null;
+  useEffect(() => {
+    const docId = documentStore.getActiveDocumentId();
+    if (!editingTextLayerId || !docId) return;
+    void updateNativeLayer(docId, editingTextLayerId, { visible: false, recordHistory: false }).catch(() => {});
+    return () => {
+      const layer = layersRef.current.find((l) => l.id === editingTextLayerId);
+      if (!layer) return;
+      void updateNativeLayer(docId, editingTextLayerId, {
+        visible: layer.visible,
+        recordHistory: false,
+      }).catch(() => {});
+    };
+  }, [editingTextLayerId]);
 
   const isPipetteSamplingRef = useRef<boolean>(false);
   const activePipettePointerIdRef = useRef<number | null>(null);
