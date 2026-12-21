@@ -126,6 +126,8 @@ pub struct AssembledLayer {
     pub layer_sub_color: Option<String>,
     pub tiles: Vec<RawTile>,
     pub mask: Option<RawMask>,
+    /// Panel polygons of a `frame-folder` layer.
+    pub comic_frames: Option<Vec<ink_engine::document::ComicFrame>>,
 }
 
 /// Complete parsed document ready for direct zero-copy hydration into `ink-engine`
