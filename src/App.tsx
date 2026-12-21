@@ -1371,7 +1371,12 @@ export function App() {
     drawing.flushPendingHistoryTasks();
     const dpi = dimensions.dpi ?? 600;
     const defaultFrame = createDefaultPageFrame('', dimensions.width, dimensions.height, dpi, 15);
-    const { folder, layerTreeDelta } = layerMgr.createFrameFolder([defaultFrame], undefined, true);
+    const { folder, layerTreeDelta } = layerMgr.createFrameFolder(
+      [defaultFrame],
+      undefined,
+      true,
+      t('New Frame Border Folder')
+    );
     drawing.pushHistoryStep(
       'frame',
       t('New Frame Border Folder'),
