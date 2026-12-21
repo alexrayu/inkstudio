@@ -154,7 +154,8 @@ export function useLayerSpecialLayers(
     (
       frames: ComicFrame[],
       customName?: string,
-      addInitialChildLayer = true
+      addInitialChildLayer = true,
+      historyLabel?: string
     ): CreateFrameFolderResult => {
       const beforeLayers = layersRef.current;
       const beforeActiveLayerId = activeLayerIdRef.current;
@@ -257,7 +258,10 @@ export function useLayerSpecialLayers(
 
       const docId = activeSessionIdRef.current;
       if (docId) {
-        void syncNativeLayers(docId, syncNext, afterActiveLayerId);
+        void syncNativeLayers(docId, syncNext, afterActiveLayerId, {
+          recordHistory: Boolean(historyLabel),
+          historyLabel,
+        });
       }
 
       const layerTreeDelta: LayerTreeDelta = {
@@ -279,7 +283,8 @@ export function useLayerSpecialLayers(
       cutStart: Point2D,
       cutEnd: Point2D,
       dpi = 600,
-      mode: FrameDivideMode = 'same-folder'
+      mode: FrameDivideMode = 'same-folder',
+      historyLabel?: string
     ): DivideFrameFolderActionResult => {
       const current = layersRef.current;
       const folderIdx = current.findIndex((l) => l.id === folderId && l.type === 'frame-folder');
@@ -294,6 +299,7 @@ export function useLayerSpecialLayers(
       const beforeFrames = cloneComicFrames(frames);
       const currentActiveId = activeLayerIdRef.current;
       const docId = activeSessionIdRef.current;
+      const historyOptions = { recordHistory: Boolean(historyLabel), historyLabel };
 
       if (mode === 'same-folder' || result.folderGroups.length < 2) {
         const nextFrames = result.frames.map((f) => ({ ...f, layerId: folder.id }));
@@ -303,7 +309,7 @@ export function useLayerSpecialLayers(
         layersRef.current = syncNext;
         setLayers(syncNext);
         if (docId) {
-          void syncNativeLayers(docId, syncNext, currentActiveId);
+          void syncNativeLayers(docId, syncNext, currentActiveId, historyOptions);
         }
         return {
           divided: true,
@@ -363,7 +369,7 @@ export function useLayerSpecialLayers(
           for (const pair of dupPairs) {
             await duplicateNativeLayer(docId, pair.srcId, pair.dstId, false);
           }
-          await syncNativeLayers(docId, syncNext, currentActiveId);
+          await syncNativeLayers(docId, syncNext, currentActiveId, historyOptions);
         })();
       }
 
