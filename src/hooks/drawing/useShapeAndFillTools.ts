@@ -179,6 +179,19 @@ export interface FrameDragPreview {
   end: Point2D;
 }
 
+/**
+ * The fill preview is drawn above every layer, so it takes the active layer's opacity to match
+ * what the commit will look like. The erase preview keeps the tool opacity.
+ */
+export function lassoPreviewOpacity(
+  toolOpacity: number | undefined,
+  layerOpacity: number | undefined,
+  isErase: boolean
+): number {
+  const tool = Math.max(0, Math.min(1, toolOpacity ?? 1));
+  return isErase ? tool : tool * Math.max(0, Math.min(1, layerOpacity ?? 1));
+}
+
 export interface LassoFillPreview {
   points: Point2D[];
   color: string;
@@ -341,6 +354,7 @@ export function useShapeAndFillTools({
   const activeLayerIdRef = useRef<string>(activeLayerId);
   activeLayerIdRef.current = activeLayerId;
   const lassoFillPointsRef = useRef<Array<{ x: number; y: number }>>([]);
+  const lassoFillLayerOpacityRef = useRef(1);
   const activeSmartFillModeRef = useRef<
     'lasso' | 'lasso-erase' | 'enclose-and-fill' | 'paint-unfilled' | null
   >(null);
@@ -1098,10 +1112,11 @@ export function useShapeAndFillTools({
           }
           activeSmartFillModeRef.current = fillSettings.method;
           lassoFillPointsRef.current = [pt];
+          lassoFillLayerOpacityRef.current = activeLayer.opacity;
           setLassoFillPreview({
             points: [pt],
             color: primaryColor,
-            opacity: Math.max(0, Math.min(1, fillSettings.opacity ?? 1)),
+            opacity: lassoPreviewOpacity(fillSettings.opacity, activeLayer.opacity, isEraseMode),
             isTransparentInk: isEraseMode,
             mode: fillSettings.method,
             brushSize:
@@ -1335,11 +1350,16 @@ export function useShapeAndFillTools({
             const curPts = lassoFillPointsRef.current;
             if (curPts.length === 0) return;
             const ts = useToolStore.getState();
+            const isErase = method === 'lasso-erase' || ts.isTransparentColor;
             setLassoFillPreview({
               points: [...curPts],
               color: ts.primaryColor,
-              opacity: Math.max(0, Math.min(1, ts.fillSettings.opacity ?? 1)),
-              isTransparentInk: method === 'lasso-erase' || ts.isTransparentColor,
+              opacity: lassoPreviewOpacity(
+                ts.fillSettings.opacity,
+                lassoFillLayerOpacityRef.current,
+                isErase
+              ),
+              isTransparentInk: isErase,
               mode: method,
               brushSize:
                 method === 'paint-unfilled'
