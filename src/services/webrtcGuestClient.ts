@@ -15,13 +15,17 @@ import {
   WebRtcTurnConfig,
 } from './webrtcHostHub';
 import {
+  computeP2pAuthProof,
   createSignalingClient,
+  extractDtlsFingerprint,
   ISignalingClient,
+  P2P_AUTH_MESSAGE_TYPE,
   SignalingEnvelope,
 } from './webrtcSignaling';
 
 export interface WebRtcGuestClientOptions {
   roomHash: string;
+  roomAuthKey: string;
   peerId: string;
   turnConfig?: WebRtcTurnConfig;
   customSignalingUrl?: string;
@@ -47,6 +51,7 @@ export class WebRtcGuestClient implements ICollabTransport {
   public readonly kind = 'webrtc-guest' as const;
 
   public readonly roomHash: string;
+  private readonly roomAuthKey: string;
   private readonly peerId: string;
   private readonly iceServers: RTCIceServer[];
   private readonly connectTimeoutMs: number;
@@ -62,6 +67,8 @@ export class WebRtcGuestClient implements ICollabTransport {
   private pendingIce: RTCIceCandidateInit[] = [];
   private localIceCandidates: NonNullable<SignalingEnvelope['candidate']>[] = [];
   private hostSignalingPeerId: string | null = null;
+  private offerDtlsFingerprint: string | null = null;
+  private answerDtlsFingerprint: string | null = null;
 
   private textHandlers = new Set<(text: string) => void>();
   private binaryHandlers = new Set<(data: ArrayBuffer) => void>();
@@ -78,6 +85,7 @@ export class WebRtcGuestClient implements ICollabTransport {
 
   constructor(options: WebRtcGuestClientOptions) {
     this.roomHash = options.roomHash;
+    this.roomAuthKey = options.roomAuthKey;
     this.peerId = options.peerId;
     this.iceServers = buildIceServers(options.turnConfig);
     this.connectTimeoutMs = options.connectTimeoutMs ?? 20_000;
@@ -224,6 +232,21 @@ export class WebRtcGuestClient implements ICollabTransport {
       }
 
       dc.onopen = () => {
+        if (!this.offerDtlsFingerprint || !this.answerDtlsFingerprint) {
+          settleReject(new Error('WebRTC session has no DTLS fingerprint to authenticate with'));
+          return;
+        }
+        // Join proof goes first on the ordered channel, ahead of any app message
+        this.sendText(
+          JSON.stringify({
+            type: P2P_AUTH_MESSAGE_TYPE,
+            proof: computeP2pAuthProof(
+              this.roomAuthKey,
+              this.offerDtlsFingerprint,
+              this.answerDtlsFingerprint
+            ),
+          })
+        );
         settleResolve();
       };
 
@@ -307,6 +330,7 @@ export class WebRtcGuestClient implements ICollabTransport {
             settleReject(new Error('Failed to generate WebRTC SDP offer'));
             return;
           }
+          this.offerDtlsFingerprint = extractDtlsFingerprint(initialSdp);
 
           const sendOffer = () => {
             if (this.closed || this.remoteDescSet) return;
@@ -353,6 +377,7 @@ export class WebRtcGuestClient implements ICollabTransport {
 
     if (env.type === 'answer' && env.sdp && !this.remoteDescSet) {
       this.hostSignalingPeerId = env.fromPeerId;
+      this.answerDtlsFingerprint = extractDtlsFingerprint(env.sdp);
       if (this.offerRetryTimer !== null) {
         clearInterval(this.offerRetryTimer);
         this.offerRetryTimer = null;

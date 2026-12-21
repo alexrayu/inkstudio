@@ -43,6 +43,7 @@ import {
 } from '../services/multiplayerService';
 import type { WebRtcTurnConfig } from '../services/webrtcHostHub';
 import {
+  computeRoomAuthKey,
   computeRoomTopicHash,
   generateP2pRoomCredentials,
   normalizeRoomCode,
@@ -1026,6 +1027,7 @@ export function useMultiplayer({
                 const { WebRtcGuestClient } = await import('../services/webrtcGuestClient');
                 const guestClient = new WebRtcGuestClient({
                   roomHash: targetParams.roomHash,
+                  roomAuthKey: computeRoomAuthKey(targetParams.roomCode, targetParams.roomSecret),
                   peerId: String(reconnectPeer.id),
                   customSignalingUrl,
                   turnConfig,
@@ -2417,6 +2419,7 @@ export function useMultiplayer({
         const { WebRtcHostHub } = await import('../services/webrtcHostHub');
         const hub = new WebRtcHostHub({
           roomHash: creds.roomHash,
+          roomAuthKey: creds.roomAuthKey,
           hostPeerId: String(hostPeer.id),
           customSignalingUrl,
           turnConfig,
@@ -2681,6 +2684,7 @@ export function useMultiplayer({
         const { WebRtcGuestClient } = await import('../services/webrtcGuestClient');
         const guestClient = new WebRtcGuestClient({
           roomHash,
+          roomAuthKey: computeRoomAuthKey(roomCode, roomSecret),
           peerId: String(guestPeer.id),
           customSignalingUrl,
           turnConfig,
