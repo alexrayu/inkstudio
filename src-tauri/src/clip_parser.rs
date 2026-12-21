@@ -5,6 +5,7 @@ use crate::doc_wire::{
 use flate2::read::{DeflateDecoder, ZlibDecoder};
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
+use ink_engine::document::{ComicFrame, Point2D};
 use rayon::prelude::*;
 use rusqlite::{config::DbConfig, types::Value, Connection, DatabaseName};
 use serde::Serialize;
@@ -1170,117 +1171,38 @@ fn parse_frame_vector_panels(data: &[u8]) -> Vec<FramePanel> {
     panels
 }
 
-/// Even-odd scanline fill sampled at pixel centers. Calls `span(y, x0, x1)` for each covered
-/// run `[x0, x1)` clipped to a `w` x `h` canvas.
-fn fill_polygon_spans(
-    points: &[(f64, f64)],
-    w: i32,
-    h: i32,
-    mut span: impl FnMut(usize, usize, usize),
-) {
-    if points.len() < 3 || w <= 0 || h <= 0 {
-        return;
-    }
-    let (min_y, max_y) = points.iter().fold((f64::MAX, f64::MIN), |(lo, hi), p| {
-        (lo.min(p.1), hi.max(p.1))
-    });
-    let y0 = (min_y.floor() as i32).max(0);
-    let y1 = (max_y.ceil() as i32).min(h);
-    let mut xs: Vec<f64> = Vec::new();
-    for y in y0..y1 {
-        let cy = y as f64 + 0.5;
-        xs.clear();
-        for i in 0..points.len() {
-            let (ax, ay) = points[i];
-            let (bx, by) = points[(i + 1) % points.len()];
-            if (ay <= cy) != (by <= cy) {
-                xs.push(ax + (cy - ay) * (bx - ax) / (by - ay));
-            }
-        }
-        xs.sort_by(|a, b| a.total_cmp(b));
-        for pair in xs.chunks_exact(2) {
-            let x0 = ((pair[0] - 0.5).ceil() as i32).clamp(0, w);
-            let x1 = ((pair[1] - 0.5).ceil() as i32).clamp(0, w);
-            if x0 < x1 {
-                span(y as usize, x0 as usize, x1 as usize);
-            }
-        }
-    }
-}
-
-/// Rasterizes panel interiors into a full-canvas grayscale folder mask (255 = revealed).
-fn fill_frame_panels_into_mask(
+/// Converts CSP panel outlines into native comic frames of the folder `folder_id`. CSP stores no
+/// gutters, so they take the app's manga defaults (MANGA_GUTTER_*_MM in src/utils/frameEngine.ts).
+fn frame_panels_to_comic_frames(
     panels: &[FramePanel],
-    ox: f64,
-    oy: f64,
-    gray: &mut [u8],
-    w: u32,
-    h: u32,
-) {
-    for panel in panels {
-        let pts: Vec<(f64, f64)> = panel
-            .points
-            .iter()
-            .map(|&(x, y)| (x + ox, y + oy))
-            .collect();
-        fill_polygon_spans(&pts, w as i32, h as i32, |y, x0, x1| {
-            let row = y * w as usize;
-            gray[row + x0..row + x1].fill(255);
-        });
-    }
-}
-
-/// Strokes panel outlines in opaque black into sparse document tiles. Each edge is a quad
-/// extended by half the line width at both ends, which closes square corners.
-fn stroke_frame_panels_into_tiles(
-    panels: &[FramePanel],
-    ox: f64,
-    oy: f64,
-    w: u32,
-    h: u32,
-    tile_map: &mut HashMap<(i32, i32), Vec<u8>>,
-) {
-    let ts = TILE_SIZE;
-    for panel in panels.iter().filter(|p| p.line_width > 0.0) {
-        let hw = panel.line_width / 2.0;
-        let n = panel.points.len();
-        for i in 0..n {
-            let (ax, ay) = (panel.points[i].0 + ox, panel.points[i].1 + oy);
-            let (bx, by) = (
-                panel.points[(i + 1) % n].0 + ox,
-                panel.points[(i + 1) % n].1 + oy,
-            );
-            let len = ((bx - ax).powi(2) + (by - ay).powi(2)).sqrt();
-            if len < f64::EPSILON {
-                continue;
-            }
-            let (dx, dy) = ((bx - ax) / len * hw, (by - ay) / len * hw);
-            let (nx, ny) = (-dy, dx);
-            let quad = [
-                (ax - dx + nx, ay - dy + ny),
-                (bx + dx + nx, by + dy + ny),
-                (bx + dx - nx, by + dy - ny),
-                (ax - dx - nx, ay - dy - ny),
-            ];
-            fill_polygon_spans(&quad, w as i32, h as i32, |y, x0, x1| {
-                let (ty, ly) = ((y / ts) as i32, y % ts);
-                let mut x = x0;
-                while x < x1 {
-                    let tx = x / ts;
-                    let run_end = x1.min((tx + 1) * ts);
-                    let tile = tile_map
-                        .entry((tx as i32, ty))
-                        .or_insert_with(|| vec![0u8; BYTES_32BIT]);
-                    let start = (ly * ts + x % ts) * 4;
-                    let stop = (ly * ts + (run_end - 1) % ts + 1) * 4;
-                    for px in tile[start..stop].chunks_exact_mut(4) {
-                        px.copy_from_slice(&[0, 0, 0, 255]);
-                    }
-                    x = run_end;
-                }
-            });
-        }
-    }
+    folder_id: &str,
+    (ox, oy): (f64, f64),
+    dpi: u32,
+) -> Vec<ComicFrame> {
+    let mm_to_px = |mm: f64| (mm * dpi as f64 / 25.4) as f32;
+    panels
+        .iter()
+        .enumerate()
+        .map(|(i, panel)| ComicFrame {
+            id: format!("{}-frame-{}", folder_id, i + 1),
+            layer_id: folder_id.to_string(),
+            polygon: panel
+                .points
+                .iter()
+                .map(|&(x, y)| Point2D {
+                    x: x + ox,
+                    y: y + oy,
+                })
+                .collect(),
+            border_width: panel.line_width as f32,
+            gutter_vertical: mm_to_px(3.0),
+            gutter_horizontal: mm_to_px(5.0),
+            clip_children: true,
+            fill_background: Some(false),
+            fill_color: None,
+            stroke_color: Some("#000000".to_string()),
+        })
+        .collect()
 }
 
 pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocumentAssembled, String> {
@@ -1713,9 +1635,9 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
 
         // Emit rasterized Comic Frame Border lines immediately ABOVE the frame folder so borders
         // render crisply on top of panel artwork without being clipped by the folder's inner mask.
-        // Without a stored border raster, the border is stroked from the panel vectors.
-        if is_folder {
-            if comic_frame_offscreen.is_some() || frame_panels.is_some() {
+        // Folders with readable panel vectors become native frame folders that draw their own borders.
+        if is_folder && frame_panels.is_none() {
+            if let Some(frame_off) = comic_frame_offscreen {
                 *seq += 1;
                 plans.push(LayerPlan {
                     id: format!("csp-frame-border-{}-{}", main_id, *seq),
@@ -1740,11 +1662,11 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
                     mask_enabled: false,
                     mask_linked: true,
                     mask_offscreen: None,
-                    frame_panels: if comic_frame_offscreen.is_some() { None } else { frame_panels },
-                    render_offscreen: comic_frame_offscreen,
+                    render_offscreen: Some(frame_off),
                     row,
                     is_bottom_most_root: false,
                     is_frame_border_overlay: true,
+                    frame_panels: None,
                     frame_origin: (base_ox, base_oy),
                 });
             }
@@ -1776,7 +1698,12 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
             mask_offset_y,
             mask_enabled,
             mask_linked,
-            mask_offscreen,
+            // Native frame folders clip by their panel polygons; the CSP panel mask is dropped
+            mask_offscreen: if frame_panels.is_some() {
+                None
+            } else {
+                mask_offscreen
+            },
             render_offscreen,
             row,
             is_bottom_most_root,
@@ -1944,9 +1871,6 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
                             gray[d0..d0 + (s1 - s0)].copy_from_slice(&mask_tile[s0..s1]);
                         }
                     }
-                } else if let Some(panels) = plan.frame_panels {
-                    let (ox, oy) = plan.frame_origin;
-                    fill_frame_panels_into_mask(panels, ox, oy, &mut gray, width, height);
                 }
 
                 RawMask {
@@ -1962,10 +1886,19 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
             });
 
             if plan.is_folder {
+                let comic_frames = plan
+                    .frame_panels
+                    .map(|p| frame_panels_to_comic_frames(p, &plan.id, plan.frame_origin, dpi));
                 return AssembledLayer {
+                    layer_type: if comic_frames.is_some() {
+                        "frame-folder"
+                    } else {
+                        "folder"
+                    }
+                    .to_string(),
+                    comic_frames,
                     id: plan.id,
                     name: plan.name,
-                    layer_type: "folder".to_string(),
                     visible: plan.visible,
                     opacity: plan.opacity,
                     blend_mode: plan.blend_mode,
@@ -2100,13 +2033,6 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
                 }
             }
 
-            if plan.is_frame_border_overlay {
-                if let Some(panels) = plan.frame_panels {
-                    let (ox, oy) = plan.frame_origin;
-                    stroke_frame_panels_into_tiles(panels, ox, oy, width, height, &mut tile_map);
-                }
-            }
-
             let tiles: Vec<RawTile> = tile_map
                 .into_iter()
                 .map(|((tx, ty), rgba)| RawTile { tx, ty, rgba })
@@ -2174,6 +2100,7 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
                 layer_sub_color,
                 tiles,
                 mask,
+                comic_frames: None,
             }
         })
         .collect();
@@ -6232,7 +6159,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn test_frame_folder_without_rasters_uses_panel_vectors() {
+    fn test_frame_folder_with_panel_vectors_imports_as_native_frame_folder() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             "
@@ -6290,33 +6217,26 @@ pub(crate) mod tests {
 
         let doc = parse_clip_assembled(&clip).expect("parse_clip_assembled failed");
         assert_eq!((doc.width, doc.height), (512, 256));
-        assert_eq!(doc.layers.len(), 2);
 
-        // Border stroked from vectors, centered on the outline, square corners closed
-        let border = &doc.layers[0];
-        assert_eq!(border.name, "Frame (Border)");
-        let px = |x: usize, y: usize| -> [u8; 4] {
-            border
-                .tiles
-                .iter()
-                .find(|t| t.tx == (x / TILE_SIZE) as i32 && t.ty == (y / TILE_SIZE) as i32)
-                .map(|t| {
-                    let i = ((y % TILE_SIZE) * TILE_SIZE + x % TILE_SIZE) * 4;
-                    t.rgba[i..i + 4].try_into().unwrap()
-                })
-                .unwrap_or([0; 4])
-        };
-        assert_eq!(px(100, 120), [0, 0, 0, 255]);
-        assert_eq!(px(97, 47), [0, 0, 0, 255]);
-        assert_eq!(px(200, 120)[3], 0);
-        assert_eq!(px(94, 120)[3], 0);
-
-        // Folder mask reveals panel interiors only
-        let mask = doc.layers[1].mask.as_ref().expect("frame folder mask");
-        assert!(mask.enabled);
-        assert_eq!(mask.gray[120 * 512 + 200], 255);
-        assert_eq!(mask.gray[20 * 512 + 50], 0);
-        assert_eq!(mask.gray[230 * 512 + 400], 0);
+        // One native frame folder: no raster border layer, no CSP panel mask
+        assert_eq!(doc.layers.len(), 1);
+        let folder = &doc.layers[0];
+        assert_eq!(folder.layer_type, "frame-folder");
+        assert!(folder.mask.is_none());
+        let frames = folder.comic_frames.as_ref().expect("comic frames");
+        assert_eq!(frames.len(), 1);
+        let f = &frames[0];
+        assert_eq!(f.layer_id, folder.id);
+        assert_eq!(
+            f.polygon.iter().map(|p| (p.x, p.y)).collect::<Vec<_>>(),
+            vec![(100.0, 50.0), (300.0, 50.0), (300.0, 200.0), (100.0, 200.0)]
+        );
+        assert_eq!(f.border_width, 6.0);
+        assert!(f.clip_children);
+        assert_eq!(f.fill_background, Some(false));
+        // App default gutters (3 mm / 5 mm) at 600 dpi
+        assert!((f.gutter_vertical - 70.866).abs() < 0.01);
+        assert!((f.gutter_horizontal - 118.11).abs() < 0.01);
     }
 
     #[test]
