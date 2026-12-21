@@ -7,6 +7,7 @@ import {
   WandSettings,
   FillSettings,
   TextSettings,
+  ComicFrame,
   FrameSettings,
   LiquifySettings,
   ShapeSettings,
@@ -99,7 +100,14 @@ export interface ToolStoreState {
   activePenPointCount: number;
   activePenClosed: boolean;
   activePenSelectedAnchor: number | null;
+  /** Style of the panel selected by the Frame tool's Edit mode. */
+  selectedFramePanel: SelectedFramePanelStyle | null;
 }
+
+export type SelectedFramePanelStyle = Pick<
+  ComicFrame,
+  'borderWidth' | 'strokeColor' | 'fillBackground' | 'fillColor'
+>;
 
 export const COLOR_HISTORY_STORAGE_KEY = 'ink_studio_color_history_v1';
 export const MAX_COLOR_HISTORY = 96;
@@ -379,6 +387,7 @@ const createInitialToolState = (): ToolStoreState => {
     activePenPointCount: 0,
     activePenClosed: false,
     activePenSelectedAnchor: null,
+    selectedFramePanel: null,
   };
 };
 
@@ -1413,6 +1422,10 @@ export const toolStoreActions = {
       activePenSelectedAnchor: selectedAnchor,
     });
   },
+
+  setSelectedFramePanel(style: SelectedFramePanelStyle | null): void {
+    useToolStore.setState({ selectedFramePanel: style });
+  },
 };
 
 export interface InteractiveToolActionsBridge {
@@ -1424,6 +1437,8 @@ export interface InteractiveToolActionsBridge {
   toggleClosePenPath?: () => void;
   deleteSelectedPenAnchor?: () => void;
   toggleSelectedPenAnchorSmooth?: () => void;
+  updateSelectedFramePanel?: (patch: Partial<SelectedFramePanelStyle>) => void;
+  deleteSelectedFramePanel?: () => void;
 }
 
 export const interactiveToolBridge: InteractiveToolActionsBridge = {};

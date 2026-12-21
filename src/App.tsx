@@ -47,6 +47,7 @@ import { updaterService } from './services/updaterService';
 import { useCanvasDrawing } from './hooks/useCanvasDrawing';
 import {
   PushHistoryStepFn,
+  useFrameEditTool,
   useGradientTool,
   usePenTool,
   useRetouchTool,
@@ -1045,6 +1046,18 @@ export function App() {
     deleteLayer: collab.handleDeleteLayer,
     updateLayerThumbnail: layerMgr.updateLayerThumbnail,
     pushHistoryStep: drawing.pushHistoryStep,
+    showToast,
+  });
+
+  // Frame tool Edit mode: reshape, move, extend, restyle and delete panels
+  const frameEditTools = useFrameEditTool({
+    dimensions,
+    layers: layerMgr.layers,
+    isLayerEffectivelyVisible: layerMgr.isLayerEffectivelyVisible,
+    zoomRef: nav.navigation.zoomRef,
+    getCanvasCoords,
+    flushPendingHistoryTasks: drawing.flushPendingHistoryTasks,
+    updateFrameFolders: layerMgr.updateFrameFolders,
     showToast,
   });
 
@@ -2197,6 +2210,7 @@ export function App() {
         return;
       }
 
+      if (tool === 'frame' && frameEditTools.handleFrameEditPointerDown(e, pt)) return;
       if (selectionTools.handleSelectionPointerDown(e, pt)) return;
       shapeFillTools.handleShapeFillPointerDown(e, pt);
     },
@@ -2208,6 +2222,7 @@ export function App() {
       gradientTools,
       retouchTools,
       penTools,
+      frameEditTools,
       shapeFillTools,
       collab.isConnected,
       collab.isReconnecting,
@@ -2249,10 +2264,20 @@ export function App() {
         penTools.handlePenPointerMove(e);
         return;
       }
+      if (tool === 'frame' && frameEditTools.handleFrameEditPointerMove(e)) return;
       if (shapeFillTools.handleShapeFillPointerMove(e)) return;
       selectionTools.handleSelectionPointerMove(getCanvasCoords(e));
     },
-    [drawing, gradientTools, retouchTools, penTools, shapeFillTools, selectionTools, getCanvasCoords]
+    [
+      drawing,
+      gradientTools,
+      retouchTools,
+      penTools,
+      frameEditTools,
+      shapeFillTools,
+      selectionTools,
+      getCanvasCoords,
+    ]
   );
 
   const handlePointerUp = useCallback(
@@ -2283,10 +2308,20 @@ export function App() {
         penTools.handlePenPointerUp(e);
         return;
       }
+      if (tool === 'frame' && frameEditTools.handleFrameEditPointerUp(e)) return;
       if (selectionTools.handleSelectionPointerUp(pt, e)) return;
       shapeFillTools.handleShapeFillPointerUp(e, pt);
     },
-    [drawing, gradientTools, retouchTools, penTools, getCanvasCoords, selectionTools, shapeFillTools]
+    [
+      drawing,
+      gradientTools,
+      retouchTools,
+      penTools,
+      frameEditTools,
+      getCanvasCoords,
+      selectionTools,
+      shapeFillTools,
+    ]
   );
 
   // Memoized Top Menu Bar Sections (independent of brush size & color)
@@ -2503,6 +2538,7 @@ export function App() {
       onDeleteText: shapeFillTools.handleDeleteText,
       onInsertRasterLayer: tonalActions.handleInsert3DRasterLayer,
       frameDragPreview: shapeFillTools.frameDragPreview,
+      frameEditOverlay: frameEditTools.frameEditOverlay,
       shapeDragPreview: shapeFillTools.shapeDragPreview,
       quickShapePreview: drawing.quickShapePreview,
       lassoFillPreview: shapeFillTools.lassoFillPreview,
@@ -2558,6 +2594,7 @@ export function App() {
       shapeFillTools.handleCancelText,
       shapeFillTools.handleDeleteText,
       shapeFillTools.frameDragPreview,
+      frameEditTools.frameEditOverlay,
       shapeFillTools.shapeDragPreview,
       shapeFillTools.lassoFillPreview,
       shapeFillTools.handleSampleColor,
