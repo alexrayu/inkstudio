@@ -12,6 +12,7 @@ import { divideFramesInFolder, Point2D } from '../../utils/frameEngine';
 import {
   duplicateNativeLayer,
   syncNativeLayers,
+  updateNativeLayer,
 } from '../../utils/nativeEngineBridge';
 import { syncVectorObjectLayerToGrid } from '../../utils/vectorLayerRenderer';
 import {
@@ -34,6 +35,17 @@ export interface DivideFrameFolderActionResult {
   divided: boolean;
   layerTreeDelta?: LayerTreeDelta;
   tileDeltas?: TileDelta[];
+}
+
+export interface FrameFolderUpdate {
+  folderId: string;
+  frames: ComicFrame[];
+}
+
+export interface UpdateFrameFoldersOptions {
+  historyLabel: string;
+  /** Merges consecutive updates with the same key into one undo step. */
+  coalesceKey?: string;
 }
 
 export function useLayerSpecialLayers(
@@ -376,6 +388,39 @@ export function useLayerSpecialLayers(
     [activeLayerIdRef, activeSessionIdRef, layersRef, setLayers]
   );
 
+  // Replaces the panels of one or more frame folders as a single undo step
+  const updateFrameFolders = useCallback(
+    (updates: FrameFolderUpdate[], options: UpdateFrameFoldersOptions): boolean => {
+      const byId = new Map(updates.map((u) => [u.folderId, u.frames]));
+      const current = layersRef.current;
+      if (!current.some((l) => l.type === 'frame-folder' && byId.has(l.id))) return false;
+      const next = current.map((l) => {
+        const frames = l.type === 'frame-folder' ? byId.get(l.id) : undefined;
+        return frames ? { ...l, comicFrames: cloneComicFrames(frames) } : l;
+      });
+      layersRef.current = next;
+      setLayers(next);
+
+      const docId = activeSessionIdRef.current;
+      if (!docId) return true;
+      if (updates.length === 1) {
+        void updateNativeLayer(docId, updates[0].folderId, {
+          comicFrames: updates[0].frames,
+          recordHistory: true,
+          historyLabel: options.historyLabel,
+          coalesceKey: options.coalesceKey,
+        });
+      } else {
+        void syncNativeLayers(docId, next, activeLayerIdRef.current, {
+          recordHistory: true,
+          historyLabel: options.historyLabel,
+        });
+      }
+      return true;
+    },
+    [activeLayerIdRef, activeSessionIdRef, layersRef, setLayers]
+  );
+
   const applyLayerTreeDelta = useCallback(
     (delta: LayerTreeDelta, direction: 'undo' | 'redo'): ApplyLayerTreeDeltaResult => {
       const syncResult = applyLayerTreeDeltaPure(
@@ -450,6 +495,7 @@ export function useLayerSpecialLayers(
     upsertTextLayer,
     createFrameFolder,
     divideFrameFolder,
+    updateFrameFolders,
     applyLayerTreeDelta,
     rasterizeLayer,
   };

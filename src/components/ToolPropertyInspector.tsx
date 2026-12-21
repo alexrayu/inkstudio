@@ -264,6 +264,7 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
     const fillSettings = useToolStore((s) => s.fillSettings);
     const textSettings = useToolStore((s) => s.textSettings);
     const frameSettings = useToolStore((s) => s.frameSettings);
+    const selectedFramePanel = useToolStore((s) => s.selectedFramePanel);
     const liquifySettings = useToolStore((s) => s.liquifySettings);
     const shapeSettings = useToolStore((s) => s.shapeSettings);
     const gradientSettings = useToolStore((s) => s.gradientSettings);
@@ -2508,10 +2509,82 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
               options={[
                 { value: 'create', label: t('Create') },
                 { value: 'divide', label: t('Divide') },
+                { value: 'edit', label: t('Edit') },
               ]}
             />
 
-            {frameMode === 'divide' ? (
+            {frameMode === 'edit' ? (
+              selectedFramePanel ? (
+                <div className="space-y-2.5">
+                  <CompactSlider
+                    label={t('Border Width')}
+                    valueLabel={`${selectedFramePanel.borderWidth}px`}
+                    min={0}
+                    max={100}
+                    value={selectedFramePanel.borderWidth}
+                    onChange={(v) =>
+                      interactiveToolBridge.updateSelectedFramePanel?.({ borderWidth: v })
+                    }
+                  />
+                  <label className="flex items-center justify-between text-[11px] text-ui-primary">
+                    <span>{t('Border Color')}</span>
+                    <input
+                      type="color"
+                      aria-label={t('Border Color')}
+                      value={selectedFramePanel.strokeColor || '#000000'}
+                      onChange={(e) =>
+                        interactiveToolBridge.updateSelectedFramePanel?.({
+                          strokeColor: e.target.value,
+                        })
+                      }
+                      className="w-6 h-5 bg-transparent cursor-pointer border border-ui-default rounded-ui-xs"
+                    />
+                  </label>
+                  <label className="flex items-center justify-between text-[11px] text-ui-primary cursor-pointer">
+                    <span>{t('Panel Fill')}</span>
+                    <input
+                      type="checkbox"
+                      checked={selectedFramePanel.fillBackground !== false}
+                      onChange={(e) =>
+                        interactiveToolBridge.updateSelectedFramePanel?.({
+                          fillBackground: e.target.checked,
+                        })
+                      }
+                      className="cursor-pointer"
+                    />
+                  </label>
+                  {selectedFramePanel.fillBackground !== false && (
+                    <label className="flex items-center justify-between text-[11px] text-ui-primary">
+                      <span>{t('Fill Color')}</span>
+                      <input
+                        type="color"
+                        aria-label={t('Fill Color')}
+                        value={selectedFramePanel.fillColor || '#ffffff'}
+                        onChange={(e) =>
+                          interactiveToolBridge.updateSelectedFramePanel?.({
+                            fillColor: e.target.value,
+                          })
+                        }
+                        className="w-6 h-5 bg-transparent cursor-pointer border border-ui-default rounded-ui-xs"
+                      />
+                    </label>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => interactiveToolBridge.deleteSelectedFramePanel?.()}
+                    className="w-full py-1 px-2 rounded-ui-xs text-[10px] cursor-pointer border border-ui-default text-ui-muted hover:text-ui-primary"
+                  >
+                    {t('Delete Panel')}
+                  </button>
+                </div>
+              ) : (
+                <p className="text-[10px] text-ui-muted leading-relaxed">
+                  {t(
+                    'Click a panel to select it. Drag its edges, corners or inside; click a yellow triangle to extend it to the next panel or the page edge.'
+                  )}
+                </p>
+              )
+            ) : frameMode === 'divide' ? (
               <div className="space-y-2.5">
                 <div className="text-[10px] text-ui-muted">{t('Divide Method')}</div>
                 <div className="grid grid-cols-1 gap-1 bg-ui-input border border-ui-subtle p-0.5 rounded-ui-sm">

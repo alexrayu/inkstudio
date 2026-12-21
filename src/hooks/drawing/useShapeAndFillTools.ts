@@ -1156,6 +1156,8 @@ export function useShapeAndFillTools({
           // Ignore
         }
         const mode = useToolStore.getState().frameSettings.mode ?? 'create';
+        // Edit mode is handled by useFrameEditTool
+        if (mode === 'edit') return true;
         frameStartRef.current = pt;
         setFrameDragPreview({ mode, start: pt, end: pt });
         return true;
@@ -1289,6 +1291,7 @@ export function useShapeAndFillTools({
 
       if (tool === 'frame' && frameStartRef.current) {
         const mode = useToolStore.getState().frameSettings.mode ?? 'create';
+        if (mode === 'edit') return true;
         const endPt = getCanvasCoords(e);
         scheduleDragPreviewFlush(() => {
           if (!frameStartRef.current) return;
