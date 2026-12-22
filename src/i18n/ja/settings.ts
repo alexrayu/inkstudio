@@ -644,6 +644,8 @@ export const JA_SETTINGS: TranslationDictionary = {
   'Section titles': 'セクション見出し',
   'Hints and captions': 'ヒントと補足',
   'Toolbar and panel icons': 'ツールバーとパネルのアイコン',
+  'Dialog Icons': 'ダイアログのアイコン',
+  'Icons in dialogs and prompts': 'ダイアログと確認画面のアイコン',
   'Selection and highlights': '選択とハイライト',
   'Panel and control outlines': 'パネルとコントロールの枠線',
   'Keyboard focus outline': 'キーボードフォーカスの枠線',
