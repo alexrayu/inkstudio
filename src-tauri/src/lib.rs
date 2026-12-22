@@ -18,6 +18,7 @@ mod native_engine;
 mod native_tools;
 mod os_hotkeys;
 mod project;
+mod project_clip_import;
 mod project_export;
 mod psd_parser;
 mod raster_journal;
@@ -183,7 +184,7 @@ fn legacy_sanitize_id(raw: &str) -> String {
 const ALLOWED_DOCUMENT_EXTS: &[&str] = &[
     "ink", "inkb", "psd", "psb", "clip", "csp", "lip", "sut", "png", "jpg", "jpeg", "webp", "bmp",
     "gif", "svg", "avif", "ico", "tif", "tiff", "glb", "gltf", "obj", "cls", "json", "inkproj",
-    "sora", // .sora: read-only legacy migrator
+    "cmc", "sora", // .sora: read-only legacy migrator
 ];
 
 const DIRECT_SAVE_ALLOWED_EXTS: &[&str] =
@@ -878,6 +879,40 @@ async fn project_reorder_pages(
     run_project_op(&app, &path, move |p| project::reorder_pages(p, &ids)).await
 }
 
+/// Converts a Clip Studio Paint multi-page work (`.cmc`) into a new comic project at `path`.
+#[tauri::command]
+async fn project_import_clip(
+    app: tauri::AppHandle,
+    source: String,
+    path: String,
+) -> Result<Option<project_clip_import::ImportedProject>, String> {
+    if !has_allowed_extension(Path::new(&source), &[project_clip_import::CLIP_WORK_EXT])
+        || !has_allowed_extension(Path::new(&path), &[project::PROJECT_EXT])
+    {
+        return Err("Not a Clip Studio Paint multi-page file".to_string());
+    }
+    let allowed_dirs = get_allowed_base_dirs(&app);
+    let (source, _) = validate_read_path(&source, &allowed_dirs).await?;
+    let target = validate_write_path(&path, &allowed_dirs).await?;
+    tokio::task::spawn_blocking(move || {
+        let Some((project_path, imported)) =
+            project_clip_import::run(&source, &target, |done, total| {
+                let _ = app.emit(
+                    project_clip_import::PROGRESS_EVENT,
+                    project_export::ExportProgress { done, total },
+                );
+            })?
+        else {
+            return Ok(None);
+        };
+        register_allowed_path(&project_path);
+        register_project_pages(&project_path)?;
+        Ok(Some(imported))
+    })
+    .await
+    .map_err(|e| format!("Project worker failed: {e}"))?
+}
+
 /// Exports pages of a comic project. Returns the path written, or nothing when canceled.
 #[tauri::command]
 async fn project_export(
@@ -903,6 +938,11 @@ async fn project_export(
         })
     })
     .await
+}
+
+#[tauri::command]
+fn project_import_cancel() {
+    project_clip_import::cancel();
 }
 
 #[tauri::command]
@@ -3617,6 +3657,8 @@ pub fn run() {
             write_allowed_file_binary,
             project_create,
             project_open,
+            project_import_clip,
+            project_import_cancel,
             project_set_layout,
             project_set_page_numbers,
             project_add_pages,

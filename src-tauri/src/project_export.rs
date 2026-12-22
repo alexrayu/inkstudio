@@ -164,7 +164,7 @@ fn export(
     render: impl Fn(Document, RectI32) -> Result<(u32, u32, Vec<u8>), String>,
     mut progress: impl FnMut(usize, usize),
 ) -> Result<Option<PathBuf>, String> {
-    let ExportPages { binding, guides, total, pages } = export_pages(project_path, ids)?;
+    let ExportPages { binding, page, total, pages } = export_pages(project_path, ids)?;
     if let Some(ExportPage { number, .. }) = pages.iter().find(|p| !is_regular_file(&p.path)) {
         return Err(format!("The file of page {number} is missing"));
     }
@@ -183,6 +183,7 @@ fn export(
             let doc = parse_ink_document(&bytes, doc_id, "page", 1)?;
             drop(bytes);
             let dims = doc.dimensions;
+            let guides = page.guides_for(&dims);
             let hard_edges = doc.color_mode == CanvasColorMode::Monochrome;
             let area = crop_rect(&dims, guides.as_ref(), options.crop)?;
             let (width, height, mut rgba) = render(doc, area)?;
@@ -706,8 +707,8 @@ impl PdfWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::project::tests::{ids, make, TempDir};
-    use crate::project::{open, ProjectSnapshot};
+    use crate::project::tests::{ids, make, spec, TempDir};
+    use crate::project::{open, PageSpec, ProjectSnapshot};
     use std::process::Command;
 
     fn options(container: Container, image: ImageType, crop: Crop) -> ExportOptions {
@@ -786,6 +787,38 @@ mod tests {
         assert_eq!(crop_rect(&small, Some(&guides), Crop::Trim).unwrap(), RectI32::new(0, 0, 60, 80));
         assert!(crop_rect(&dims, None, Crop::Trim).is_err());
         assert!(crop_rect(&dims, None, Crop::Paper).is_ok());
+    }
+
+    #[test]
+    fn crops_spreads_around_both_pages() {
+        let page = PageSpec {
+            guides: Some(PrintGuides {
+                trim_width_mm: 25.4,
+                trim_height_mm: 50.8,
+                bleed_mm: 2.54,
+                inner_width_mm: 12.7,
+                inner_height_mm: 25.4,
+            }),
+            width: 200,
+            height: 300,
+            dpi: 100,
+            ..spec()
+        };
+        // Page of 200 px with a trim width of 100 px. Every spread keeps 50 px at each outer edge.
+        let trim = |width, dpi, height| {
+            let dims = CanvasDimensions { width, height, dpi };
+            let guides = page.guides_for(&dims);
+            crop_rect(&dims, guides.as_ref(), Crop::Trim).unwrap()
+        };
+        assert_eq!(trim(200, 100, 300), RectI32::new(50, 50, 100, 200));
+        assert_eq!(trim(290, 100, 300), RectI32::new(95, 50, 100, 200));
+        assert_eq!(trim(300 + 1, 100, 300), RectI32::new(50, 50, 201, 200));
+        assert_eq!(trim(400, 100, 300), RectI32::new(50, 50, 300, 200));
+        // Pages can have another resolution than the project.
+        assert_eq!(trim(400, 200, 600), RectI32::new(100, 100, 200, 400));
+        assert_eq!(trim(800, 200, 600), RectI32::new(100, 100, 600, 400));
+        let spread = CanvasDimensions { width: 400, height: 300, dpi: 100 };
+        assert!(PageSpec { guides: None, ..page }.guides_for(&spread).is_none());
     }
 
     #[test]

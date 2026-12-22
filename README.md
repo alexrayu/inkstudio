@@ -72,7 +72,7 @@ Languages: English, Japanese, Spanish.
 
 | | |
 | --- | --- |
-| Opens | `.ink`, `.psd`, `.psb`, `.clip`, `.csp`, `.lip`, `.png`, `.jpg`, `.webp`, `.gif`, `.bmp`, `.svg` |
+| Opens | `.ink`, `.psd`, `.psb`, `.clip`, `.csp`, `.lip`, `.cmc`, `.png`, `.jpg`, `.webp`, `.gif`, `.bmp`, `.svg` |
 | Saves | `.ink`, `.psd`, `.psb`, `.png`, `.jpg`, `.webp` |
 | Brushes | `.inkb` (import and export), `.sut` (import) |
 | Palettes | `.cls`, `.png` |

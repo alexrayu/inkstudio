@@ -9,7 +9,13 @@ import { findPageIndexOfDocument, useProjectStore } from '../stores/useProjectSt
 import { CanvasDimensions } from '../types/editor';
 import { getCanvasToViewportMatrix } from '../utils/canvasUtils';
 import { mmToPixels } from '../utils/frameEngine';
-import { numberAlign, pageNumberText, placeNumber, renderNumberImage } from '../utils/pageNumbers';
+import {
+  guidesForPage,
+  numberAlign,
+  pageNumberText,
+  placeNumber,
+  renderNumberImage,
+} from '../utils/pageNumbers';
 
 export interface PrintGuidesOverlayProps {
   dimensions: CanvasDimensions;
@@ -27,7 +33,10 @@ export interface PrintGuidesOverlayProps {
  */
 export const PrintGuidesOverlay: React.FC<PrintGuidesOverlayProps> = React.memo(
   ({ dimensions, livePan, liveZoom, liveRotation, liveFlipX, liveFlipY, navigation }) => {
-    const guides = useProjectStore((s) => (s.showPrintGuides ? s.project?.page.guides : null));
+    const pageSpec = useProjectStore((s) => s.project?.page);
+    const showPrintGuides = useProjectStore((s) => s.showPrintGuides);
+    const pageGuides = pageSpec ? guidesForPage(pageSpec, dimensions) : null;
+    const guides = showPrintGuides ? pageGuides : null;
     const project = useProjectStore((s) => s.project);
     const pageIndex = useDocumentStore((s) =>
       findPageIndexOfDocument(
@@ -117,7 +126,7 @@ export const PrintGuidesOverlay: React.FC<PrintGuidesOverlayProps> = React.memo(
                 numbers,
                 numberAlign(numbers, project.layout, pageIndex),
                 dimensions,
-                project.page.guides,
+                pageGuides,
                 numberImage
               )}
             />

@@ -24,7 +24,9 @@ const PAGES_DIR: &str = "pages";
 const REMOVED_DIR: &str = "removed";
 const MAX_PROJECT_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_PAGES: usize = 500;
-const MAX_PAGE_DIM: u32 = 32_768;
+pub(crate) const MAX_PAGE_DIM: u32 = 32_768;
+/// Width in project pages from which a page counts as a spread.
+const SPREAD_MIN_PAGES: f64 = 1.5;
 pub(crate) const MM_PER_INCH: f64 = 25.4;
 const DEFAULT_FRAME_MARGIN_MM: f64 = 15.0;
 // Same limits as in src/utils/pageNumbers.ts.
@@ -201,6 +203,20 @@ impl PageSpec {
             }
         }
         Ok(())
+    }
+
+    /// Print guides for a page of this size. A spread in one file is about twice as wide as a page:
+    /// its margins at the outer edges stay the same. `guidesForPage` in src/utils/pageNumbers.ts
+    /// does the same for the overlay.
+    pub(crate) fn guides_for(&self, dims: &CanvasDimensions) -> Option<PrintGuides> {
+        let mm = |px: u32, dpi: u32| px as f64 * MM_PER_INCH / dpi.max(1) as f64;
+        let (page_width, width) = (mm(self.width, self.dpi), mm(dims.width, dims.dpi));
+        let extra = if width > SPREAD_MIN_PAGES * page_width { width - page_width } else { 0.0 };
+        self.guides.map(|g| PrintGuides {
+            trim_width_mm: g.trim_width_mm + extra,
+            inner_width_mm: g.inner_width_mm + extra,
+            ..g
+        })
     }
 
     /// Frame rectangle: the inner frame guide when it fits on the paper, else a default margin.
@@ -474,6 +490,44 @@ pub fn create(
     page: PageSpec,
     page_count: usize,
 ) -> Result<(PathBuf, ProjectSnapshot), String> {
+    let spec = page.clone();
+    create_with(target, layout, page, page_count, |pages_dir, names, new_files| {
+        write_blank_pages(pages_dir, &spec, names, page_count, new_files)
+    })
+}
+
+/// Creates a project with one page per document. `load` gets the page index and returns the
+/// document; only one is in memory at a time.
+pub(crate) fn create_from_documents(
+    target: &Path,
+    layout: PageLayout,
+    page: PageSpec,
+    page_count: usize,
+    mut load: impl FnMut(usize, &str) -> Result<Document, String>,
+) -> Result<(PathBuf, ProjectSnapshot), String> {
+    create_with(target, layout, page, page_count, |pages_dir, names, new_files| {
+        (0..page_count)
+            .map(|index| {
+                let id = random_id()?;
+                let name = names.take();
+                let path = pages_dir.join(&name);
+                let doc = load(index, &id)?;
+                new_files.0.push(path.clone());
+                write_ink_document_to_file(&doc, &path, 1, None)?;
+                Ok(PageEntry { id, file: format!("{PAGES_DIR}/{name}") })
+            })
+            .collect()
+    })
+}
+
+/// Makes the project folder, lets `write_pages` fill it and removes it again on failure.
+fn create_with(
+    target: &Path,
+    layout: PageLayout,
+    page: PageSpec,
+    page_count: usize,
+    write_pages: impl FnOnce(&Path, &mut PageNames, &mut NewFiles) -> Result<Vec<PageEntry>, String>,
+) -> Result<(PathBuf, ProjectSnapshot), String> {
     page.validate()?;
     check_page_total(page_count)?;
     let title = target
@@ -498,7 +552,7 @@ pub fn create(
         let pages_dir = pages_dir(&project_path)?;
         let mut new_files = NewFiles(Vec::new());
         let mut names = PageNames { next: 1 };
-        let pages = write_blank_pages(&pages_dir, &page, &mut names, page_count, &mut new_files)?;
+        let pages = write_pages(&pages_dir, &mut names, &mut new_files)?;
         let project = ProjectFile {
             format: PROJECT_FORMAT.to_string(),
             version: PROJECT_VERSION,
@@ -650,7 +704,8 @@ pub(crate) struct ExportPage {
 /// Pages chosen for an export, in reading order.
 pub(crate) struct ExportPages {
     pub binding: Side,
-    pub guides: Option<PrintGuides>,
+    /// Settings of new pages, with the print sizes.
+    pub page: PageSpec,
     /// Number of pages in the whole project.
     pub total: usize,
     pub pages: Vec<ExportPage>,
@@ -675,7 +730,7 @@ pub(crate) fn export_pages(project_path: &Path, ids: &[String]) -> Result<Export
     }
     Ok(ExportPages {
         binding: project.layout.binding,
-        guides: project.page.guides,
+        page: project.page,
         total: project.pages.len(),
         pages,
     })
@@ -723,7 +778,7 @@ pub(crate) mod tests {
     const LAYOUT: PageLayout =
         PageLayout { facing: true, binding: Side::Right, start_side: Side::Left };
 
-    fn spec() -> PageSpec {
+    pub(crate) fn spec() -> PageSpec {
         PageSpec {
             width: 400,
             height: 600,

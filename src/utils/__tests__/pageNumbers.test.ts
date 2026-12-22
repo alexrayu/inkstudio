@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ProjectLayout, ProjectPage } from '../../types/project';
-import { DEFAULT_PAGE_NUMBERS, numberAlign, pageNumberText, placeNumber } from '../pageNumbers';
+import { DEFAULT_PAGE_NUMBERS, guidesForPage, numberAlign, pageNumberText, placeNumber } from '../pageNumbers';
 import { arrangePages } from '../projectLayout';
 
 const numbers = DEFAULT_PAGE_NUMBERS;
@@ -42,6 +42,24 @@ describe('numberAlign', () => {
     const layout: ProjectLayout = { facing: false, binding: 'right', startSide: 'left' };
     expect([0, 1].map((i) => numberAlign({ ...numbers, place: 'outer' }, layout, i))).toEqual(['left', 'right']);
     expect([0, 1].map((i) => numberAlign({ ...numbers, place: 'inner' }, layout, i))).toEqual(['right', 'left']);
+  });
+});
+
+// Same sizes as `crops_spreads_around_both_pages` in Rust
+describe('guidesForPage', () => {
+  const guides = { trimWidthMm: 25.4, trimHeightMm: 50.8, bleedMm: 2.54, innerWidthMm: 12.7, innerHeightMm: 25.4 };
+  const spec = { guides, width: 200, dpi: 100 };
+
+  it('widens the guides on spreads by the second page', () => {
+    const trim = (width: number, dpi: number) => {
+      const found = guidesForPage(spec, { width, dpi })!;
+      expect(found.trimWidthMm - found.innerWidthMm).toBeCloseTo(12.7);
+      expect(found).toMatchObject({ trimHeightMm: 50.8, bleedMm: 2.54, innerHeightMm: 25.4 });
+      return Math.round((found.trimWidthMm * dpi) / 25.4);
+    };
+    expect([200, 290, 301, 400].map((width) => trim(width, 100))).toEqual([100, 100, 201, 300]);
+    expect([400, 800].map((width) => trim(width, 200))).toEqual([200, 600]);
+    expect(guidesForPage({ ...spec, guides: null }, { width: 400, dpi: 100 })).toBeNull();
   });
 });
 

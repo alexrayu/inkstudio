@@ -106,6 +106,84 @@ describe('projectManager', () => {
     );
   });
 
+  it('imports a Clip Studio Paint work as a new project', async () => {
+    documentStoreActions.setDocuments([tab('d', 'other')]);
+    const alert = vi.spyOn(uiStoreActions, 'alertDialog').mockResolvedValue();
+    answers.native_pick_save_path = { canceled: false, path: '/art/Book.inkproj', directory: '/art' };
+    const respond = invoke.getMockImplementation()!;
+    let status = '';
+    invoke.mockImplementation(async (name: string, args: { ids: string[] }) => {
+      if (name !== 'project_import_clip') return respond(name, args);
+      sendProgress?.({ done: 1, total: 2 });
+      status = useUiStore.getState().loadingStatus;
+      return { project: project('a', 'b'), spreadCount: 0 };
+    });
+    await projectManager.open('C:\\clip\\Book.CMC');
+    expect(invoke).toHaveBeenCalledWith(
+      'native_pick_save_path',
+      expect.objectContaining({ suggestedName: 'Book.inkproj' })
+    );
+    expect(invoke).toHaveBeenCalledWith('project_import_clip', {
+      source: 'C:\\clip\\Book.CMC',
+      path: '/art/Book.inkproj',
+    });
+    expect(status).toBe('Imported 1 of 2 pages');
+    expect(sendProgress).toBeNull();
+    expect(useUiStore.getState().isLoadingFile).toBe(false);
+    expect(useProjectStore.getState().project?.pages).toHaveLength(2);
+    expect(host.openFilePaths).toHaveBeenCalledWith(['/art/M/pages/a.ink']);
+    expect(alert).not.toHaveBeenCalled();
+    alert.mockRestore();
+  });
+
+  it('cancels a running import and waits for it before the app closes', async () => {
+    answers.native_pick_save_path = { canceled: false, path: '/art/Book.inkproj', directory: '/art' };
+    let finish: (result: null) => void = () => {};
+    answers.project_import_clip = new Promise((resolve) => (finish = resolve));
+    const destroyTauriWindow = vi.fn(async () => {});
+    await projectManager.stopImport();
+    expect(commands()).not.toContain('project_import_cancel');
+
+    const importing = projectManager.open('/clip/Book.cmc');
+    await vi.waitFor(() => expect(commands()).toContain('project_import_clip'));
+    const closing = finalizeAppClose({ isTauri: () => true, flushBrushSettings: () => {}, destroyTauriWindow });
+    const cancels = () => commands().filter((name) => name === 'project_import_cancel').length;
+    await vi.waitFor(() => expect(cancels()).toBe(1));
+    // The backend may have missed the first one
+    sendProgress?.({ done: 0, total: 2 });
+    await vi.waitFor(() => expect(cancels()).toBe(2));
+    expect(destroyTauriWindow).not.toHaveBeenCalled();
+    finish(null);
+    await Promise.all([importing, closing]);
+    expect(destroyTauriWindow).toHaveBeenCalledOnce();
+    expect(useProjectStore.getState().project).toBeNull();
+    expect(host.openFilePaths).not.toHaveBeenCalled();
+    _resetAppCloseFlowForTests();
+  });
+
+  it('tells about spreads and import errors, and stops when canceled', async () => {
+    const alert = vi.spyOn(uiStoreActions, 'alertDialog').mockResolvedValue();
+    answers.native_pick_save_path = { canceled: true };
+    await projectManager.open('/clip/Book.cmc');
+    expect(commands()).not.toContain('project_import_clip');
+
+    answers.native_pick_save_path = { canceled: false, path: '/art/Book.inkproj', directory: '/art' };
+    answers.project_import_clip = new Error('Page file is missing');
+    await projectManager.open('/clip/Book.cmc');
+    expect(alert).toHaveBeenLastCalledWith(
+      expect.objectContaining({ title: 'Could Not Import Project', detail: 'Page file is missing' })
+    );
+    expect(useProjectStore.getState().project).toBeNull();
+    expect(useUiStore.getState().isLoadingFile).toBe(false);
+
+    answers.project_import_clip = { project: project('a'), spreadCount: 2 };
+    await projectManager.open('/clip/Book.cmc');
+    expect(alert).toHaveBeenLastCalledWith(
+      expect.objectContaining({ message: '2 spread(s) were imported as one wide page each.' })
+    );
+    alert.mockRestore();
+  });
+
   it('steps through the pages and stops at both ends', async () => {
     answers.project_open = project('a', 'b');
     documentStoreActions.commitDocumentState({ documents: [tab('d', 'a')], activeDocumentId: 'd' });

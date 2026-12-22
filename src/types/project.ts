@@ -76,6 +76,13 @@ export interface ComicProject {
   pages: ProjectPage[];
 }
 
+/** A project made from a Clip Studio Paint multi-page work. */
+export interface ClipImportResult {
+  project: ComicProject;
+  /** Spreads that came in as one wide page. */
+  spreadCount: number;
+}
+
 export type ExportContainer = 'images' | 'cbz' | 'pdf';
 export type ExportCrop = 'paper' | 'bleed' | 'trim';
 

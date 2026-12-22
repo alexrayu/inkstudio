@@ -674,6 +674,16 @@ describe('PrintGuidesOverlay', () => {
     expect(boxes()).toEqual([]);
   });
 
+  it('draws the guides of a spread around both pages', async () => {
+    useProjectStore.setState({ project: project(1) });
+    documentStoreActions.commitDocumentState({ documents: [tab('p1')], activeDocumentId: 'tab-p1' });
+    await render(overlay);
+    const [, [x, y, width, height]] = boxes();
+    const spread = { ...overlay.props.dimensions, width: 2 * overlay.props.dimensions.width };
+    await render(<PrintGuidesOverlay {...overlay.props} dimensions={spread} />);
+    expect(boxes()[1]).toEqual([x, y, width + overlay.props.dimensions.width, height]);
+  });
+
   it('shows the page number at the outer trim edge, also without the guides', async () => {
     const pageNumbers = { ...DEFAULT_PAGE_NUMBERS, sizeMm: 17.78, outline: false, marginXMm: 25.4, marginYMm: 12.7 };
     useProjectStore.setState({ project: project(3, { pageNumbers }), showPrintGuides: false });

@@ -5,6 +5,7 @@ import type {
   PageNumbers,
   PrintGuides,
   ProjectLayout,
+  ProjectPageSpec,
 } from '../types/project';
 import { mmToPixels } from './frameEngine';
 import { buildCanvasFontString } from './mangaTextEngine';
@@ -31,6 +32,8 @@ export const DEFAULT_PAGE_NUMBERS: PageNumbers = {
 
 /** Font size the digits are measured at. */
 const MEASURE_PX = 100;
+/** Width in project pages from which a page counts as a spread. */
+const SPREAD_MIN_PAGES = 1.5;
 /** Outline width in digit heights. */
 const OUTLINE_RATIO = 0.15;
 
@@ -107,6 +110,26 @@ export function renderNumberImage(
   ctx.fillStyle = fill;
   ctx.fillText(text, x, y);
   return { url: canvas.toDataURL('image/png'), width: canvas.width, height: canvas.height };
+}
+
+/**
+ * Print guides for a page of this size. A spread in one file is about twice as wide as a page: its
+ * margins at the outer edges stay the same. `guides_for` in src-tauri/src/project.rs does the same.
+ */
+export function guidesForPage(
+  { guides, width, dpi }: Pick<ProjectPageSpec, 'guides' | 'width' | 'dpi'>,
+  page: Pick<PageSize, 'width' | 'dpi'>
+): PrintGuides | null {
+  if (!guides) return null;
+  const pageMm = (width * 25.4) / dpi;
+  const widthMm = (page.width * 25.4) / (page.dpi ?? 300);
+  if (widthMm <= SPREAD_MIN_PAGES * pageMm) return guides;
+  const extra = widthMm - pageMm;
+  return {
+    ...guides,
+    trimWidthMm: guides.trimWidthMm + extra,
+    innerWidthMm: guides.innerWidthMm + extra,
+  };
 }
 
 /**
