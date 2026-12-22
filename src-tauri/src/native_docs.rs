@@ -186,6 +186,9 @@ pub struct NativeHistoryMutationResult {
     pub changed_tiles: HashMap<String, Vec<ink_engine::tiles::TileCoord>>,
     #[serde(default)]
     pub changed_mask_layer_ids: Vec<String>,
+    /// What changed in the stroke lists of vector layers, in the order it was applied.
+    #[serde(default, skip_deserializing)]
+    pub stroke_changes: Vec<ink_engine::history::StrokeListDelta>,
     #[serde(default)]
     pub contested_tile_count: usize,
     #[serde(default)]
@@ -229,6 +232,7 @@ impl NativeHistoryMutationResult {
             selective_outcome,
             changed_tiles: change.changed_tiles,
             changed_mask_layer_ids,
+            stroke_changes: change.stroke_changes,
             contested_tile_count,
             preserved_peer_edits: contested_tile_count > 0,
             collab_capture_id,
@@ -1363,6 +1367,7 @@ pub fn push_history_meta(
         canvas_resize_delta: None,
         document_state_delta,
         selection_delta: None,
+        stroke_list_delta: None,
         peer_id: None,
         stroke_id: None,
         is_mask_edit: false,

@@ -1622,7 +1622,7 @@ fn test_wave2c_vector_centripetal_catmull_rom_no_overshoot_and_monotone_radius()
         hardness: 0.95,
         closed: false,
     };
-    let vres = rasterize_vector_layer(&mut doc, &lid, &[s1, s2], true, None).unwrap();
+    let vres = rasterize_vector_layer(&mut doc, &lid, &[s1, s2], None, true, None).unwrap();
     assert!(vres.modified);
     assert_eq!(read_pixel(&doc, &lid, 50, 128), [255, 0, 0, 255]);
     assert_eq!(read_pixel(&doc, &lid, 128, 50), [0, 0, 255, 255]);

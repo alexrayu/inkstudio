@@ -507,6 +507,8 @@ impl GpuToolPreviewOverlay {
 }
 
 #[cfg(test)]
+mod vector_stroke_list_tests;
+#[cfg(test)]
 mod wave2c_tools_tests;
 
 #[cfg(test)]

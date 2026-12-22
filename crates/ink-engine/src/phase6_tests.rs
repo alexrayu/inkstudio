@@ -1111,6 +1111,7 @@ fn test_phase6_gradients_shapes_quickshape_and_vector_raster() {
             hardness: 0.95,
             closed: false,
         }],
+        None,
         true,
         None,
     )
