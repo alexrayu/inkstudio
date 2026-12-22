@@ -732,6 +732,22 @@ export const uiStoreActions = {
       .then(() => undefined);
   },
 
+  /** Like `alertDialog`, but waits for an open dialog to close instead of replacing it. */
+  async alertDialogInTurn(
+    options: Omit<AppDialogOptions, 'variant' | 'cancelLabel'>
+  ): Promise<void> {
+    while (useUiStore.getState().appDialog.isOpen) {
+      await new Promise<void>((resolve) => {
+        const unsubscribe = useUiStore.subscribe(() => {
+          if (useUiStore.getState().appDialog.isOpen) return;
+          unsubscribe();
+          resolve();
+        });
+      });
+    }
+    return uiStoreActions.alertDialog(options);
+  },
+
   resolveAppDialog(confirmed: boolean): void {
     const resolver = pendingDialogResolve;
     pendingDialogResolve = null;

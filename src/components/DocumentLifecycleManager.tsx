@@ -1081,6 +1081,7 @@ export function useDocumentLifecycle({
             timelapse: (nativeRes.doc.timelapse as any) ?? null,
             canvasTexture: sanitizeCanvasTextureSettings(nativeRes.doc.canvasTexture),
             workTimeMs: nativeRes.doc.workTimeMs,
+            skippedCorrectionLayers: nativeRes.skippedCorrectionLayers,
           };
         } else {
           doc = await openFile(file, newDocId);
@@ -1254,6 +1255,15 @@ export function useDocumentLifecycle({
                 : t('Opened {name} — time-lapse resumed', { name: file.name })
               : t('Opened {name}', { name: file.name })
         );
+        if (doc.skippedCorrectionLayers) {
+          void uiStoreActions.alertDialogInTurn({
+            title: t('Correction Layers Left Out'),
+            message: t(
+              '{count} correction layer(s) of "{name}" were not imported. Colors can differ from Clip Studio Paint.',
+              { count: doc.skippedCorrectionLayers, name: file.name }
+            ),
+          });
+        }
       } catch (err: unknown) {
         if (nativeOpenedDocId && !committedNewDoc && isNativeCanvasActive()) {
           const fallbackActiveId = useDocumentStore.getState().activeDocumentId;
@@ -1267,7 +1277,7 @@ export function useDocumentLifecycle({
         }
         console.error('Failed to open file:', err);
         const errMsg = err instanceof Error ? err.message : String(err);
-        void uiStoreActions.alertDialog({
+        void uiStoreActions.alertDialogInTurn({
           title: t('Could Not Open File'),
           message: t('Could not open "{name}".', { name: file.name }),
           detail: errMsg || t('Unsupported or corrupted file.'),
@@ -1717,7 +1727,7 @@ export function useDocumentLifecycle({
               } catch (readErr: unknown) {
                 console.error('Failed to open selected file:', chosenPath, readErr);
                 const errMsg = readErr instanceof Error ? readErr.message : String(readErr);
-                void uiStoreActions.alertDialog({
+                void uiStoreActions.alertDialogInTurn({
                   title: t('Could Not Open File'),
                   message: t('Could not open "{name}".', { name: chosenFileName || chosenPath }),
                   detail: errMsg || t('File could not be read.'),
@@ -2337,7 +2347,7 @@ export function useDocumentLifecycle({
                 errMsg
               );
             if (!isDiskAccessError) {
-              void uiStoreActions.alertDialog({
+              void uiStoreActions.alertDialogInTurn({
                 title: t('Could Not Open File'),
                 message: t('Could not open "{name}".', { name: doc.title || doc.path }),
                 detail: errMsg || t('Unsupported or corrupted file.'),
@@ -2441,7 +2451,7 @@ export function useDocumentLifecycle({
             } catch (err: unknown) {
               console.error('Failed to open file from OS path:', filePath, err);
               const errMsg = err instanceof Error ? err.message : String(err);
-              void uiStoreActions.alertDialog({
+              void uiStoreActions.alertDialogInTurn({
                 title: t('Could Not Open File'),
                 message: t('Could not open "{name}".', { name: filePath }),
                 detail: errMsg || t('File could not be read.'),

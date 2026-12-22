@@ -436,6 +436,7 @@ export interface NativeOpenDocumentResult {
   previewDataUrl: string | null;
   sourceFormat: string;
   fileSizeBytes?: number;
+  skippedCorrectionLayers?: number;
 }
 
 export interface NativeSaveInkResult {

@@ -604,4 +604,6 @@ export const JA_MENU: TranslationDictionary = {
   'Rotate the active layer (or selection) 90° counter-clockwise': 'レイヤー（または選択範囲）を90°左回転',
   'Fill the selection (or the whole layer) with the main color': '選択範囲（またはレイヤー全体）をメインカラーで塗りつぶし',
   'Crop the canvas to the bounds of the current selection': '選択範囲の外接矩形でキャンバスをトリミング',
+  'Correction Layers Left Out': '補正レイヤーは読み込まれません',
+  '{count} correction layer(s) of "{name}" were not imported. Colors can differ from Clip Studio Paint.': '「{name}」の補正レイヤー{count}枚は読み込まれませんでした。CLIP STUDIO PAINTと色が異なる場合があります。',
 };
