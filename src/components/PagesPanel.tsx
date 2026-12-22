@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   ChevronLeft,
@@ -12,6 +12,8 @@ import {
   Ruler,
   Trash2,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { projectManager } from '../services/projectManager';
@@ -30,6 +32,24 @@ export interface PagesPanelProps {
 }
 
 const DRAG_THRESHOLD_PX = 5;
+/** Width of a spread or single page as a share of the panel. Smaller ones sit side by side. */
+const THUMB_SCALES = [1 / 8, 1 / 6, 1 / 4, 1 / 3, 1 / 2, 1, 1.5, 2, 3];
+const DEFAULT_THUMB_ZOOM = THUMB_SCALES.indexOf(1);
+/** Width limit of a single page at scale 1. */
+const SINGLE_PAGE_MAX_PX = 180;
+const THUMB_ZOOM_STORAGE_KEY = 'ink_studio_page_thumb_zoom';
+/** Touchpads send many small wheel steps: this many pixels make one zoom step. */
+const WHEEL_STEP_PX = 30;
+
+function readThumbZoom(): number {
+  try {
+    const zoom = Number(localStorage.getItem(THUMB_ZOOM_STORAGE_KEY) ?? DEFAULT_THUMB_ZOOM);
+    return zoom in THUMB_SCALES ? zoom : DEFAULT_THUMB_ZOOM;
+  } catch {
+    return DEFAULT_THUMB_ZOOM;
+  }
+}
+
 const ICON_BUTTON =
   'p-1.5 rounded-ui-xs text-ui-icon-muted hover:text-ui-primary hover:bg-ui-control-hover disabled:opacity-35 disabled:pointer-events-none cursor-pointer transition-colors';
 const SELECT =
@@ -57,6 +77,9 @@ export const PagesPanel: React.FC<PagesPanelProps> = React.memo(({ onOpenFile })
   const suppressClickRef = useRef(false);
   const stopDragRef = useRef<(() => void) | null>(null);
   const activeCellRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const [thumbZoom, setThumbZoom] = useState(readThumbZoom);
+  const hasProject = project !== null;
 
   const rows = useMemo(() => (project ? arrangePages(project.pages, project.layout) : []), [project]);
   const activePageId = project?.pages[activeIndex]?.id;
@@ -65,6 +88,65 @@ export const PagesPanel: React.FC<PagesPanelProps> = React.memo(({ onOpenFile })
     activeCellRef.current?.scrollIntoView?.({ block: 'nearest' });
   }, [activePageId]);
   useEffect(() => () => stopDragRef.current?.(), []);
+
+  /** Row that keeps its place while zooming: the one under the pointer, else the top one. */
+  const zoomAnchorRef = useRef<{ row: Element; x: number; y: number; atX: number; atY: number } | null>(null);
+  const changeThumbZoom = (step: number, pointer?: { clientX: number; clientY: number }) => {
+    const list = listRef.current;
+    if (list) {
+      const box = list.getBoundingClientRect();
+      const x = pointer?.clientX ?? box.left + box.width / 2;
+      const y = pointer?.clientY ?? box.top;
+      const below = Array.from(list.children)
+        .map((row) => ({ row, rect: row.getBoundingClientRect() }))
+        .filter(({ rect }) => rect.bottom > y);
+      const found = below.find(({ rect }) => rect.top <= y && rect.left <= x && rect.right > x) ?? below[0];
+      zoomAnchorRef.current = found
+        ? {
+            row: found.row,
+            x,
+            y,
+            atX: (x - found.rect.left) / (found.rect.width || 1),
+            atY: (y - found.rect.top) / (found.rect.height || 1),
+          }
+        : null;
+    }
+    setThumbZoom((zoom) => Math.min(THUMB_SCALES.length - 1, Math.max(0, zoom + step)));
+  };
+  useLayoutEffect(() => {
+    const anchor = zoomAnchorRef.current;
+    const list = listRef.current;
+    zoomAnchorRef.current = null;
+    if (!anchor || !list) return;
+    const rect = anchor.row.getBoundingClientRect();
+    list.scrollTop += rect.top + anchor.atY * rect.height - anchor.y;
+    list.scrollLeft += rect.left + anchor.atX * rect.width - anchor.x;
+  }, [thumbZoom]);
+  useEffect(() => {
+    try {
+      localStorage.setItem(THUMB_ZOOM_STORAGE_KEY, String(thumbZoom));
+    } catch {
+      // Without storage the zoom lasts until the app closes
+    }
+  }, [thumbZoom]);
+
+  // React listens to the wheel passively, which cannot stop the webview from zooming the app.
+  useEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+    let distance = 0;
+    const handleWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      e.stopPropagation();
+      distance += e.deltaMode === 0 ? e.deltaY : Math.sign(e.deltaY) * WHEEL_STEP_PX;
+      if (Math.abs(distance) < WHEEL_STEP_PX) return;
+      changeThumbZoom(distance < 0 ? 1 : -1, e);
+      distance = 0;
+    };
+    list.addEventListener('wheel', handleWheel, { passive: false });
+    return () => list.removeEventListener('wheel', handleWheel);
+  }, [hasProject]);
 
   if (!project) {
     const supported = isTauriDesktop();
@@ -107,6 +189,8 @@ export const PagesPanel: React.FC<PagesPanelProps> = React.memo(({ onOpenFile })
   const targetIds = selectedPageIds.length > 0 ? selectedPageIds : activePageId ? [activePageId] : [];
   const lastTarget = Math.max(-1, ...targetIds.map((id) => pageIds.indexOf(id)));
   const readsRightToLeft = layout.facing && layout.binding === 'right';
+  const thumbScale = THUMB_SCALES[thumbZoom];
+  const isSideBySide = layout.facing || thumbScale < 1;
 
   const changeLayout = (patch: Partial<ProjectLayout>) =>
     void projectManager.setLayout({ ...layout, ...patch });
@@ -151,7 +235,7 @@ export const PagesPanel: React.FC<PagesPanelProps> = React.memo(({ onOpenFile })
         ?.closest<HTMLElement>('[data-page-index]');
       if (!cell) return;
       const box = cell.getBoundingClientRect();
-      const isPastMiddle = layout.facing
+      const isPastMiddle = isSideBySide
         ? ev.clientX > box.left + box.width / 2 !== readsRightToLeft
         : ev.clientY > box.top + box.height / 2;
       target = Number(cell.dataset.pageIndex) + (isPastMiddle ? 1 : 0);
@@ -186,7 +270,7 @@ export const PagesPanel: React.FC<PagesPanelProps> = React.memo(({ onOpenFile })
     const isActive = index === activeIndex;
     const isDropBefore = dropIndex === index;
     const isDropAfter = dropIndex === index + 1 && index === pages.length - 1;
-    const dropEdge = !layout.facing
+    const dropEdge = !isSideBySide
       ? isDropBefore
         ? 'top-0 inset-x-0 h-0.5'
         : 'bottom-0 inset-x-0 h-0.5'
@@ -296,16 +380,36 @@ export const PagesPanel: React.FC<PagesPanelProps> = React.memo(({ onOpenFile })
           </button>
         </div>
         <div className="grid grid-cols-2 gap-1">
-          <select
-            aria-label={t('Page View')}
-            value={layout.facing ? 'facing' : 'single'}
-            disabled={isBusy}
-            onChange={(e) => changeLayout({ facing: e.target.value === 'facing' })}
-            className={`${SELECT} col-span-2`}
-          >
-            <option value="facing">{t('Facing Pages')}</option>
-            <option value="single">{t('Single Pages')}</option>
-          </select>
+          <div className="col-span-2 flex items-center gap-1">
+            <select
+              aria-label={t('Page View')}
+              value={layout.facing ? 'facing' : 'single'}
+              disabled={isBusy}
+              onChange={(e) => changeLayout({ facing: e.target.value === 'facing' })}
+              className={`${SELECT} flex-1`}
+            >
+              <option value="facing">{t('Facing Pages')}</option>
+              <option value="single">{t('Single Pages')}</option>
+            </select>
+            <button
+              type="button"
+              disabled={thumbZoom === 0}
+              onClick={() => changeThumbZoom(-1)}
+              title={t('Smaller Thumbnails (Ctrl+Wheel)')}
+              className={ICON_BUTTON}
+            >
+              <ZoomOut className="w-3 h-3" />
+            </button>
+            <button
+              type="button"
+              disabled={thumbZoom === THUMB_SCALES.length - 1}
+              onClick={() => changeThumbZoom(1)}
+              title={t('Larger Thumbnails (Ctrl+Wheel)')}
+              className={ICON_BUTTON}
+            >
+              <ZoomIn className="w-3 h-3" />
+            </button>
+          </div>
           {layout.facing && (
             <>
               <select
@@ -333,9 +437,26 @@ export const PagesPanel: React.FC<PagesPanelProps> = React.memo(({ onOpenFile })
         </div>
       </div>
 
-      <div role="listbox" aria-multiselectable="true" aria-label={t('Pages')} className="flex-1 min-h-0 overflow-y-auto p-1.5 space-y-1">
+      <div
+        ref={listRef}
+        role="listbox"
+        aria-multiselectable="true"
+        aria-label={t('Pages')}
+        className={`flex-1 min-h-0 overflow-auto p-1.5 flex gap-y-1 ${
+          thumbScale >= 1
+            ? 'flex-col'
+            : `flex-wrap content-start ${readsRightToLeft ? 'flex-row-reverse' : ''}`
+        }`}
+      >
         {rows.map((row, i) => (
-          <div key={i} className={`flex ${layout.facing ? '' : 'max-w-[180px] mx-auto'}`}>
+          <div
+            key={i}
+            className={`flex shrink-0 ${!layout.facing && thumbScale >= 1 ? 'mx-auto' : ''}`}
+            style={{
+              width: `${thumbScale * 100}%`,
+              maxWidth: layout.facing ? undefined : SINGLE_PAGE_MAX_PX * thumbScale,
+            }}
+          >
             {renderPage(row.left, 'left')}
             {layout.facing && renderPage(row.right, 'right')}
           </div>
