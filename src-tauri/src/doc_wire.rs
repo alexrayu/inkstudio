@@ -49,7 +49,7 @@ pub struct ParsedLayerMeta {
     pub id: String,
     pub name: String,
     #[serde(rename = "type")]
-    pub layer_type: String, // "raster" | "folder"
+    pub layer_type: String, // "raster" | "folder" | "frame-folder" | "text" | "vector"
     pub visible: bool,
     pub opacity: f32,
     pub blend_mode: String,

@@ -105,6 +105,8 @@ export function useLayerCrud(ctx: LayerManagerContext) {
         monoThreshold: currentActiveLayer?.monoThreshold ?? 128,
         monoExpressBlack: currentActiveLayer?.monoExpressBlack ?? true,
         monoExpressWhite: currentActiveLayer?.monoExpressWhite ?? true,
+        // Without a list the layer would count as pixel-only, see isPixelOnlyVectorLayer
+        ...(type === 'vector' ? { vectorStrokes: [] } : {}),
       };
 
       let nextLayers = beforeLayers;

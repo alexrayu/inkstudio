@@ -341,6 +341,9 @@ pub fn hydrate_assembled_document(
                 meta.layer_type = LayerType::FrameFolder;
                 meta.comic_frames = al.comic_frames.clone();
             }
+            if al.layer_type == "vector" {
+                meta.layer_type = LayerType::Vector;
+            }
             if al.layer_type == "text" {
                 meta.layer_type = LayerType::Text;
                 meta.text_data = al.text_data.clone();
@@ -2565,6 +2568,64 @@ mod tests {
             .read_rgba8_rect(RectI32::new(0, 0, 1, 1), false, None)
             .unwrap();
         assert_eq!(&px[0..4], &[0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn test_clip_balloons_keep_their_pixels_and_are_no_artwork() {
+        use crate::doc_wire::{AssembledLayer, ParsedDocumentAssembled, RawTile, BYTES_32BIT};
+
+        let layer = |id: &str, layer_type: &str, parent: Option<&str>| AssembledLayer {
+            id: id.to_string(),
+            name: id.to_string(),
+            layer_type: layer_type.to_string(),
+            visible: true,
+            opacity: 1.0,
+            blend_mode: "normal".to_string(),
+            locked: false,
+            alpha_locked: false,
+            clipped: false,
+            collapsed: false,
+            parent_id: parent.map(str::to_string),
+            solid_fill_hex: None,
+            expression_color: None,
+            mono_express_black: None,
+            mono_express_white: None,
+            layer_color_enabled: None,
+            layer_color: None,
+            layer_sub_color: None,
+            tiles: if layer_type == "folder" {
+                Vec::new()
+            } else {
+                vec![RawTile { tx: 0, ty: 0, rgba: vec![200; BYTES_32BIT] }]
+            },
+            mask: None,
+            comic_frames: None,
+            text_data: None,
+        };
+        let parsed = ParsedDocumentAssembled {
+            width: 64,
+            height: 64,
+            color_mode: "color".to_string(),
+            dpi: 300,
+            preview: None,
+            layers: vec![
+                layer("highlights", "raster", None),
+                layer("speech", "folder", None),
+                layer("balloon", "vector", Some("speech")),
+                layer("ink", "raster", None),
+            ],
+        };
+        let (mut doc, _) = hydrate_assembled_document(parsed, "doc-balloon", "test.clip", 50);
+
+        // Merging and deleting pass over the balloon, saving keeps it
+        doc.merge_down("highlights", None).unwrap();
+        assert_eq!(doc.active_layer_id.as_deref(), Some("ink"));
+        let saved = ink_engine::io::serialize_ink_document(&doc, 1, None).unwrap();
+        let doc = parse_ink_document(&saved.bytes, "again", "again.ink", 50).unwrap();
+        let balloon = doc.layer("balloon").unwrap();
+        assert_eq!(balloon.meta.layer_type, LayerType::Vector);
+        assert!(balloon.meta.vector_strokes.is_none() && !balloon.grid.tiles.is_empty());
+        assert_eq!(doc.active_layer_id.as_deref(), Some("ink"));
     }
 
     #[test]
