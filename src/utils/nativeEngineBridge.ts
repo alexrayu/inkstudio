@@ -2829,7 +2829,9 @@ export async function addNativeLayerMask(
   docId: string,
   layerId: string,
   defaultValue: number = 255,
-  recordHistory: boolean = true
+  recordHistory: boolean = true,
+  /** Build the mask from the active selection (reveals it, or hides it when `invert`). */
+  options: { fromSelection?: boolean; invert?: boolean } = {}
 ): Promise<NativeDocumentMetaSnapshot | null> {
   if (!cachedNativeActive || !isTauriDesktopRuntime()) return null;
   return invokeNative<NativeDocumentMetaSnapshot>('native_engine_add_mask', {
@@ -2837,6 +2839,8 @@ export async function addNativeLayerMask(
     layerId,
     defaultValue,
     recordHistory,
+    fromSelection: options.fromSelection ?? false,
+    invert: options.invert ?? false,
   });
 }
 
@@ -3476,23 +3480,27 @@ export async function nativeSelectionFeather(
 
 export async function nativeSelectionClearPixels(
   layerId?: string | null,
-  docId?: string | null
+  docId?: string | null,
+  targetMask: boolean = false
 ): Promise<NativeSelectionFillResult | null> {
   if (!isTauriDesktopRuntime()) return null;
   return invokeNative<NativeSelectionFillResult>('native_selection_clear_pixels', {
     docId: docId ?? null,
     layerId: layerId ?? null,
+    targetMask,
   });
 }
 
 export async function nativeSelectionClearOutside(
   layerId?: string | null,
-  docId?: string | null
+  docId?: string | null,
+  targetMask: boolean = false
 ): Promise<NativeSelectionFillResult | null> {
   if (!isTauriDesktopRuntime()) return null;
   return invokeNative<NativeSelectionFillResult>('native_selection_clear_outside', {
     docId: docId ?? null,
     layerId: layerId ?? null,
+    targetMask,
   });
 }
 
@@ -3501,9 +3509,11 @@ export async function nativeSelectionFillColor(params: {
   opacity?: number;
   layerId?: string | null;
   docId?: string | null;
+  targetMask?: boolean;
 }): Promise<NativeSelectionFillResult | null> {
   if (!isTauriDesktopRuntime()) return null;
   return invokeNative<NativeSelectionFillResult>('native_selection_fill_color', {
+    targetMask: params.targetMask ?? false,
     docId: params.docId ?? null,
     layerId: params.layerId ?? null,
     color: params.color,

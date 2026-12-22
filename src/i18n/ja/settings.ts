@@ -132,6 +132,7 @@ export const JA_SETTINGS: TranslationDictionary = {
   'Search commands or keys...': 'コマンドやキーを検索...',
   'Click any key badge to rebind. Supports Ctrl, {osKey} (OS), Shift, and Alt — including direct shortcuts for custom sub tools & groups.':
     'キーバッジをクリックして割り当てを変更できます。Ctrl・{osKey} (OS)・Shift・Altに対応し、カスタムサブツールやグループにも直接割り当てられます。',
+  'Show sub tools without a shortcut ({count})': 'ショートカット未設定のサブツールを表示（{count}）',
   'Reset all keybindings to defaults': 'すべてのショートカットを初期設定に戻す',
   'Shortcuts reset to defaults': 'ショートカットを初期設定に戻しました',
   'Recording shortcut — press any key combo with Ctrl, {osKey}, Shift, or Alt (Esc to cancel)':

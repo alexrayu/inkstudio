@@ -118,6 +118,7 @@ export const JA_LAYERS: TranslationDictionary = {
   'Lock Transparent Pixels (Alpha Lock)': '透明ピクセルをロック',
   'Enable Layer Mask': 'レイヤーマスクを有効化',
   'Disable Layer Mask': 'レイヤーマスクを無効化',
+  'Add Layer Mask (Alt+click to invert)': 'レイヤーマスクを作成（Alt+クリックで反転）',
   'Add Layer Mask': 'レイヤーマスクを作成',
   'Reference Layer': '参照レイヤー',
   'Layer Color Label: {name}': 'レイヤーパレットカラー: {name}',

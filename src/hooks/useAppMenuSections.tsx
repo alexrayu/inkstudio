@@ -134,7 +134,7 @@ export interface UseAppMenuSectionsParams {
     layerId?: string,
     initialType?: 'curves' | 'gradient-map' | 'levels' | 'color-balance'
   ) => void;
-  addLayerMask: (layerId: string) => void;
+  addLayerMask: (layerId: string, options?: { invert?: boolean }) => void;
   removeLayerMask: (layerId: string) => void;
   toggleLayerMask: (layerId: string) => void;
   toggleMaskLinked: (layerId: string) => void;
@@ -890,9 +890,17 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
                 id: 'layer-mask-add',
                 label: Boolean(activeLayer?.hasMask || activeLayer?.maskCanvas)
                   ? t('Mask Already Present')
-                  : t('Add Layer Mask (Reveal All)'),
+                  : selection
+                    ? t('Add Layer Mask from Selection')
+                    : t('Add Layer Mask (Reveal All)'),
                 disabled: Boolean(activeLayer?.hasMask || activeLayer?.maskCanvas),
                 onClick: () => addLayerMask(activeLayerId),
+              },
+              {
+                id: 'layer-mask-add-inverted',
+                label: t('Add Inverted Layer Mask'),
+                disabled: Boolean(activeLayer?.hasMask || activeLayer?.maskCanvas),
+                onClick: () => addLayerMask(activeLayerId, { invert: true }),
               },
               {
                 id: 'layer-mask-delete',

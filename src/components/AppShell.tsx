@@ -581,7 +581,7 @@ export interface AppShellProps {
   setLayerMonoExpressMode: (id: string, expressBlack: boolean, expressWhite: boolean) => void;
   handleApplyExpressionColor: (id: string) => void;
   handleApplyLayerColor: (id: string) => void;
-  addLayerMask: (layerId: string) => void;
+  addLayerMask: (layerId: string, options?: { invert?: boolean }) => void;
   removeLayerMask: (layerId: string, apply?: boolean) => void;
   toggleLayerMask: (layerId: string) => void;
   toggleMaskLinked: (layerId: string) => void;

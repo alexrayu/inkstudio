@@ -60,6 +60,14 @@ import { meshWarpNeedsGpuMessage } from '../../utils/nativeGpuApi';
 import { PushHistoryStepFn } from './types';
 import { guardCollabEdit } from '../../utils/collabEditGuard';
 
+/** True when edits go to the layer's mask instead of its pixels. */
+function isEditingLayerMask(layer: LayerItem | null | undefined): boolean {
+  return (
+    useDocumentStore.getState().activeEditTarget === 'mask' &&
+    Boolean(layer?.hasMask || layer?.maskCanvas)
+  );
+}
+
 export function nativeTransformSnapshotToSession(
   snap: NativeTransformSessionSnapshot,
   fallbackLayerId: string,
@@ -401,7 +409,8 @@ export function useSelectionTools({
 
   const handleClearSelection = useCallback(() => {
     if (!selection) return;
-    if (!activeLayer || activeLayer.type !== 'raster' || activeLayer.locked) {
+    const targetMask = isEditingLayerMask(activeLayer);
+    if (!activeLayer || (activeLayer.type !== 'raster' && !targetMask) || activeLayer.locked) {
       showToast(t('Select an unlocked raster layer'));
       return;
     }
@@ -409,7 +418,7 @@ export function useSelectionTools({
     flushPendingHistoryTasks?.();
     const docId = documentStore.getActiveDocumentId();
     const lid = activeLayerId;
-    void nativeSelectionClearPixels(lid, docId)
+    void nativeSelectionClearPixels(lid, docId, targetMask)
       .then((res) => {
         if (res?.modified) updateLayerThumbnail(lid, true);
       })
@@ -418,7 +427,8 @@ export function useSelectionTools({
 
   const handleDeleteOutsideSelection = useCallback(() => {
     if (!selection) return;
-    if (!activeLayer || activeLayer.type !== 'raster' || activeLayer.locked) {
+    const targetMask = isEditingLayerMask(activeLayer);
+    if (!activeLayer || (activeLayer.type !== 'raster' && !targetMask) || activeLayer.locked) {
       showToast(t('Select an unlocked raster layer'));
       return;
     }
@@ -426,7 +436,7 @@ export function useSelectionTools({
     flushPendingHistoryTasks?.();
     const docId = documentStore.getActiveDocumentId();
     const lid = activeLayerId;
-    void nativeSelectionClearOutside(lid, docId)
+    void nativeSelectionClearOutside(lid, docId, targetMask)
       .then((res) => {
         if (res?.modified) updateLayerThumbnail(lid, true);
       })
@@ -552,7 +562,8 @@ export function useSelectionTools({
       showToast(t('Viewers have read-only access'));
       return;
     }
-    if (!activeLayer || activeLayer.type !== 'raster' || activeLayer.locked) {
+    const targetMask = isEditingLayerMask(activeLayer);
+    if (!activeLayer || (activeLayer.type !== 'raster' && !targetMask) || activeLayer.locked) {
       showToast(t('Select an unlocked raster layer'));
       return;
     }
@@ -566,6 +577,7 @@ export function useSelectionTools({
       opacity: 1.0,
       layerId: lid,
       docId,
+      targetMask,
     })
       .then((res) => {
         if (res?.modified) {

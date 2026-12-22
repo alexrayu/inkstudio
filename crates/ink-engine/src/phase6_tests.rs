@@ -17,7 +17,8 @@ use crate::io::image_codec::encode_rgba8_to_webp;
 use crate::memory::{InMemoryScratchBackend, MemoryBudgetConfig};
 use crate::selection::ops::{
     clear_outside_selection, clear_selection_pixels, commit_floating_selection, copy_selection,
-    cut_selection, fill_selection_color, lift_floating_selection, move_floating_selection,
+    cut_selection, fill_selection_color, fill_selection_mask, lift_floating_selection,
+    move_floating_selection, MaskFillRegion,
     move_selection_to_new_layer, paste_selection, select_lasso, select_layer_alpha, select_magic_wand,
     select_rect,
 };
@@ -1735,4 +1736,57 @@ fn history_jump_and_selective_undo_settle_a_floating_selection_first() {
     assert!(out.applied && !has_floating(&doc));
     assert_eq!(read_pixel(&doc, &l1, 50, 50), [200, 10, 10, 255]);
     assert_eq!(read_pixel(&doc, &l1, 310, 210)[3], 0);
+}
+
+#[test]
+fn layer_mask_is_built_from_selection_and_edited_through_it() {
+    let mut doc = make_doc("mask-sel", 600, 600);
+    let lid = active_id(&doc);
+    fill_layer_rect(&mut doc, &lid, 0, 0, 600, 600, [220, 40, 40, 255]);
+    let alpha = |doc: &Document, x: i32, y: i32| {
+        doc.layer(&lid).unwrap().grid.get_mask_alpha(x, y, None)
+    };
+
+    // No selection: reveal all, or hide all when inverted.
+    doc.add_layer_mask_from_selection(&lid, false, false, None).unwrap();
+    assert_eq!(alpha(&doc, 10, 10), 255);
+    doc.add_layer_mask_from_selection(&lid, true, false, None).unwrap();
+    assert_eq!(alpha(&doc, 10, 10), 0);
+
+    // Selection: visible inside, hidden outside (swapped when inverted), across tile borders.
+    select_rect(&mut doc, RectI32::new(200, 200, 200, 200), SelectionCombineMode::Replace);
+    doc.add_layer_mask_from_selection(&lid, true, false, None).unwrap();
+    assert_eq!((alpha(&doc, 300, 300), alpha(&doc, 10, 10)), (0, 255));
+    doc.remove_layer_mask(&lid, false, false, None).unwrap();
+    doc.add_layer_mask_from_selection(&lid, false, true, None).unwrap();
+    assert_eq!((alpha(&doc, 300, 300), alpha(&doc, 10, 10)), (255, 0));
+    doc.undo();
+    assert!(!doc.layer(&lid).unwrap().grid.has_mask);
+    doc.redo();
+    assert_eq!((alpha(&doc, 300, 300), alpha(&doc, 10, 10)), (255, 0));
+
+    // Deleting the selected part hides it in the mask only, and is undoable.
+    select_rect(&mut doc, RectI32::new(250, 250, 20, 20), SelectionCombineMode::Replace);
+    let r = fill_selection_mask(
+        &mut doc, &lid, 0, 1.0, MaskFillRegion::Inside, "Clear Selection", None,
+    )
+    .unwrap();
+    assert!(r.modified);
+    assert_eq!((alpha(&doc, 260, 260), alpha(&doc, 300, 300)), (0, 255));
+    let px = doc
+        .layer(&lid)
+        .unwrap()
+        .grid
+        .read_rgba8_rect(RectI32::new(260, 260, 1, 1), false, None)
+        .unwrap();
+    assert_eq!(px, vec![220, 40, 40, 255]);
+    doc.undo();
+    assert_eq!(alpha(&doc, 260, 260), 255);
+
+    // Delete Outside keeps only the selected part.
+    fill_selection_mask(
+        &mut doc, &lid, 0, 1.0, MaskFillRegion::Outside, "Delete Outside Selection", None,
+    )
+    .unwrap();
+    assert_eq!((alpha(&doc, 260, 260), alpha(&doc, 300, 300)), (255, 0));
 }

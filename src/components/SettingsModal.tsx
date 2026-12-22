@@ -408,6 +408,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     });
   }, [allCommands, searchQuery, selectedCategory, localSettings.shortcuts, td]);
 
+  // "All" would otherwise list every brush: sub tools without a key stay under "Sub Tools" / search.
+  const collapseSubTools = selectedCategory === 'All' && !searchQuery.trim();
+  const listedCommands = collapseSubTools
+    ? filteredCommands.filter(
+        (cmd) =>
+          cmd.category !== 'Sub Tools' || resolveCommandShortcut(cmd, localSettings.shortcuts)
+      )
+    : filteredCommands;
+  const hiddenSubToolCount = filteredCommands.length - listedCommands.length;
+
   if (!isOpen) return null;
 
   const handleChange = <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => {
@@ -1711,7 +1721,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     )}
 
                     <div className="space-y-0.5">
-                      {filteredCommands.map((cmd) => {
+                      {hiddenSubToolCount > 0 && (
+                        <button
+                          type="button"
+                          data-testid="settings-shortcuts-show-subtools"
+                          onClick={() => setSelectedCategory('Sub Tools')}
+                          className="w-full text-left px-2.5 py-1.5 rounded-ui-sm text-[11px] text-ui-secondary hover:text-ui-primary hover:bg-ui-control-hover/60 cursor-pointer"
+                        >
+                          {t('Show sub tools without a shortcut ({count})', {
+                            count: hiddenSubToolCount,
+                          })}
+                        </button>
+                      )}
+                      {listedCommands.map((cmd) => {
                         const activeKey = resolveCommandShortcut(cmd, localSettings.shortcuts);
                         const isRecording = recordingCommandId === cmd.id;
                         const isOverridden = Object.prototype.hasOwnProperty.call(

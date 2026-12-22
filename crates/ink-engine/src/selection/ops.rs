@@ -895,6 +895,98 @@ pub fn fill_selection_color(
     })
 }
 
+/// Which part of the canvas [`fill_selection_mask`] writes to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MaskFillRegion {
+    /// The active selection (the whole canvas when there is none).
+    Inside,
+    /// Everything but the active selection (no-op when there is none).
+    Outside,
+}
+
+/// Fills the layer's mask with `value` (`0` = hide, `255` = reveal) with CoW Undo. The layer's
+/// own pixels are untouched.
+pub fn fill_selection_mask(
+    doc: &mut Document,
+    layer_id: &str,
+    value: u8,
+    opacity: f32,
+    region: MaskFillRegion,
+    label: &str,
+    scratch: Option<&dyn ScratchBackend>,
+) -> Result<SelectionFillResult, String> {
+    let unmodified = SelectionFillResult {
+        modified: false,
+        dirty_rect: RectI32::empty(),
+    };
+    let doc_rect = RectI32::new(0, 0, doc.dimensions.width, doc.dimensions.height);
+    let sel = doc.selection.clone();
+    let target_rect = match (region, sel.as_ref()) {
+        (MaskFillRegion::Inside, Some(s)) => s.bounds.intersect(doc_rect),
+        (MaskFillRegion::Outside, None) => return Ok(unmodified),
+        _ => doc_rect,
+    };
+    let node = doc
+        .layer_mut(layer_id)
+        .ok_or_else(|| format!("Layer not found: {layer_id}"))?;
+    if target_rect.is_empty() || node.meta.locked || !node.grid.has_mask {
+        return Ok(unmodified);
+    }
+
+    let before_snap = node.grid.snapshot_all_cow(TileKind::Mask);
+    let opacity = opacity.clamp(0.0, 1.0);
+    let mut dirty = RectI32::empty();
+    let min_tx = pixel_to_tile_coord(target_rect.x, 0);
+    let min_ty = pixel_to_tile_coord(target_rect.y, 0);
+    let max_tx = pixel_to_tile_coord(target_rect.right() - 1, 0);
+    let max_ty = pixel_to_tile_coord(target_rect.bottom() - 1, 0);
+    for ty in min_ty..=max_ty {
+        for tx in min_tx..=max_tx {
+            let tile_rect = RectI32::new(
+                tx * TILE_SIZE_I32,
+                ty * TILE_SIZE_I32,
+                TILE_SIZE as u32,
+                TILE_SIZE as u32,
+            )
+            .intersect(target_rect);
+            if tile_rect.is_empty() {
+                continue;
+            }
+            let coverage = sel.as_ref().map(|s| s.read_rect(tile_rect));
+            let mut mask8 = node.grid.read_mask8_rect(tile_rect, scratch)?;
+            let mut changed = false;
+            for (i, px) in mask8.iter_mut().enumerate() {
+                let inside = coverage.as_ref().map_or(255, |c| c[i]);
+                let cover = match region {
+                    MaskFillRegion::Inside => inside,
+                    MaskFillRegion::Outside => 255 - inside,
+                };
+                let a = opacity * f32::from(cover) / 255.0;
+                let next = (f32::from(*px) * (1.0 - a) + f32::from(value) * a).round() as u8;
+                changed |= next != *px;
+                *px = next;
+            }
+            if changed {
+                node.grid.write_mask8_rect(&mask8, tile_rect, scratch)?;
+                dirty = dirty.union(tile_rect);
+            }
+        }
+    }
+
+    let deltas = node
+        .grid
+        .diff_from_full_snapshot(layer_id, TileKind::Mask, &before_snap);
+    if deltas.is_empty() {
+        return Ok(unmodified);
+    }
+    node.meta.mask_version = Some(node.grid.mask_version);
+    doc.record_stroke_deltas(layer_id, "mask", label, deltas, None, None);
+    Ok(SelectionFillResult {
+        modified: true,
+        dirty_rect: dirty,
+    })
+}
+
 /// Extracts masked RGBA8 pixels inside the active selection (or whole layer if no selection).
 pub fn copy_selection(
     doc: &Document,

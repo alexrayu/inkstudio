@@ -132,6 +132,7 @@ export const ES_SETTINGS: TranslationDictionary = {
   'Search commands or keys...': 'Buscar comandos o teclas...',
   'Click any key badge to rebind. Supports Ctrl, {osKey} (OS), Shift, and Alt — including direct shortcuts for custom sub tools & groups.':
     'Haz clic en cualquier tecla para reasignarla. Admiten Ctrl, {osKey} (SO), Shift y Alt, también en atajos directos para subherramientas y grupos personalizados.',
+  'Show sub tools without a shortcut ({count})': 'Mostrar subherramientas sin atajo ({count})',
   'Reset all keybindings to defaults': 'Restablecer todos los atajos a los valores predeterminados',
   'Shortcuts reset to defaults': 'Atajos restablecidos a los valores predeterminados',
   'Recording shortcut — press any key combo with Ctrl, {osKey}, Shift, or Alt (Esc to cancel)':

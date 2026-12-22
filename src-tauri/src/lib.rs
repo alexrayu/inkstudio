@@ -2416,17 +2416,27 @@ async fn native_engine_add_mask(
     layer_id: String,
     default_value: Option<u8>,
     record_history: Option<bool>,
+    from_selection: Option<bool>,
+    invert: Option<bool>,
 ) -> Result<ink_engine::DocumentMetaSnapshot, String> {
     let rec = record_history.unwrap_or(true);
     let doc_id_emit = doc_id.clone();
-    let snap = tauri::async_runtime::spawn_blocking(move || {
-        native_docs::add_mask(&doc_id, &layer_id, default_value.unwrap_or(255), rec)
+    let (snap, collab) = tauri::async_runtime::spawn_blocking(move || {
+        native_docs::add_mask(
+            &doc_id,
+            &layer_id,
+            default_value.unwrap_or(255),
+            rec,
+            from_selection.unwrap_or(false),
+            invert.unwrap_or(false),
+        )
     })
     .await
     .map_err(|e| format!("Add mask worker failed: {e}"))??;
     if rec {
         emit_doc_history(&app, &doc_id_emit, &snap.history);
     }
+    native_tools::emit_collab_local_pixels(&app, collab);
     Ok(snap)
 }
 

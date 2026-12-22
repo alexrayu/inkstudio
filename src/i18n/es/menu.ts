@@ -68,6 +68,8 @@ export const ES_MENU: TranslationDictionary = {
   'Color Balance...': 'Balance de color...',
   'Layer Mask': 'Máscara de capa',
   'Mask Already Present': 'La máscara ya existe',
+  'Add Layer Mask from Selection': 'Agregar máscara de capa desde la selección',
+  'Add Inverted Layer Mask': 'Agregar máscara de capa invertida',
   'Add Layer Mask (Reveal All)': 'Agregar máscara de capa (Mostrar todo)',
   'Delete Layer Mask': 'Eliminar la máscara de capa',
   'Enable Layer Mask': 'Activar la máscara de capa',

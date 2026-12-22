@@ -1284,6 +1284,17 @@ describe('UI & GlobalShortcutListener Integration for Custom Groups, SubTool Sho
       invokeReactProp(shortcutsTabBtn, 'onClick');
     });
 
+    // "All" does not list every brush: sub tools without a shortcut are collapsed
+    expect(
+      dom.container.findByAttr(
+        'data-testid',
+        `settings-shortcut-record-${getSubToolCommandId(customBrush.id)}`
+      )
+    ).toBeNull();
+    expect(
+      dom.container.findByAttr('data-testid', 'settings-shortcuts-show-subtools')
+    ).not.toBeNull();
+
     // Filter to 'Sub Tools' category
     const subToolsCatBtn = dom.container.findByAttr(
       'data-testid',

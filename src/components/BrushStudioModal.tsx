@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   X,
   Paintbrush,
@@ -116,6 +116,8 @@ export const BrushStudioModal: React.FC<BrushStudioModalProps> = ({
   const [brushName, setBrushName] = useState<string>(brushSettings.brushName || 'Brush');
   const [category, setCategory] = useState<BrushCategory | 'custom'>('natural-paint');
   const [description, setDescription] = useState<string>('');
+  // Name being typed here, so its own store update does not reset the field.
+  const typedNameRef = useRef<{ preset: string; name: string } | null>(null);
 
   useEffect(() => {
     if (!isOpen) {
@@ -128,7 +130,13 @@ export const BrushStudioModal: React.FC<BrushStudioModalProps> = ({
   }, [isOpen, initialStudioTab]);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      typedNameRef.current = null;
+      return;
+    }
+    const typed = typedNameRef.current;
+    if (typed && typed.preset === activePreset && typed.name === brushSettings.brushName) return;
+    typedNameRef.current = null;
     const builtin = ALL_BUILTIN_BRUSHES.find((b) => b.id === activePreset);
     const custom = getCachedCustomBrushes().find((b) => b.id === activePreset);
     setBrushName(custom?.name || builtin?.name || brushSettings.brushName || 'Custom Brush');
@@ -161,7 +169,7 @@ export const BrushStudioModal: React.FC<BrushStudioModalProps> = ({
         const updated: CspBrush = {
           ...buildExportableBrush(activePreset, getCachedCustomBrushes(), merged),
           id: custom.id,
-          name: brushName || custom.name,
+          name: (patch.brushName ?? brushName) || custom.name,
           category,
           desc: description,
           badge: custom.badge || 'INKB',
@@ -451,6 +459,7 @@ export const BrushStudioModal: React.FC<BrushStudioModalProps> = ({
                 onPatch={handlePatchSettings}
                 brushName={brushName}
                 onBrushNameChange={(name) => {
+                  typedNameRef.current = { preset: activePreset, name };
                   setBrushName(name);
                   handlePatchSettings({ brushName: name });
                 }}

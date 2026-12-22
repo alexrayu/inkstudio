@@ -118,6 +118,7 @@ export const ES_LAYERS: TranslationDictionary = {
   'Lock Transparent Pixels (Alpha Lock)': 'Bloquear píxeles transparentes (bloqueo alfa)',
   'Enable Layer Mask': 'Activar la máscara de capa',
   'Disable Layer Mask': 'Desactivar la máscara de capa',
+  'Add Layer Mask (Alt+click to invert)': 'Añadir máscara de capa (Alt+clic para invertir)',
   'Add Layer Mask': 'Añadir máscara de capa',
   'Reference Layer': 'Capa de referencia',
   'Layer Color Label: {name}': 'Color de etiqueta de capa: {name}',

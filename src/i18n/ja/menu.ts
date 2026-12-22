@@ -68,6 +68,8 @@ export const JA_MENU: TranslationDictionary = {
   'Color Balance...': 'カラーバランス...',
   'Layer Mask': 'レイヤーマスク',
   'Mask Already Present': 'マスクは作成済みです',
+  'Add Layer Mask from Selection': '選択範囲からレイヤーマスクを作成',
+  'Add Inverted Layer Mask': '反転したレイヤーマスクを作成',
   'Add Layer Mask (Reveal All)': 'レイヤーマスクを作成（すべて表示）',
   'Delete Layer Mask': 'レイヤーマスクを削除',
   'Enable Layer Mask': 'レイヤーマスクを有効化',
