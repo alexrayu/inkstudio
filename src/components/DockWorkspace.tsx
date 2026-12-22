@@ -3323,9 +3323,6 @@ export const DockWorkspace: React.FC<DockWorkspaceProps> = React.memo(({
       <div
         data-testid="canvas-center-column"
         className="flex flex-col flex-1 min-w-0 min-h-0 overflow-hidden relative bg-ui-canvas-matte"
-        onMouseDown={() => {
-          if (openPopover) workspaceStoreActions.closePopover();
-        }}
       >
         {/* Canvas Stage Region (DocumentTabBar + CanvasArea + FocusMode / QuickBrush) */}
         <div
