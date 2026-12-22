@@ -23,6 +23,7 @@ pub mod gpu_adapters;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use gpu_adapters::{enumerate_gpu_adapters, GpuAdapterKind, GpuAdapterSummary};
 pub mod gpu_sync;
+mod gpu_texture;
 pub mod gpu_timing;
 pub mod history;
 pub mod hit_test;
@@ -54,6 +55,8 @@ mod regression_dx12_tests;
 mod brush_parity_dx12_tests;
 #[cfg(test)]
 mod brush_quality_perf_tests;
+#[cfg(test)]
+mod visual_quality_tests;
 #[cfg(test)]
 mod engine_frame_profile_tests;
 #[cfg(test)]

@@ -19,6 +19,7 @@ pub mod shape;
 pub mod transform;
 pub mod vector;
 
+use crate::gpu_texture::EngineTextures;
 use crate::tiles::RectI32;
 use crate::types::CameraState;
 use bytemuck::{Pod, Zeroable};
@@ -336,7 +337,7 @@ impl GpuToolPreviewOverlay {
             .get_or_insert_with(|| Self::init_gpu(device, surface_format));
         // The quad still covers `rect`; only the sampled texture shrinks past the GPU limit.
         let (tex_w, tex_h, rgba) = fit_preview_rgba8(device, rect.width, rect.height, rgba);
-        let tex = device.create_texture(&wgpu::TextureDescriptor {
+        let tex = device.create_engine_texture(&wgpu::TextureDescriptor {
             label: Some("ink-tool-preview-rgba8"),
             size: wgpu::Extent3d {
                 width: tex_w,

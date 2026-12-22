@@ -15,6 +15,7 @@ use super::shaders::{
 };
 use super::stroke_pages;
 use super::tip_cache::{BrushTextureKind, TipTextureCache};
+use crate::gpu_texture::EngineTextures;
 use crate::document::{Document, ImpastoLayerLight, LayerNode};
 use crate::memory::{GpuTileKey, GpuTilePool, ScratchBackend};
 use crate::natural_paint::{
@@ -205,7 +206,7 @@ impl SparseStrokePool {
     }
 
     fn alloc_page(device: &wgpu::Device, label: &'static str, capacity: u32) -> StrokePage {
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
+        let texture = device.create_engine_texture(&wgpu::TextureDescriptor {
             label: Some(label),
             size: wgpu::Extent3d {
                 width: TILE_SIZE as u32,
@@ -859,7 +860,7 @@ impl GpuBrushEngine {
         });
 
         // 2. Tiny 1×1 dummy view bound to `padded_in` during wet-edge Pass 1
-        let wet_dummy_tex = device.create_texture(&wgpu::TextureDescriptor {
+        let wet_dummy_tex = device.create_engine_texture(&wgpu::TextureDescriptor {
             label: Some("ink-brush-wet-dummy-1x1"),
             size: wgpu::Extent3d {
                 width: 1,
@@ -906,7 +907,7 @@ impl GpuBrushEngine {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let commit_dummy_sel_tex = device.create_texture(&wgpu::TextureDescriptor {
+        let commit_dummy_sel_tex = device.create_engine_texture(&wgpu::TextureDescriptor {
             label: Some("ink-tile-commit-dummy-sel"),
             size: wgpu::Extent3d {
                 width: 1,
@@ -2926,7 +2927,7 @@ impl GpuBrushEngine {
         } else {
             TILE_SIZE as u32
         };
-        device.create_texture(&wgpu::TextureDescriptor {
+        device.create_engine_texture(&wgpu::TextureDescriptor {
             label: Some(if multi_tile_1024 {
                 "ink-brush-post-scratch-1024"
             } else {
@@ -2952,7 +2953,7 @@ impl GpuBrushEngine {
         } else {
             (1u32, 1u32)
         };
-        device.create_texture(&wgpu::TextureDescriptor {
+        device.create_engine_texture(&wgpu::TextureDescriptor {
             label: Some(if active {
                 "ink-brush-wet-padded-1024x320"
             } else {
