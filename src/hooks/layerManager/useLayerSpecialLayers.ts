@@ -20,6 +20,7 @@ import {
   cloneComicFrames,
   cloneLayerItemForHistory,
   createLayerTreeSnapshotDelta,
+  getFolderDescendantIds,
 } from './layerTreeOps';
 import { LayerManagerContext } from './types';
 import { t } from '../../i18n';
@@ -341,15 +342,19 @@ export function useLayerSpecialLayers(
         comicFrames: group2Frames,
       };
 
-      const directChildren = current.filter((l) => l.parentId === folder.id);
-      const duplicates: Array<[string, string]> = [];
-      const clonedChildren: LayerItem[] = directChildren.map((child) => {
-        const cloneId = `${child.type}-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
-        duplicates.push([child.id, cloneId]);
+      // Folders inside, such as texts with their balloon, are copied with their layers
+      const descendantIds = new Set(getFolderDescendantIds(current, folder.id));
+      const descendants = current.filter((l) => descendantIds.has(l.id));
+      const duplicates = descendants.map((l, i): [string, string] => [
+        l.id,
+        `${l.type}-${Date.now()}-${i}-${Math.random().toString(36).substring(2, 6)}`,
+      ]);
+      const cloneIds = new Map([...duplicates, [folder.id, newFolderId]]);
+      const clonedChildren: LayerItem[] = descendants.map((child) => {
         return {
           ...child,
-          id: cloneId,
-          parentId: newFolderId,
+          id: cloneIds.get(child.id)!,
+          parentId: cloneIds.get(child.parentId!)!,
           textData: child.textData ? JSON.parse(JSON.stringify(child.textData)) : undefined,
           vectorStrokes: child.vectorStrokes
             ? JSON.parse(JSON.stringify(child.vectorStrokes))

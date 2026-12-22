@@ -1382,8 +1382,21 @@ fn size_on_canvas(bounds: [f64; 4], (ox, oy): (f64, f64), doc_w: u32, doc_h: u32
 #[derive(Debug, Clone)]
 struct Balloon {
     shapes: Vec<BalloonShape>,
-    /// Text boxes of balloon layers are relative to this point.
-    center: (f64, f64),
+    /// Centers of the balloons, without tails. Text boxes are relative to one of them.
+    centers: Vec<(f64, f64)>,
+}
+
+impl Balloon {
+    /// Where the box of a text starts from. Texts name their balloon counted from 1; 0 stands
+    /// for the page.
+    fn text_origin(&self, balloon: Option<u32>) -> (f64, f64) {
+        let index = match balloon {
+            Some(0) => return (0.0, 0.0),
+            Some(n) => n as usize - 1,
+            None => 0,
+        };
+        self.centers.get(index).or(self.centers.first()).copied().unwrap_or_default()
+    }
 }
 
 const MAX_EFFECTOR_GRAPHS: usize = 4096;
@@ -1532,10 +1545,38 @@ fn parse_balloon(
     if !matches!(hsize, 96 | 100) || read_u32_be(data, hsize - 24)? != BALLOON_KIND {
         return None;
     }
-    let bound = |i: usize| read_u32_be(data, 24 + i * 4).map(|v| f64::from(v as i32));
-    let center = ((bound(0)? + bound(2)?) / 2.0, (bound(1)? + bound(3)?) / 2.0);
+    let centers = balloon_centers(data);
+    if centers.is_empty() {
+        return None;
+    }
     let shapes = parse_balloon_shapes(data, brushes, points_left).unwrap_or_default();
-    Some(Balloon { shapes, center })
+    Some(Balloon { shapes, centers })
+}
+
+/// Centers of the balloons up to the first header that cannot be read.
+fn balloon_centers(data: &[u8]) -> Vec<(f64, f64)> {
+    let mut centers = Vec::new();
+    let mut off = 0usize;
+    let mut next = || {
+        let header = data.get(off..)?;
+        let hsize = read_u32_be(header, 0)? as usize;
+        if !matches!(hsize, 96 | 100) {
+            return None;
+        }
+        let is_balloon = read_u32_be(header, hsize - 24)? == BALLOON_KIND;
+        let bound = |i: usize| read_u32_be(header, 24 + i * 4).map(|v| f64::from(v as i32));
+        let center = ((bound(0)? + bound(2)?) / 2.0, (bound(1)? + bound(3)?) / 2.0);
+        let points = (read_u32_be(header, 8)? as usize).checked_mul(read_u32_be(header, 16)? as usize)?;
+        off = off.checked_add(hsize)?.checked_add(points)?;
+        Some((is_balloon, center))
+    };
+    for _ in 0..MAX_BALLOON_SHAPES {
+        let Some((is_balloon, center)) = next() else { break };
+        if is_balloon {
+            centers.push(center);
+        }
+    }
+    centers
 }
 
 fn parse_balloon_shapes(
@@ -1888,7 +1929,9 @@ fn frame_panels_to_comic_frames(
         .collect()
 }
 
-/// Text of a CSP text layer, read from `TextLayerString` and `TextLayerAttributes`.
+const MAX_TEXTS_PER_LAYER: usize = 256;
+
+/// One text of a CSP text layer.
 #[derive(Debug, Clone)]
 struct CspText {
     text: String,
@@ -1899,16 +1942,40 @@ struct CspText {
     top: i32,
     /// Offscreen holding CSP's own rendering of the text box.
     image_offscreen: Option<i64>,
+    /// Number of the balloon the box is relative to, see [`Balloon::text_origin`].
+    balloon: Option<u32>,
 }
 
-/// Reads a CSP text layer. `TextLayerAttributes` is a little-endian list of
-/// `[u32 id][u32 size][payload]` records. Ids used: 0x1f font name, 0x20 size (pt x 100),
-/// 0x2a text box (i32 left, top, right, bottom), 0x32 rendered image offscreen.
-fn parse_csp_text_layer(row: &SqlRow) -> Option<CspText> {
-    let text = get_str(row, &["TextLayerString"], "")
+/// Reads the texts of a CSP text layer. The first is in `TextLayerString` and
+/// `TextLayerAttributes`, the others are in arrays with a little-endian u32 size before each entry.
+fn parse_csp_text_layer(row: &SqlRow) -> Vec<CspText> {
+    let entries = |key: &str| {
+        let mut rest = get_bytes(row, &[key]).unwrap_or_default();
+        std::iter::from_fn(move || {
+            let (size, tail) = rest.split_first_chunk::<4>()?;
+            let (entry, tail) = tail.split_at_checked(u32::from_le_bytes(*size) as usize)?;
+            rest = tail;
+            Some(entry)
+        })
+    };
+    let first = parse_csp_text(
+        &get_str(row, &["TextLayerString"], ""),
+        get_bytes(row, &["TextLayerAttributes"]).unwrap_or_default(),
+    );
+    let others = entries("TextLayerStringArray")
+        .zip(entries("TextLayerAttributesArray"))
+        .filter_map(|(text, attrs)| parse_csp_text(&String::from_utf8_lossy(text), attrs));
+    first.into_iter().chain(others).take(MAX_TEXTS_PER_LAYER).collect()
+}
+
+/// `attrs` is a little-endian list of `[u32 id][u32 size][payload]` records. Ids used: 0x1f font
+/// name, 0x20 size (pt x 100), 0x2a text box (i32 left, top, right, bottom), 0x2d balloon number,
+/// 0x32 rendered image offscreen.
+fn parse_csp_text(text: &str, attrs: &[u8]) -> Option<CspText> {
+    let text = text
+        .trim_end_matches('\0')
         .replace("\r\n", "\n")
         .replace('\r', "\n");
-    let attrs = get_bytes(row, &["TextLayerAttributes"])?;
     if text.trim().is_empty() {
         return None;
     }
@@ -1921,6 +1988,7 @@ fn parse_csp_text_layer(row: &SqlRow) -> Option<CspText> {
     let mut size_pt = None;
     let mut bounds = None;
     let mut image_offscreen = None;
+    let mut balloon = None;
     let mut off = 0usize;
     while let (Some(id), Some(size)) = (le_u32(attrs, off), le_u32(attrs, off + 4)) {
         let Some(data) = attrs.get(off + 8..off + 8 + size as usize) else {
@@ -1941,6 +2009,7 @@ fn parse_csp_text_layer(row: &SqlRow) -> Option<CspText> {
                     bounds = Some((l, t));
                 }
             }
+            0x2d => balloon = le_u32(data, 0),
             0x32 => image_offscreen = i32_at(0).filter(|&v| v > 0).map(i64::from),
             _ => {}
         }
@@ -1955,6 +2024,7 @@ fn parse_csp_text_layer(row: &SqlRow) -> Option<CspText> {
         left,
         top,
         image_offscreen,
+        balloon,
     })
 }
 
@@ -2311,7 +2381,11 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
         /// The panel interiors replace a CSP mask without usable pixels.
         vector_mask: bool,
         text: Option<CspText>,
+        /// Further texts of the layer, with CSP's rendering of them.
+        more_texts: Vec<(CspText, Option<OffscreenRecord>)>,
         balloon: Option<&'a Balloon>,
+        /// Balloons move with the layer only. Frame panels also move with its mask.
+        balloon_origin: (f64, f64),
     }
 
     let resolve_render_offscreen = |row: &SqlRow, main_id: i64| -> Option<OffscreenRecord> {
@@ -2430,18 +2504,26 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
 
         // Text layers take their initial pixels from CSP's own rendering of the text box
         let balloon = balloons.get(&(get_i64(row, &["VectorNormalBalloonIndex"], 0), main_id));
-        let text = parse_csp_text_layer(row).map(|mut t| {
-            let (cx, cy) = balloon.map_or((0.0, 0.0), |b| b.center);
-            t.left += (base_ox + cx).round() as i32;
-            t.top += (base_oy + cy).round() as i32;
-            t
+        // Each rendering belongs to one text, so a damaged file cannot have it decoded many times
+        let mut used_images = HashSet::new();
+        let mut texts = parse_csp_text_layer(row).into_iter().map(|mut t| {
+            let (cx, cy) = balloon.map_or((0.0, 0.0), |b| b.text_origin(t.balloon));
+            t.left = t.left.saturating_add((base_ox + cx).round() as i32);
+            t.top = t.top.saturating_add((base_oy + cy).round() as i32);
+            let image = t
+                .image_offscreen
+                .and_then(|id| offscreen_by_id.get(&id))
+                .filter(|o| exta_chunks.contains_key(&o.block_data_id))
+                .filter(|o| used_images.insert(o.block_data_id.clone()));
+            (t, image.cloned())
         });
-        let text_image = text
-            .as_ref()
-            .and_then(|t| offscreen_by_id.get(&t.image_offscreen?))
-            .filter(|o| exta_chunks.contains_key(&o.block_data_id));
-        let (render_offscreen, offset_x, offset_y) = match (&text, text_image) {
-            (Some(t), Some(img)) => (Some(img.clone()), t.left, t.top),
+        let (text, text_image) = texts.next().unzip();
+        // The Story Information layer is not drawn: its page number and author are not needed
+        let more_texts: Vec<_> = texts.filter(|_| layer_type != 800).collect();
+        let (render_offscreen, offset_x, offset_y) = match (&text, text_image.flatten()) {
+            (Some(t), Some(img)) => (Some(img), t.left, t.top),
+            // The rendering found for the layer can be the one of another text
+            (Some(t), None) if !more_texts.is_empty() => (None, t.left, t.top),
             _ => (resolve_render(row, main_id), offset_x, offset_y),
         };
         let comic_frame_mm = get_i64(row, &["ComicFrameLineMipmap"], 0);
@@ -2550,7 +2632,9 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
                     native_frames: false,
                     vector_mask: false,
                     text: None,
+                    more_texts: Vec::new(),
                     balloon: None,
+                    balloon_origin: (0.0, 0.0),
                 });
             }
         }
@@ -2591,7 +2675,9 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
             native_frames,
             vector_mask,
             text,
+            more_texts,
             balloon,
+            balloon_origin: (base_ox, base_oy),
         };
         plans.push(plan);
 
@@ -2708,7 +2794,7 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
 
     // A damaged file could ask for far more balloon paint or memory than the canvas needs.
     // Balloons that are unreadable or beyond the limits are left out: a text stays a plain text layer.
-    static NO_BALLOON: Balloon = Balloon { shapes: Vec::new(), center: (0.0, 0.0) };
+    static NO_BALLOON: Balloon = Balloon { shapes: Vec::new(), centers: Vec::new() };
     let canvas = f64::from(width) * f64::from(height);
     let mut paint_left = MAX_BALLOON_PAINT * canvas.max(MIN_BALLOON_PAINT_CANVAS);
     let mut tiles_left = MAX_BALLOON_TILES;
@@ -2718,8 +2804,8 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
         let Some(balloon) = plan.balloon else {
             continue;
         };
-        let paint = balloon.paint(plan.frame_origin, width, height);
-        let tiles = balloon.tile_count(plan.frame_origin, width, height);
+        let paint = balloon.paint(plan.balloon_origin, width, height);
+        let tiles = balloon.tile_count(plan.balloon_origin, width, height);
         let fits = !balloon.shapes.is_empty() && tiles <= tiles_left;
         match paint.filter(|&p| fits && p <= paint_left) {
             Some(paint) => {
@@ -2730,14 +2816,18 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
         }
     }
 
-    // Text and balloon become a folder with two layers
+    // A text with a balloon or with more texts becomes a folder with a layer for each
+    let mut more_texts_left = MAX_LAYERS.saturating_sub(plans.len());
     let plans: Vec<LayerPlan<'_>> = plans
         .into_iter()
-        .flat_map(|plan| {
-            if plan.balloon.is_none() || plan.text.is_none() {
+        .flat_map(|mut plan| {
+            let mut more_texts = std::mem::take(&mut plan.more_texts);
+            more_texts.truncate(more_texts_left);
+            more_texts_left -= more_texts.len();
+            if plan.text.is_none() || (plan.balloon.is_none() && more_texts.is_empty()) {
                 vec![plan]
             } else {
-                // The folder stands for the CSP layer: it blends, clips and masks both as one
+                // The folder stands for the CSP layer: it blends, clips and masks them as one
                 let part = |kind: &str| LayerPlan {
                     name: format!("{} ({kind})", plan.name),
                     parent_id: Some(plan.id.clone()),
@@ -2753,12 +2843,23 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
                     ..plan.clone()
                 };
                 let text = LayerPlan { balloon: None, id: format!("{}-text", plan.id), ..part("Text") };
-                let balloon = LayerPlan {
+                let others = more_texts.into_iter().enumerate().map(|(i, (t, image))| LayerPlan {
+                    id: format!("{}-text-{}", plan.id, i + 2),
+                    offset_x: t.left,
+                    offset_y: t.top,
+                    text: Some(t),
+                    balloon: None,
+                    render_offscreen: image,
+                    ..part(&format!("Text {}", i + 2))
+                });
+                let mut parts = vec![text];
+                parts.extend(others);
+                parts.extend(plan.balloon.is_some().then(|| LayerPlan {
                     id: format!("{}-balloon", plan.id),
                     text: None,
                     render_offscreen: None,
                     ..part("Balloon")
-                };
+                }));
                 let folder = LayerPlan {
                     is_folder: true,
                     collapsed: true,
@@ -2767,7 +2868,8 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
                     render_offscreen: None,
                     ..plan
                 };
-                vec![folder, text, balloon]
+                parts.insert(0, folder);
+                parts
             }
         })
         .collect();
@@ -3016,7 +3118,7 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
             }
 
             if let Some(balloon) = plan.balloon {
-                draw_balloon_into_tiles(balloon, plan.frame_origin, width, height, &mut tile_map);
+                draw_balloon_into_tiles(balloon, plan.balloon_origin, width, height, &mut tile_map);
             }
 
             let tiles: Vec<RawTile> = tile_map
@@ -7675,7 +7777,7 @@ pub(crate) mod tests {
     fn test_balloon_and_tail_are_drawn_as_one_shape() {
         for header in [96, 100] {
             let balloon = read_balloon(&build_test_balloon(header), &HashMap::new()).unwrap();
-            assert_eq!(balloon.center, (150.0, 60.0));
+            assert_eq!(balloon.centers[0], (150.0, 60.0));
             let mut tiles = HashMap::new();
             draw_balloon_into_tiles(&balloon, (10.0, 5.0), 512, 256, &mut tiles);
             let pixel = |x: usize, y: usize| -> [u8; 4] {
@@ -7819,7 +7921,7 @@ pub(crate) mod tests {
         let good = build_test_balloon(100);
         let damaged = parse(&good[..good.len() - 1]).unwrap();
         assert!(damaged.shapes.is_empty());
-        assert_eq!(damaged.center, (150.0, 60.0));
+        assert_eq!(damaged.centers, [(150.0, 60.0)]);
         assert!(parse(&[]).is_none());
         let point = [(0.0, 0.0, true)];
         // A frame folder panel, a tail without a balloon, unusable numbers
@@ -7878,6 +7980,7 @@ pub(crate) mod tests {
         let mut ink = vec![0u8; 8192];
         ink[0] = 0x80;
         clip.extend_from_slice(&build_exta("ext_text", &build_block_payload(&ink)));
+        clip.extend_from_slice(&build_exta("ext_text_2", &build_block_payload(&ink)));
         clip.extend_from_slice(&build_exta("ext_balloon", balloon));
         clip.extend_from_slice(&build_chunk(b"SQLi", &conn.serialize(DatabaseName::Main).unwrap()));
         clip.extend_from_slice(&build_chunk(b"Foot", &[]));
@@ -7913,6 +8016,136 @@ pub(crate) mod tests {
         assert!(balloon.layer_type == "vector" && !balloon.tiles.is_empty());
         assert!(empty.layer_type == "vector" && !empty.tiles.is_empty());
         assert!(stolen.tiles.is_empty());
+    }
+
+    #[test]
+    fn test_the_mask_offset_of_a_moved_text_layer_does_not_move_its_balloon() {
+        // CSP writes the opposite of the layer offset here once a text layer was moved
+        let read = |mask_offset: (i32, i32)| {
+            let sql = format!(
+                "ALTER TABLE Layer ADD COLUMN LayerMaskOffsetX INTEGER DEFAULT {};
+                 ALTER TABLE Layer ADD COLUMN LayerMaskOffsetY INTEGER DEFAULT {};",
+                mask_offset.0, mask_offset.1
+            );
+            let mut doc = parse_balloon_document(&sql, &build_test_balloon(100));
+            let mut balloon = doc.layers.pop().unwrap();
+            assert_eq!(balloon.name, "Speech (Balloon)");
+            balloon.tiles.sort_by_key(|t| (t.ty, t.tx));
+            balloon.tiles.into_iter().map(|t| (t.tx, t.ty, t.rgba)).collect::<Vec<_>>()
+        };
+        let still = read((0, 0));
+        assert!(!still.is_empty());
+        assert!(read((-10, -5)) == still);
+    }
+
+    /// Layers of a document whose text layer holds more texts: `(text, balloon number, box, image)`.
+    /// The first text has image 2000. `cut` is the number of bytes missing at the end.
+    fn parse_texts(
+        texts: &[(&str, u32, [i32; 4], i32)],
+        cut: usize,
+        sql: &str,
+    ) -> Vec<crate::doc_wire::AssembledLayer> {
+        let hex = |b: &[u8]| b.iter().map(|v| format!("{v:02x}")).collect::<String>();
+        let (mut strings, mut attributes) = (Vec::new(), Vec::new());
+        for &(text, balloon, bounds, image) in texts {
+            let mut attrs = build_text_attributes("Test Regular", 1200, bounds, image);
+            attrs.extend([0x2du32, 4, balloon].iter().flat_map(|v| v.to_le_bytes()));
+            for (array, entry) in [(&mut strings, text.as_bytes()), (&mut attributes, &attrs[..])] {
+                array.extend((entry.len() as u32).to_le_bytes());
+                array.extend(entry);
+            }
+        }
+        attributes.truncate(attributes.len() - cut);
+        let sql = format!(
+            "ALTER TABLE Layer ADD COLUMN TextLayerStringArray BLOB;
+             ALTER TABLE Layer ADD COLUMN TextLayerAttributesArray BLOB;
+             UPDATE Layer SET TextLayerStringArray = X'{}', TextLayerAttributesArray = X'{}'
+             WHERE MainId = 3;
+             INSERT INTO Offscreen SELECT 2001, LayerId, 'ext_text_2', Attribute FROM Offscreen;
+             {sql}",
+            hex(&strings),
+            hex(&attributes)
+        );
+        // A balloon with a tail, then a second balloon with its center at (350, 200)
+        let corners = [(300.0, 180.0, true), (400.0, 180.0, true), (400.0, 220.0, true), (300.0, 220.0, true)];
+        let mut balloons = build_test_balloon(100);
+        balloons.extend(build_balloon_object((100, BALLOON_KIND, 0x2100), &corners, 2.0, BALLOON_COLORS));
+        parse_balloon_document(&sql, &balloons).layers
+    }
+
+    #[test]
+    fn test_every_text_of_a_layer_is_placed_in_the_balloon_it_names() {
+        let texts = [
+            ("Second", 2, [-30, -10, 30, 10], 2001),
+            ("On the page", 0, [20, 30, 80, 50], 2002),
+            ("No such balloon", 9, [-30, -10, 30, 10], 2001),
+            (" ", 1, [-30, -10, 30, 10], 2001),
+        ];
+        let layers = parse_texts(&texts, 0, "");
+        let names: Vec<&str> = layers.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "Speech",
+                "Speech (Text)",
+                "Speech (Text 2)",
+                "Speech (Text 3)",
+                "Speech (Text 4)",
+                "Speech (Balloon)"
+            ]
+        );
+        // The layer is moved by (10, 5)
+        let placed: Vec<_> = layers[1..5]
+            .iter()
+            .map(|l| {
+                assert_eq!(l.layer_type, "text");
+                let d = l.text_data.as_ref().unwrap();
+                (d["text"].as_str().unwrap(), d["x"].as_i64().unwrap(), d["y"].as_i64().unwrap())
+            })
+            .collect();
+        assert_eq!(
+            placed,
+            [("Hi", 130, 55), ("Second", 330, 195), ("On the page", 30, 35), ("No such balloon", 130, 55)]
+        );
+        // The pixels are where the text box is: the first one of the box is inked
+        let (tx, ty) = (330 / TILE_SIZE, 195 / TILE_SIZE);
+        let tile = layers[2].tiles.iter().find(|t| (t.tx, t.ty) == (tx as i32, ty as i32)).unwrap();
+        assert_ne!(tile.rgba[(195 % TILE_SIZE * TILE_SIZE + 330 % TILE_SIZE) * 4 + 3], 0);
+        // An image belongs to the first text that names it
+        let drawn: Vec<bool> = layers[1..5].iter().map(|l| !l.tiles.is_empty()).collect();
+        assert_eq!(drawn, [true, true, false, false]);
+        let ids: HashSet<&str> = layers.iter().map(|l| l.id.as_str()).collect();
+        assert_eq!(ids.len(), layers.len());
+    }
+
+    #[test]
+    fn test_damaged_text_lists_keep_the_readable_texts() {
+        let text = ("More", 2, [-30, -10, 30, 10], 2001);
+        assert_eq!(parse_texts(&[text, text], 1, "").len(), 4);
+        // No layer holds more than the limit
+        assert_eq!(parse_texts(&vec![text; 400], 0, "").len(), MAX_TEXTS_PER_LAYER + 2);
+    }
+
+    #[test]
+    fn test_a_text_without_an_image_does_not_show_the_one_of_another_text() {
+        let text = ("More", 2, [-30, -10, 30, 10], 2001);
+        let layers = parse_texts(&[text], 0, "DELETE FROM Offscreen WHERE MainId = 2000;");
+        assert_eq!(layers[1].text_data.as_ref().unwrap()["text"], "Hi");
+        assert!(layers[1].tiles.is_empty() && !layers[2].tiles.is_empty());
+    }
+
+    #[test]
+    fn test_further_texts_count_towards_the_layer_limit() {
+        let text = ("More", 2, [-30, -10, 30, 10], 2001);
+        // 30 rows with 255 further texts each would be more than 7600 layers
+        let copies = "WITH RECURSIVE n(i) AS (SELECT 100 UNION ALL SELECT i + 1 FROM n WHERE i < 129)
+             INSERT INTO Layer SELECT i, 'Copy', 0, 0, IIF(i < 129, i + 1, 0), 0, 1, 0, 0, NULL, 256, 0,
+             TextLayerString, TextLayerAttributes, TextLayerStringArray, TextLayerAttributesArray
+             FROM n, Layer WHERE MainId = 3;
+             UPDATE Layer SET LayerNextIndex = 100 WHERE MainId = 3;";
+        let layers = parse_texts(&vec![text; 255], 0, copies);
+        let texts = layers.iter().filter(|l| l.layer_type == "text").count();
+        assert!((MAX_LAYERS - 100..=MAX_LAYERS).contains(&texts), "{texts}");
     }
 
     #[test]
