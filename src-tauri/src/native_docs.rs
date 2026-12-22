@@ -798,12 +798,15 @@ pub fn update_layer(
     Ok(snap)
 }
 
+/// Replaces the layer tree. `duplicates` lists `(source, new id)` layers whose pixels are copied
+/// in the same undo step.
 pub fn sync_layers(
     doc_id: &str,
     layers: Vec<LayerNodeMeta>,
     active_layer_id: Option<String>,
     record_history: bool,
     history_label: Option<String>,
+    duplicates: &[(String, String)],
 ) -> Result<DocumentMetaSnapshot, String> {
     native_engine::barrier_flush_active_stroke(true);
     let docs = documents_handle();
@@ -812,6 +815,9 @@ pub fn sync_layers(
         let doc = mgr
             .get_document_mut(doc_id)
             .ok_or_else(|| format!("Document not found: {doc_id}"))?;
+        if let Some((src, _)) = duplicates.iter().find(|(src, _)| doc.layer(src).is_none()) {
+            return Err(format!("Source layer not found: {src}"));
+        }
         let before_layers = if record_history {
             Some(doc.layers.iter().map(|l| l.meta.clone()).collect::<Vec<_>>())
         } else {
@@ -833,8 +839,16 @@ pub fn sync_layers(
         } else {
             Vec::new()
         };
+        // Copied after the "before" snapshot, so undo removes the copies again
+        for (src, dst) in duplicates {
+            doc.duplicate_layer(src, dst.clone(), false)?;
+        }
         doc.sync_layers_metadata(layers, active_layer_id);
         if let Some(bl) = before_layers {
+            let after_grids = duplicates
+                .iter()
+                .filter_map(|(_, dst)| Some((dst.clone(), doc.layer(dst)?.grid.clone_cow())))
+                .collect();
             let target_id = doc.active_layer_id.clone();
             doc.record_tree_history(
                 "layer",
@@ -843,7 +857,7 @@ pub fn sync_layers(
                 bl,
                 before_active,
                 before_grids,
-                Vec::new(),
+                after_grids,
                 Vec::new(),
                 None,
             );
@@ -2025,6 +2039,50 @@ pub async fn recovery_restore_document(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_sync_layers_with_duplicates_is_one_undo_step() {
+        let doc_id = "doc-sync-duplicates";
+        let mut art = LayerNode {
+            meta: LayerNodeMeta::new_raster("art", "Art"),
+            grid: SparseLayerGrid::new(TileFormat::Color32Bit),
+        };
+        art.grid.fill_solid_layer(64, 64, [255, 0, 0, 255]);
+        let dims = CanvasDimensions { width: 64, height: 64, dpi: 72 };
+        let doc = Document::from_layers(
+            doc_id,
+            "Split",
+            dims,
+            CanvasColorMode::Color,
+            vec![art],
+            Some("art".to_string()),
+            20,
+        );
+        let docs = documents_handle();
+        docs.write().insert_and_activate(doc);
+
+        let metas = vec![
+            LayerNodeMeta::new_raster("art-b", "Art"),
+            LayerNodeMeta::new_raster("art", "Art"),
+        ];
+        let pair = ("art".to_string(), "art-b".to_string());
+        sync_layers(doc_id, metas, Some("art".to_string()), true, Some("Split".to_string()), &[pair])
+            .expect("sync_layers failed");
+        let layers = || {
+            let mgr = docs.read();
+            let doc = mgr.get_document(doc_id).unwrap();
+            doc.layers.iter().map(|l| (l.meta.id.clone(), l.grid.tiles.len())).collect::<Vec<_>>()
+        };
+        let split = layers();
+        assert_eq!(split.len(), 2);
+        assert!(split[0].1 > 0, "the copy carries the source pixels");
+
+        undo(doc_id).expect("undo failed");
+        assert_eq!(layers(), vec![split[1].clone()]);
+        redo(doc_id).expect("redo failed");
+        assert_eq!(layers(), split);
+        close_document(doc_id);
+    }
 
     #[test]
     fn test_tauri_scratch_disk_backend_in_process_roundtrip() {

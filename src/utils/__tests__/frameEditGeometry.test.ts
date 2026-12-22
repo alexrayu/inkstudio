@@ -124,8 +124,11 @@ describe('frameEditGeometry', () => {
   it('finds panels across the gutter, including other folders', () => {
     const folders = layout();
     expect(findFollowerEdges(folders, A, 1, 1)).toEqual([{ ...B, edgeIndex: 3 }]);
-    // Bottom of A faces the top of C (60 px horizontal gutter, other folder)
-    expect(findFollowerEdges(folders, A, 2, 1)).toEqual([{ ...C, edgeIndex: 0 }]);
+    // Bottom of A faces the top of C (60 px horizontal gutter, other folder), which also borders B
+    expect(findFollowerEdges(folders, A, 2, 1)).toEqual([
+      { ...C, edgeIndex: 0 },
+      { ...B, edgeIndex: 2 },
+    ]);
     // Top of A faces nothing
     expect(findFollowerEdges(folders, A, 0, 1)).toEqual([]);
   });
@@ -150,6 +153,17 @@ describe('frameEditGeometry', () => {
     const result = applyFrameEdit(folders, A, { kind: 'edge', index: 2, delta: -30, followers });
     expect(result!.map((f) => f.folderId).sort()).toEqual(['f1', 'f2']);
     expect(frameOf(result!, 'f2', 'c')[0].y).toBeCloseTo(530);
+  });
+
+  it('moves every panel on the gutter line so none overlap', () => {
+    // C spans the full width below A and B: dragging A's bottom moves C's top and B's bottom
+    const folders = layout();
+    const followers = findFollowerEdges(folders, A, 2, 1);
+    expect(followers).toHaveLength(2);
+    const result = applyFrameEdit(folders, A, { kind: 'edge', index: 2, delta: -30, followers })!;
+    expect(frameOf(result, 'f1', 'a')[2].y).toBeCloseTo(470);
+    expect(frameOf(result, 'f1', 'b')[2].y).toBeCloseTo(470);
+    expect(frameOf(result, 'f2', 'c')[0].y).toBeCloseTo(530);
   });
 
   it('refuses an edit that collapses a follower', () => {

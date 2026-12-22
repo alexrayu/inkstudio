@@ -240,6 +240,20 @@ describe('useFrameEditTool', () => {
     expect(updateFrameFolders).not.toHaveBeenCalled();
   });
 
+  it('ignores pointer jitter during a click and drops a cancelled drag', () => {
+    let tools = render();
+    tools.handleFrameEditPointerDown(ev(300, 300), { x: 300, y: 300 });
+    tools.handleFrameEditPointerMove(ev(302, 301));
+    tools.handleFrameEditPointerUp(ev(302, 301));
+    expect(updateFrameFolders).not.toHaveBeenCalled();
+
+    tools = render();
+    tools.handleFrameEditPointerDown(ev(300, 300), { x: 300, y: 300 });
+    tools.handleFrameEditPointerMove(ev(350, 300));
+    tools.handleFrameEditPointerUp({ ...ev(350, 300), type: 'pointercancel' });
+    expect(updateFrameFolders).not.toHaveBeenCalled();
+  });
+
   it('extends a panel to the page edge with the yellow triangle', () => {
     click(700, 300);
     // Triangle 16 px outside B's right edge midpoint

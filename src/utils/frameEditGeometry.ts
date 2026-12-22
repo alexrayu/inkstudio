@@ -23,7 +23,7 @@ export interface FrameHit extends FrameRef {
   handle: FrameHandle;
 }
 
-/** An edge of another panel that moves with the dragged edge to keep the gutter. */
+/** An edge of another panel on the same gutter line as the dragged edge; it moves along. */
 export interface FollowerEdge extends FrameRef {
   edgeIndex: number;
 }
@@ -260,11 +260,8 @@ function facingEdges(
   return out;
 }
 
-/**
- * Edges that share the gutter in front of edge `edgeIndex`: facing, parallel, overlapping,
- * and separated by no more than the panel's gutter plus a tolerance.
- */
-export function findFollowerEdges(
+/** Edges facing edge `edgeIndex` across no more than the panel's gutter plus a tolerance. */
+function gutterNeighbors(
   folders: FrameFolderFrames[],
   ref: FrameRef,
   edgeIndex: number,
@@ -277,6 +274,29 @@ export function findFollowerEdges(
   return facingEdges(folders, ref, frame.polygon, edgeIndex)
     .filter((e) => e.distance > -1 && e.distance <= maxGap)
     .map(({ folderId, frameId, edgeIndex: idx }) => ({ folderId, frameId, edgeIndex: idx }));
+}
+
+/**
+ * All edges on the gutter line of edge `edgeIndex`, on both sides. A neighbor can border further
+ * panels on the dragged panel's side; they move too, or the neighbor would overlap them.
+ */
+export function findFollowerEdges(
+  folders: FrameFolderFrames[],
+  ref: FrameRef,
+  edgeIndex: number,
+  zoom: number
+): FollowerEdge[] {
+  const id = (e: FollowerEdge) => `${e.folderId}\u0000${e.frameId}\u0000${e.edgeIndex}`;
+  const line: FollowerEdge[] = [{ ...ref, edgeIndex }];
+  const seen = new Set(line.map(id));
+  for (let i = 0; i < line.length; i++) {
+    for (const next of gutterNeighbors(folders, line[i], line[i].edgeIndex, zoom)) {
+      if (seen.has(id(next))) continue;
+      seen.add(id(next));
+      line.push(next);
+    }
+  }
+  return line.slice(1);
 }
 
 /** Distance along `nrm` from `p` to the border of the page rectangle (0 when outside). */
@@ -348,11 +368,15 @@ export function applyFrameEdit(
   } else if (op.kind === 'translate') {
     edits.set(key(ref), translatePolygon(target.polygon, op.dx, op.dy));
   } else {
+    const nrm = edgeOutwardNormal(target.polygon, op.index);
     edits.set(key(ref), moveEdge(target.polygon, op.index, op.delta));
     for (const f of op.followers) {
       const k = key(f);
       const poly = edits.get(k) ?? findFrame(base, f)?.polygon;
-      if (poly) edits.set(k, moveEdge(poly, f.edgeIndex, -op.delta));
+      if (!poly) continue;
+      // Edges across the gutter face the dragged one and shift the opposite way
+      const sign = dot(edgeOutwardNormal(poly, f.edgeIndex), nrm) < 0 ? -1 : 1;
+      edits.set(k, moveEdge(poly, f.edgeIndex, sign * op.delta));
     }
   }
 
