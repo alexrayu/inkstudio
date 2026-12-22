@@ -323,7 +323,8 @@ pub fn hydrate_assembled_document(
             .layers
             .into_par_iter()
             .map(|al| {
-            let is_folder = al.layer_type == "folder";
+            let is_frame_folder = al.layer_type == "frame-folder";
+            let is_folder = is_frame_folder || al.layer_type == "folder";
             let expr = parse_expression_color_str(al.expression_color.as_deref());
             // Always store hydrated raster tiles in lossless Color32Bit RGBA8 so Grayscale
             // black ink (`[0,0,0,a]`), anti-aliased alpha, and Monochrome white ink (`[255,255,255,a]`)
@@ -336,6 +337,10 @@ pub fn hydrate_assembled_document(
             } else {
                 LayerNodeMeta::new_raster(al.id.clone(), al.name.clone())
             };
+            if is_frame_folder {
+                meta.layer_type = LayerType::FrameFolder;
+                meta.comic_frames = al.comic_frames.clone();
+            }
             if al.layer_type == "text" {
                 meta.layer_type = LayerType::Text;
                 meta.text_data = al.text_data.clone();
@@ -2454,6 +2459,65 @@ mod tests {
     }
 
     #[test]
+    fn test_hydrate_frame_folder_keeps_type_and_comic_frames() {
+        use crate::doc_wire::{AssembledLayer, ParsedDocumentAssembled};
+        use ink_engine::document::{ComicFrame, Point2D};
+
+        let frame = ComicFrame {
+            id: "f1".to_string(),
+            layer_id: "csp-frames".to_string(),
+            polygon: vec![
+                Point2D { x: 10.0, y: 10.0 },
+                Point2D { x: 100.0, y: 10.0 },
+                Point2D { x: 100.0, y: 80.0 },
+            ],
+            border_width: 4.0,
+            gutter_vertical: 30.0,
+            gutter_horizontal: 50.0,
+            clip_children: true,
+            fill_background: Some(false),
+            fill_color: None,
+            stroke_color: Some("#000000".to_string()),
+        };
+        let parsed = ParsedDocumentAssembled {
+            width: 256,
+            height: 256,
+            dpi: 300,
+            color_mode: "color".to_string(),
+            preview: None,
+            layers: vec![AssembledLayer {
+                id: "csp-frames".to_string(),
+                name: "Panels".to_string(),
+                layer_type: "frame-folder".to_string(),
+                visible: true,
+                opacity: 1.0,
+                blend_mode: "pass-through".to_string(),
+                locked: false,
+                alpha_locked: false,
+                clipped: false,
+                collapsed: false,
+                parent_id: None,
+                solid_fill_hex: None,
+                expression_color: None,
+                mono_express_black: None,
+                mono_express_white: None,
+                layer_color_enabled: None,
+                layer_color: None,
+                layer_sub_color: None,
+                tiles: Vec::new(),
+                mask: None,
+                comic_frames: Some(vec![frame.clone()]),
+                text_data: None,
+            }],
+        };
+
+        let (doc, _) = hydrate_assembled_document(parsed, "doc-clip-frames", "test.clip", 50);
+        let layer = doc.layer("csp-frames").expect("frame folder");
+        assert_eq!(layer.meta.layer_type, LayerType::FrameFolder);
+        assert_eq!(layer.meta.comic_frames, Some(vec![frame]));
+    }
+
+    #[test]
     fn test_hydrate_text_layer_keeps_type_text_data_and_pixels() {
         use crate::doc_wire::{AssembledLayer, ParsedDocumentAssembled, RawTile, BYTES_32BIT};
 
@@ -2487,6 +2551,7 @@ mod tests {
                 layer_sub_color: None,
                 tiles: vec![RawTile { tx: 0, ty: 0, rgba }],
                 mask: None,
+                comic_frames: None,
                 text_data: Some(text_data.clone()),
             }],
         };
@@ -2552,6 +2617,7 @@ mod tests {
                         rgba: gray_rgba,
                     }],
                     mask: None,
+                    comic_frames: None,
                     text_data: None,
                 },
                 AssembledLayer {
@@ -2579,6 +2645,7 @@ mod tests {
                         rgba: mono_rgba,
                     }],
                     mask: None,
+                    comic_frames: None,
                     text_data: None,
                 },
             ],
