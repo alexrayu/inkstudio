@@ -670,7 +670,10 @@ export function useSelectionTools({
       const fallbackId = activeLayerId;
       if (!guardCollabEdit(targets)) return;
 
-      void nativeTransformBegin(mode, targets)
+      // Transform reads the layer, which has a hole where a floating selection was lifted.
+      const ready = selection?.floating ? handleCommitFloatingSelection() : null;
+      const begin = () => nativeTransformBegin(mode, targets);
+      void (ready ? ready.then(begin) : begin())
         .then((snap) => {
           if (!snap || !snap.active) {
             showToast(t('Nothing to transform on selected layer'));
@@ -694,6 +697,7 @@ export function useSelectionTools({
       activeLayerId,
       selectedLayerIds,
       selection,
+      handleCommitFloatingSelection,
       flushPendingHistoryTasks,
       showToast,
       activateTransformToolState,
@@ -712,7 +716,9 @@ export function useSelectionTools({
       const mode = normalizeTransformMode(initialMode);
       const ignoreSelection = opts?.ignoreSelection ?? true;
       const hasSel = ignoreSelection ? false : Boolean(selection);
-      void nativeTransformBegin(mode, [layerId], ignoreSelection)
+      const ready = selection?.floating ? handleCommitFloatingSelection() : null;
+      const begin = () => nativeTransformBegin(mode, [layerId], ignoreSelection);
+      void (ready ? ready.then(begin) : begin())
         .then((snap) => {
           if (!snap || !snap.active) return;
           activateTransformToolState();
@@ -722,7 +728,7 @@ export function useSelectionTools({
           console.warn('[NativeTransform] imported layer begin failed:', err);
         });
     },
-    [selection, flushPendingHistoryTasks, activateTransformToolState]
+    [selection, handleCommitFloatingSelection, flushPendingHistoryTasks, activateTransformToolState]
   );
 
   const quickTransformInFlightRef = useRef(false);

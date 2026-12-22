@@ -515,7 +515,10 @@ export function useDrawingHistory({
         res.dimensionsChanged ||
         Boolean(res.documentStateDelta);
       if (!didMutate) return;
+      // Undo of a floating selection first records its move, then reverts exactly that step.
+      const undidPendingMove = direction === 'undo' && nextIndex === prevIndex;
       const resolvedLabel =
+        (undidPendingMove && nextEntries[nextIndex + 1]?.label) ||
         candidateLabel ||
         (direction === 'undo'
           ? nextEntries[nextIndex + 1]?.label

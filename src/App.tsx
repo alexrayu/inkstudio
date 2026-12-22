@@ -2329,6 +2329,12 @@ export function App() {
     ]
   );
 
+  // A moved selection that still floats has no history entry yet, but undo puts it back.
+  const canUndo =
+    drawing.canUndo ||
+    (is3DLayerOpen && canUndo3D) ||
+    Boolean(selectionTools.selection?.floating);
+
   // Memoized Top Menu Bar Sections (independent of brush size & color)
   const menuSections = useAppMenuSections({
     onOpenCollabModal: collab.setIsHostModalOpen,
@@ -2338,7 +2344,7 @@ export function App() {
     activeLayer: layerMgr.activeLayer,
     activeLayerId: layerMgr.activeLayerId,
     selection: selectionTools.selection,
-    canUndo: drawing.canUndo || (is3DLayerOpen && canUndo3D),
+    canUndo,
     canRedo: drawing.canRedo || (is3DLayerOpen && canRedo3D),
     flipX: nav.flipX,
     flipY: nav.flipY,
@@ -2660,7 +2666,7 @@ export function App() {
       handleFileInputChange={docLifecycle.handleFileInputChange}
       handlePasteFileInputChange={docLifecycle.handlePasteFileInputChange}
       handleImport3DFileInputChange={docLifecycle.handleImport3DFileInputChange}
-      canUndo={drawing.canUndo || (is3DLayerOpen && canUndo3D)}
+      canUndo={canUndo}
       canRedo={drawing.canRedo || (is3DLayerOpen && canRedo3D)}
       handleUndo={handleUndo}
       redo={handleRedo}

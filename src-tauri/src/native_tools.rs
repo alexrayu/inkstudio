@@ -77,6 +77,16 @@ fn emit_selection_event(app: &tauri::AppHandle, doc_id: String, selection: &Sele
     );
 }
 
+/// Tells the UI about the selection a history step (undo, redo, jump) left behind.
+pub(crate) fn emit_history_selection(
+    app: &tauri::AppHandle,
+    res: &native_docs::NativeHistoryMutationResult,
+) {
+    if let Some(selection) = &res.selection {
+        emit_selection_event(app, res.doc.id.clone(), selection);
+    }
+}
+
 /// Tells previews (Navigator) that `doc_id`'s pixels changed without a local history entry.
 fn emit_doc_pixels_changed(app: &tauri::AppHandle, doc_id: &str, layer_ids: Vec<String>) {
     let _ = app.emit(

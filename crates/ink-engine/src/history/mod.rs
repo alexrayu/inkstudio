@@ -7,6 +7,7 @@
 pub mod merge;
 
 use crate::document::types::{CanvasDimensions, LayerId, LayerNodeMeta};
+use crate::selection::SparseSelectionMask;
 use crate::tiles::{CowTileDelta, SparseLayerGrid, TileCoord, TileKind};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -88,6 +89,14 @@ pub struct CanvasResizeDelta {
     pub after_grids: Vec<(LayerId, SparseLayerGrid)>,
 }
 
+/// Selection mask before and after a step that moves it together with its pixels.
+/// Mask tiles are `Arc`s, so this stays cheap.
+#[derive(Debug, Clone)]
+pub struct SelectionDelta {
+    pub before: Option<SparseSelectionMask>,
+    pub after: Option<SparseSelectionMask>,
+}
+
 /// Full Rust-side CoW history entry (kept strictly in Rust memory; only `meta` crosses IPC).
 #[derive(Debug, Clone)]
 pub struct HistoryEntry {
@@ -97,6 +106,7 @@ pub struct HistoryEntry {
     pub canvas_resize_delta: Option<CanvasResizeDelta>,
     /// Arbitrary non-raster document state delta (rulers, animation, selection) for UI sync.
     pub document_state_delta: Option<serde_json::Value>,
+    pub selection_delta: Option<SelectionDelta>,
     pub peer_id: Option<String>,
     pub stroke_id: Option<String>,
     pub is_mask_edit: bool,
@@ -133,6 +143,8 @@ pub struct AppliedHistoryChange {
     pub changed_mask_layer_ids: HashSet<LayerId>,
     /// Tiles where a peer's edits were kept (pixel-level 3-way merge or non-invertible skip).
     pub contested_tile_count: usize,
+    /// The document's selection was changed (restored, or a floating one was settled).
+    pub selection_changed: bool,
 }
 
 impl AppliedHistoryChange {
@@ -161,6 +173,7 @@ impl AppliedHistoryChange {
         }
         self.changed_mask_layer_ids.extend(other.changed_mask_layer_ids);
         self.contested_tile_count += other.contested_tile_count;
+        self.selection_changed |= other.selection_changed;
     }
 
     /// Sorts + deduplicates tile lists and drops empty ones.
@@ -180,6 +193,7 @@ impl AppliedHistoryChange {
             && self.document_state_delta.is_none()
             && self.changed_tiles.is_empty()
             && self.changed_mask_layer_ids.is_empty()
+            && !self.selection_changed
     }
 }
 
@@ -263,6 +277,7 @@ impl HistoryStack {
             layer_tree_delta: None,
             canvas_resize_delta: None,
             document_state_delta: None,
+            selection_delta: None,
             peer_id: None,
             stroke_id: None,
             is_mask_edit: false,
@@ -600,6 +615,11 @@ impl HistoryStack {
                     out.push(a);
                 }
             }
+            if let Some(ref sd) = e.selection_delta {
+                for mask in sd.before.iter().chain(sd.after.iter()) {
+                    out.extend(mask.tiles.values());
+                }
+            }
             if let Some(ref lt) = e.layer_tree_delta {
                 for (_, g) in lt.before_grids.iter().chain(lt.after_grids.iter()) {
                     out.extend(g.tiles.values());
@@ -660,6 +680,7 @@ mod tests {
             layer_tree_delta: None,
             canvas_resize_delta: None,
             document_state_delta: None,
+            selection_delta: None,
             peer_id: peer.map(ToString::to_string),
             stroke_id: Some(id.to_string()),
             is_mask_edit: false,

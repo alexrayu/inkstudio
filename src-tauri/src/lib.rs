@@ -2530,55 +2530,70 @@ async fn native_engine_ingest_dirty_rect(
 
 #[tauri::command]
 async fn native_engine_undo(
+    app: tauri::AppHandle,
     doc_id: String,
 ) -> Result<native_docs::NativeHistoryMutationResult, String> {
-    tauri::async_runtime::spawn_blocking(move || native_docs::undo(&doc_id))
+    let res = tauri::async_runtime::spawn_blocking(move || native_docs::undo(&doc_id))
         .await
-        .map_err(|e| format!("Undo worker failed: {e}"))?
+        .map_err(|e| format!("Undo worker failed: {e}"))??;
+    native_tools::emit_history_selection(&app, &res);
+    Ok(res)
 }
 
 #[tauri::command]
 async fn native_engine_redo(
+    app: tauri::AppHandle,
     doc_id: String,
 ) -> Result<native_docs::NativeHistoryMutationResult, String> {
-    tauri::async_runtime::spawn_blocking(move || native_docs::redo(&doc_id))
+    let res = tauri::async_runtime::spawn_blocking(move || native_docs::redo(&doc_id))
         .await
-        .map_err(|e| format!("Redo worker failed: {e}"))?
+        .map_err(|e| format!("Redo worker failed: {e}"))??;
+    native_tools::emit_history_selection(&app, &res);
+    Ok(res)
 }
 
 #[tauri::command]
 async fn native_engine_jump_history(
+    app: tauri::AppHandle,
     doc_id: String,
     target_index: usize,
 ) -> Result<native_docs::NativeHistoryMutationResult, String> {
-    tauri::async_runtime::spawn_blocking(move || native_docs::jump_history(&doc_id, target_index))
+    let res = tauri::async_runtime::spawn_blocking(move || native_docs::jump_history(&doc_id, target_index))
         .await
-        .map_err(|e| format!("Jump history worker failed: {e}"))?
+        .map_err(|e| format!("Jump history worker failed: {e}"))??;
+    native_tools::emit_history_selection(&app, &res);
+    Ok(res)
 }
 
 #[tauri::command]
 async fn native_engine_selective_undo(
+    app: tauri::AppHandle,
     doc_id: String,
     peer_id: Option<String>,
     stroke_id: Option<String>,
 ) -> Result<native_docs::NativeHistoryMutationResult, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    let res = tauri::async_runtime::spawn_blocking(move || {
         native_docs::selective_undo(&doc_id, peer_id.as_deref(), stroke_id.as_deref())
     })
     .await
-    .map_err(|e| format!("Selective undo worker failed: {e}"))?
+    .map_err(|e| format!("Selective undo worker failed: {e}"))??;
+    native_tools::emit_history_selection(&app, &res);
+    Ok(res)
 }
 
 #[tauri::command]
 async fn native_engine_selective_redo(
+    app: tauri::AppHandle,
     doc_id: String,
     peer_id: Option<String>,
 ) -> Result<native_docs::NativeHistoryMutationResult, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    let res = tauri::async_runtime::spawn_blocking(move || {
         native_docs::selective_redo(&doc_id, peer_id.as_deref())
     })
     .await
-    .map_err(|e| format!("Selective redo worker failed: {e}"))?
+    .map_err(|e| format!("Selective redo worker failed: {e}"))??;
+    native_tools::emit_history_selection(&app, &res);
+    Ok(res)
 }
 
 #[tauri::command]

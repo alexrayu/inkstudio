@@ -1633,3 +1633,106 @@ fn test_select_layer_alpha_builds_selection_from_layer_opacity() {
     let px = doc.layer(&l1).unwrap().grid.get_pixel_rgba8(85, 95, None);
     assert_eq!(px, [10, 20, 30, 255]);
 }
+
+/// A red square painted at (40,40)..(80,80) as a normal undoable step, selected and lifted.
+fn doc_with_lifted_square() -> (Document, String) {
+    let mut doc = make_doc("float-undo", 512, 512);
+    let l1 = "ink".to_string();
+    doc.add_layer(make_raster_meta(&l1, "Ink", None), None, true, false);
+    let _ = select_rect(&mut doc, RectI32::new(40, 40, 40, 40), SelectionCombineMode::Replace);
+    assert!(fill_selection_color(&mut doc, &l1, [200, 10, 10, 255], 1.0, None).unwrap().modified);
+    assert!(lift_floating_selection(&mut doc, &l1, None).unwrap().has_floating);
+    assert_eq!(read_pixel(&doc, &l1, 50, 50)[3], 0, "the lift leaves a hole");
+    (doc, l1)
+}
+
+fn has_floating(doc: &Document) -> bool {
+    doc.selection.as_ref().is_some_and(|s| s.floating.is_some())
+}
+
+/// Issue #26: the lift is not a history step, so undo used to revert the step BEFORE the move
+/// and leave the lifted copy floating on top (a clone).
+#[test]
+fn undo_puts_a_moved_floating_selection_back_and_redo_moves_it_again() {
+    let (mut doc, l1) = doc_with_lifted_square();
+    let _ = move_floating_selection(&mut doc, 300, 200);
+
+    let change = doc.undo();
+    assert!(!has_floating(&doc), "no copy keeps floating");
+    assert_eq!(read_pixel(&doc, &l1, 50, 50), [200, 10, 10, 255], "pixels are back");
+    assert_eq!(read_pixel(&doc, &l1, 310, 210)[3], 0, "nothing stays at the target");
+    assert_eq!(doc.selection.as_ref().unwrap().bounds, RectI32::new(40, 40, 40, 40));
+    assert!(change.selection_changed && change.changed_layer_ids.contains(&l1));
+
+    let change = doc.redo();
+    assert!(change.selection_changed);
+    assert_eq!(read_pixel(&doc, &l1, 50, 50)[3], 0);
+    assert_eq!(read_pixel(&doc, &l1, 310, 210), [200, 10, 10, 255]);
+    assert_eq!(doc.selection.as_ref().unwrap().bounds, RectI32::new(300, 200, 40, 40));
+
+    // Back again, then the step before the move.
+    doc.undo();
+    doc.undo();
+    assert_eq!(read_pixel(&doc, &l1, 50, 50)[3], 0, "the fill itself is undone");
+}
+
+#[test]
+fn undo_returns_the_selection_through_several_committed_moves() {
+    let (mut doc, l1) = doc_with_lifted_square();
+    let _ = move_floating_selection(&mut doc, 140, 40);
+    let _ = commit_floating_selection(&mut doc, None).unwrap();
+    let _ = lift_floating_selection(&mut doc, &l1, None).unwrap();
+    let _ = move_floating_selection(&mut doc, 240, 40);
+    let _ = commit_floating_selection(&mut doc, None).unwrap();
+    for x in [140, 40] {
+        doc.undo();
+        assert_eq!(doc.selection.as_ref().unwrap().bounds, RectI32::new(x, 40, 40, 40));
+        assert_eq!(read_pixel(&doc, &l1, x + 10, 50), [200, 10, 10, 255]);
+    }
+
+    // A selection made after the move is the user's own: undo must not replace it.
+    doc.redo();
+    let _ = select_rect(&mut doc, RectI32::new(5, 5, 20, 20), SelectionCombineMode::Replace);
+    assert!(!doc.undo().selection_changed);
+    assert_eq!(doc.selection.as_ref().unwrap().bounds, RectI32::new(5, 5, 20, 20));
+}
+
+/// A click inside the selection lifts it without moving: nothing to undo there, so undo goes on
+/// to the previous step, and a pending redo survives.
+#[test]
+fn an_unmoved_floating_selection_is_dropped_silently_by_undo_and_redo() {
+    let (mut doc, l1) = doc_with_lifted_square();
+    let steps = doc.history.len();
+    doc.undo();
+    assert!(!has_floating(&doc));
+    assert_eq!(doc.history.len(), steps, "no extra step");
+    assert_eq!(read_pixel(&doc, &l1, 50, 50)[3], 0, "the fill is undone in one press");
+    doc.redo();
+    assert_eq!(read_pixel(&doc, &l1, 50, 50), [200, 10, 10, 255]);
+
+    let _ = select_rect(&mut doc, RectI32::new(60, 60, 60, 60), SelectionCombineMode::Replace);
+    assert!(fill_selection_color(&mut doc, &l1, [10, 10, 200, 255], 1.0, None).unwrap().modified);
+    doc.undo();
+    let _ = lift_floating_selection(&mut doc, &l1, None).unwrap();
+    assert!(has_floating(&doc));
+    doc.redo();
+    assert!(!has_floating(&doc));
+    assert_eq!(read_pixel(&doc, &l1, 100, 100), [10, 10, 200, 255], "redo still works");
+}
+
+#[test]
+fn history_jump_and_selective_undo_settle_a_floating_selection_first() {
+    let (mut doc, l1) = doc_with_lifted_square();
+    let cur = doc.history.index() as usize;
+    let _ = move_floating_selection(&mut doc, 300, 200);
+    doc.jump_to_history(cur);
+    assert!(!has_floating(&doc));
+    assert_eq!(read_pixel(&doc, &l1, 50, 50), [200, 10, 10, 255]);
+
+    let _ = lift_floating_selection(&mut doc, &l1, None).unwrap();
+    let _ = move_floating_selection(&mut doc, 300, 200);
+    let out = doc.selective_undo(Some("local"), None);
+    assert!(out.applied && !has_floating(&doc));
+    assert_eq!(read_pixel(&doc, &l1, 50, 50), [200, 10, 10, 255]);
+    assert_eq!(read_pixel(&doc, &l1, 310, 210)[3], 0);
+}

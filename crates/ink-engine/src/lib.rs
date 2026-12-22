@@ -91,7 +91,7 @@ pub use document::{
 pub use engine::{EngineConfig, EngineHandle, EnginePerfSnapshot, EnginePerfStages};
 pub use history::{
     AppliedHistoryChange, CanvasResizeDelta, HistoryEntry, HistoryItemMeta, HistoryStack,
-    HistoryStateSnapshot, LayerTreeMutation, SelectiveUndoOutcome,
+    HistoryStateSnapshot, LayerTreeMutation, SelectionDelta, SelectiveUndoOutcome,
 };
 pub use hit_test::{HitTestState, SharedHitTest};
 pub use memory::{

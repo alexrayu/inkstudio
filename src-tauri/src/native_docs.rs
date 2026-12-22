@@ -194,6 +194,10 @@ pub struct NativeHistoryMutationResult {
     /// so the wire encoder sends exactly this step's result (collab sessions only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collab_capture_id: Option<u64>,
+    /// The document's selection after the step, when the step changed it (a floating selection
+    /// was settled, or an undone / redone move brought its mask back).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<ink_engine::selection::SelectionMetaSnapshot>,
 }
 
 impl NativeHistoryMutationResult {
@@ -210,6 +214,12 @@ impl NativeHistoryMutationResult {
             change.changed_mask_layer_ids.into_iter().collect();
         changed_mask_layer_ids.sort();
         let contested_tile_count = change.contested_tile_count;
+        let selection = change.selection_changed.then(|| {
+            doc.selection.as_ref().map_or_else(
+                ink_engine::selection::SelectionMetaSnapshot::empty,
+                |sel| sel.snapshot_meta(),
+            )
+        });
         NativeHistoryMutationResult {
             doc: doc.snapshot_meta(),
             dimensions_changed: change.dimensions_changed,
@@ -222,6 +232,7 @@ impl NativeHistoryMutationResult {
             contested_tile_count,
             preserved_peer_edits: contested_tile_count > 0,
             collab_capture_id,
+            selection,
         }
     }
 }
@@ -1351,6 +1362,7 @@ pub fn push_history_meta(
         layer_tree_delta: None,
         canvas_resize_delta: None,
         document_state_delta,
+        selection_delta: None,
         peer_id: None,
         stroke_id: None,
         is_mask_edit: false,

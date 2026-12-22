@@ -1122,7 +1122,7 @@ pub fn lift_floating_selection(
     };
 
     // Snapshot source layer tiles before clearing so cancel/commit builds exact CoW deltas
-    let before_tiles = {
+    let before_tiles: std::collections::HashMap<TileCoord, Option<Arc<crate::tiles::TileData>>> = {
         let Some(node) = doc.layer(layer_id) else {
             return Err(format!("Layer not found: {layer_id}"));
         };
@@ -1136,6 +1136,7 @@ pub fn lift_floating_selection(
     // Clear selected pixels from base layer without recording a separate undo step yet
     let rect = RectI32::new(clip.x, clip.y, clip.width, clip.height);
     let mask = sel.read_rect(rect);
+    let mut lift_deltas = Vec::new();
     if let Some(node) = doc.layer_mut(layer_id) {
         let mut rgba = node.grid.read_rgba8_rect(rect, false, scratch)?;
         for (px, &m) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(mask.iter()) {
@@ -1147,7 +1148,18 @@ pub fn lift_floating_selection(
             }
         }
         let thresh = node.meta.mono_threshold.unwrap_or(128);
-        let _ = node.grid.write_rgba8_rect(&rgba, rect, thresh, scratch);
+        let touched = node.grid.write_rgba8_rect(&rgba, rect, thresh, scratch).unwrap_or_default();
+        lift_deltas = touched
+            .into_iter()
+            .map(|coord| crate::tiles::CowTileDelta {
+                layer_id: layer_id.to_string(),
+                kind: TileKind::Raster,
+                coord,
+                before: before_tiles.get(&coord).cloned().flatten(),
+                after: node.grid.tiles.get(&coord).cloned(),
+                remote_epoch: node.grid.remote_epochs.get(&coord).copied().unwrap_or(0),
+            })
+            .collect();
     }
 
     if let Some(ref mut s) = doc.selection {
@@ -1161,6 +1173,8 @@ pub fn lift_floating_selection(
             height: clip.height,
             rgba: Arc::from(clip.rgba),
             before_tiles,
+            lift_deltas,
+            mask_version: sel.version,
             version: crate::tiles::allocate_tile_version(),
         });
         s.bump_version();
@@ -1200,6 +1214,10 @@ pub fn commit_floating_selection(
     let doc_rect = RectI32::new(0, 0, doc.dimensions.width, doc.dimensions.height);
     let fl_rect = RectI32::new(fl.x, fl.y, fl.width, fl.height);
     let clipped = fl_rect.intersect(doc_rect);
+    // The mask has not moved yet: with its pre-lift version it is the selection to return to.
+    sel.version = fl.mask_version;
+    let mask_before = sel.clone();
+    let mut history_id = None;
 
     if let Some(node) = doc.layer_mut(&fl.layer_id) {
         if !clipped.is_empty() {
@@ -1263,7 +1281,7 @@ pub fn commit_floating_selection(
                 });
             }
         }
-        doc.record_stroke_deltas(
+        history_id = doc.record_stroke_deltas(
             &fl.layer_id,
             "selection-move",
             "Move Selection",
@@ -1288,12 +1306,18 @@ pub fn commit_floating_selection(
         sel.combine_rect(shifted_rect, &old_buf, SelectionCombineMode::Replace);
     }
 
-    if sel.is_empty() {
-        doc.selection = None;
-        Ok(SelectionMetaSnapshot::empty())
+    let (after, meta) = if sel.is_empty() {
+        (None, SelectionMetaSnapshot::empty())
     } else {
         let meta = sel.snapshot_meta();
-        doc.selection = Some(sel);
-        Ok(meta)
+        (Some(sel), meta)
+    };
+    if let Some(entry) = doc.history.entries_mut().last_mut().filter(|e| Some(&e.meta.id) == history_id.as_ref()) {
+        entry.selection_delta = Some(crate::history::SelectionDelta {
+            before: Some(mask_before),
+            after: after.clone(),
+        });
     }
+    doc.selection = after;
+    Ok(meta)
 }
