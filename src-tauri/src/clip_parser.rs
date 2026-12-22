@@ -1108,8 +1108,6 @@ fn extract_solid_fill_color(
     None
 }
 
-/// Parses a `.clip` / `.csp` / `.lip` file buffer natively using bundled rusqlite + flate2 + rayon,
-/// returning raw assembled layers ready for direct zero-copy hydration into `ink-engine`.
 /// Closed comic frame panel outline in canvas pixels, read from a frame folder's vector data.
 #[derive(Debug, Clone)]
 struct FramePanel {
@@ -1309,6 +1307,8 @@ fn csp_text_to_text_data(t: &CspText, dpi: u32) -> serde_json::Value {
     })
 }
 
+/// Parses a `.clip` / `.csp` / `.lip` file buffer natively using bundled rusqlite + flate2 + rayon,
+/// returning raw assembled layers ready for direct zero-copy hydration into `ink-engine`.
 pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocumentAssembled, String> {
     let chunks = parse_csp_chunks(bytes);
     let sqlite_data = find_sqlite_data(&chunks, bytes).ok_or_else(|| {

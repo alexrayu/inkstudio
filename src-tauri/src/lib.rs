@@ -2289,12 +2289,20 @@ async fn native_engine_sync_layers(
     active_layer_id: Option<String>,
     record_history: Option<bool>,
     history_label: Option<String>,
+    duplicates: Option<Vec<(String, String)>>,
 ) -> Result<ink_engine::DocumentMetaSnapshot, String> {
     native_engine::wait_for_init().await;
     let rec = record_history.unwrap_or(false);
     let doc_id_emit = doc_id.clone();
     let snap = tauri::async_runtime::spawn_blocking(move || {
-        native_docs::sync_layers(&doc_id, layers, active_layer_id, rec, history_label)
+        native_docs::sync_layers(
+            &doc_id,
+            layers,
+            active_layer_id,
+            rec,
+            history_label,
+            &duplicates.unwrap_or_default(),
+        )
     })
     .await
     .map_err(|e| format!("Sync layers worker failed: {e}"))??;

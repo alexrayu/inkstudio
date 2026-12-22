@@ -210,6 +210,7 @@ export const CanvasArea: React.FC<CanvasAreaProps> = React.memo((props) => {
     brushOpacity: brushSettings.opacity,
     colorMode,
     nativeCanvasActive: nativeActive,
+    editingTextLayerId: props.textSession?.editingLayerId,
   });
 
   const {

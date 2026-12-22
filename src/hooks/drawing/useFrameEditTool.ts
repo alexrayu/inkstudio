@@ -40,6 +40,9 @@ export interface UseFrameEditToolResult {
   handleFrameEditPointerUp: (e: React.PointerEvent<HTMLElement>) => boolean;
 }
 
+/** Screen pixels the pointer must travel before a press becomes a drag. */
+const DRAG_THRESHOLD_PX = 3;
+
 interface FrameDrag {
   ref: FrameRef;
   handle: Exclude<FrameHandle, { kind: 'extend' }>;
@@ -260,6 +263,10 @@ export function useFrameEditTool({
       const pt = getCanvasCoords(e);
       const dx = pt.x - drag.start.x;
       const dy = pt.y - drag.start.y;
+      // Pointer jitter during a click must not move the panel
+      if (!drag.result && Math.hypot(dx, dy) * (zoomRef.current || 1) < DRAG_THRESHOLD_PX) {
+        return true;
+      }
       let op: FrameEditOp;
       if (drag.handle.kind === 'vertex') {
         const base = findFrame(drag.base, drag.ref);
@@ -284,7 +291,7 @@ export function useFrameEditTool({
       }
       return true;
     },
-    [getCanvasCoords]
+    [getCanvasCoords, zoomRef]
   );
 
   const handleFrameEditPointerUp = useCallback(
@@ -300,7 +307,7 @@ export function useFrameEditTool({
       } catch {
         // Pointer capture is best effort
       }
-      if (drag.result) commit(drag.result, { historyLabel: dragLabel(drag.handle) });
+      if (drag.result && e.type !== 'pointercancel') commit(drag.result, { historyLabel: dragLabel(drag.handle) });
       return true;
     },
     [commit]

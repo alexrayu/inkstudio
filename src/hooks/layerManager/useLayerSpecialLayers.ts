@@ -10,7 +10,6 @@ import {
 } from '../../types/editor';
 import { divideFramesInFolder, Point2D } from '../../utils/frameEngine';
 import {
-  duplicateNativeLayer,
   syncNativeLayers,
   updateNativeLayer,
 } from '../../utils/nativeEngineBridge';
@@ -343,10 +342,10 @@ export function useLayerSpecialLayers(
       };
 
       const directChildren = current.filter((l) => l.parentId === folder.id);
-      const dupPairs: Array<{ srcId: string; dstId: string }> = [];
+      const duplicates: Array<[string, string]> = [];
       const clonedChildren: LayerItem[] = directChildren.map((child) => {
         const cloneId = `${child.type}-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
-        dupPairs.push({ srcId: child.id, dstId: cloneId });
+        duplicates.push([child.id, cloneId]);
         return {
           ...child,
           id: cloneId,
@@ -365,12 +364,7 @@ export function useLayerSpecialLayers(
       setLayers(syncNext);
 
       if (docId) {
-        void (async () => {
-          for (const pair of dupPairs) {
-            await duplicateNativeLayer(docId, pair.srcId, pair.dstId, false);
-          }
-          await syncNativeLayers(docId, syncNext, currentActiveId, historyOptions);
-        })();
+        void syncNativeLayers(docId, syncNext, currentActiveId, { ...historyOptions, duplicates });
       }
 
       return {

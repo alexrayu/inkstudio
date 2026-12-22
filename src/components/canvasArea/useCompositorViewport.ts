@@ -70,6 +70,8 @@ export interface UseCompositorViewportParams {
   brushOpacity?: number;
   colorMode: CanvasColorMode;
   nativeCanvasActive?: boolean;
+  /** Text layer being edited: the editor overlay draws it, so the compositor must not. */
+  editingTextLayerId?: string | null;
 }
 
 function readCanvasMatteRgba(): [number, number, number, number] {
@@ -116,6 +118,7 @@ export function useCompositorViewport({
   softProofSettings,
   valueCheckEnabled = false,
   nativeCanvasActive = false,
+  editingTextLayerId = null,
 }: UseCompositorViewportParams): void {
   const [perfConfig, setPerfConfig] = useState<RuntimePerformanceConfig>(() =>
     performanceManager.getConfig()
@@ -191,13 +194,12 @@ export function useCompositorViewport({
   }, [animationTimeline, validLayerIds]);
 
   const celVisibilityOverrides = useMemo<Record<string, boolean>>(() => {
-    if (!animationTimeline) return {};
-    return buildCelVisibilityOverrides(
-      animationTimeline,
-      animationTimeline.currentFrame,
-      validLayerIds
-    );
-  }, [animationTimeline, validLayerIds]);
+    const overrides = animationTimeline
+      ? buildCelVisibilityOverrides(animationTimeline, animationTimeline.currentFrame, validLayerIds)
+      : {};
+    // View-only, so a save during the edit never stores the layer as hidden
+    return editingTextLayerId ? { ...overrides, [editingTextLayerId]: false } : overrides;
+  }, [animationTimeline, validLayerIds, editingTextLayerId]);
 
   const autoCreateCelForFrame = useMemo<number | null>(() => {
     if (!animationTimeline || animationTimeline.isPlaying) return null;
