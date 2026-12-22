@@ -164,6 +164,7 @@ export interface UiStoreState {
 
   // Modals & Live Drawers
   isNewCanvasModalOpen: boolean;
+  isNewProjectModalOpen: boolean;
   isCanvasTextureModalOpen: boolean;
   isResizeCanvasModalOpen: boolean;
   canvasResizeDraft: CanvasResizeDraft | null;
@@ -239,6 +240,7 @@ const createInitialUiState = (): UiStoreState => {
     appSettings: initialSettings,
 
     isNewCanvasModalOpen: false,
+    isNewProjectModalOpen: false,
     isCanvasTextureModalOpen: false,
     isResizeCanvasModalOpen: false,
     canvasResizeDraft: null,
@@ -518,6 +520,10 @@ export const uiStoreActions = {
     }
   },
 
+  setNewProjectModalOpen(open: boolean): void {
+    useUiStore.setState({ isNewProjectModalOpen: open });
+  },
+
   setNewCanvasModalOpen(open: boolean): void {
     useUiStore.setState({ isNewCanvasModalOpen: open });
   },
@@ -776,6 +782,7 @@ export function selectIsAnyModalOpen(
 ): boolean {
   return (
     state.isNewCanvasModalOpen ||
+    state.isNewProjectModalOpen ||
     state.isCanvasTextureModalOpen ||
     state.isResizeCanvasModalOpen ||
     state.isSettingsModalOpen ||

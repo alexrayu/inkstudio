@@ -17,7 +17,8 @@ export type DockPanelId =
   | 'layers'
   | 'history'
   | 'quick-access'
-  | 'auto-actions';
+  | 'auto-actions'
+  | 'pages';
 
 export type DockSide = 'left' | 'right' | 'bottom';
 
@@ -376,6 +377,7 @@ export const ALL_DOCK_PANEL_IDS: DockPanelId[] = [
   'history',
   'quick-access',
   'auto-actions',
+  'pages',
 ];
 
 export const DOCK_PANEL_META: Record<DockPanelId, DockPanelMeta> = {
@@ -570,6 +572,18 @@ export const DOCK_PANEL_META: Record<DockPanelId, DockPanelMeta> = {
     defaultFloatWidth: 256,
     defaultFloatHeight: 310,
     minFloatHeight: 160,
+  },
+  pages: {
+    id: 'pages',
+    title: 'Pages',
+    shortTitle: 'Pages',
+    defaultSide: 'right',
+    defaultWidth: 224,
+    minWidth: 176,
+    maxWidth: 440,
+    defaultFloatWidth: 280,
+    defaultFloatHeight: 480,
+    minFloatHeight: 220,
   },
 };
 

@@ -602,6 +602,20 @@ export const DEFAULT_COMMANDS: readonly CommandDefinition[] = [
     defaultShortcut: "Ctrl+'",
   },
   {
+    id: 'page.previous',
+    label: 'Previous Page',
+    description: 'Open the previous page of the comic project',
+    category: 'Canvas View',
+    defaultShortcut: 'Ctrl+PageUp',
+  },
+  {
+    id: 'page.next',
+    label: 'Next Page',
+    description: 'Open the next page of the comic project',
+    category: 'Canvas View',
+    defaultShortcut: 'Ctrl+PageDown',
+  },
+  {
     id: 'view.rotateLeft',
     label: 'Rotate View Left',
     description: 'Rotate the canvas view 15° counter-clockwise',

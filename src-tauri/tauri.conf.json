@@ -69,6 +69,12 @@
         "name": "Ink Studio Brush",
         "description": "Ink Studio Brush Preset File",
         "role": "Editor"
+      },
+      {
+        "ext": ["inkproj"],
+        "name": "Ink Studio Comic Project",
+        "description": "Ink Studio Comic Project File",
+        "role": "Editor"
       }
     ],
     "icon": [

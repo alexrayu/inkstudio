@@ -1,0 +1,309 @@
+import { t } from '../i18n';
+import {
+  uiStoreActions,
+  useDocumentStore,
+  useUiStore,
+  useWorkspaceStore,
+  workspaceStoreActions,
+} from '../stores';
+import {
+  findPageIndexOfDocument,
+  projectStoreActions,
+  useProjectStore,
+} from '../stores/useProjectStore';
+import type { DocumentTab } from '../types/editor';
+import type { ComicProject, NewProjectOptions, ProjectLayout } from '../types/project';
+import { getRememberedSaveDir, rememberSaveDir } from '../utils/fileSaveDialog';
+import { findOpenDocumentBySourcePath, normalizePathForComparison } from '../utils/osFileOpen';
+import { saveRecentDocument } from '../utils/recentDocumentsManager';
+import { listVisiblePanelIds } from '../utils/workspacePresets';
+
+/** Document operations the app provides to the page manager. */
+export interface ProjectHost {
+  openFilePaths: (paths: readonly string[]) => Promise<void>;
+  /** Closes a tab without asking about unsaved changes. */
+  forceCloseDocument: (id: string) => void;
+  saveDocument: (id: string) => Promise<'saved' | 'canceled' | 'error'>;
+}
+
+interface PickSavePathResult {
+  canceled: boolean;
+  path?: string | null;
+  directory?: string | null;
+}
+
+export const PROJECT_EXTENSION = '.inkproj';
+const PREVIEW_BATCH = 12;
+
+let host: ProjectHost | null = null;
+/** Project operations run one after another, so an older snapshot never replaces a newer one. */
+let queue: Promise<unknown> = Promise.resolve();
+
+export function isProjectPath(path: string | null | undefined): boolean {
+  return Boolean(path?.toLowerCase().endsWith(PROJECT_EXTENSION));
+}
+
+async function call<T>(command: string, args: Record<string, unknown>): Promise<T> {
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<T>(command, args);
+}
+
+function reportError(title: string, err: unknown): void {
+  void uiStoreActions.alertDialog({
+    title,
+    message: t('The comic project could not be updated.'),
+    detail: err instanceof Error ? err.message : String(err),
+  });
+}
+
+/** Queues an operation. Errors are shown to the user and reported as `false`. */
+function run(errorTitle: string, op: () => Promise<void>): Promise<boolean> {
+  const next = queue.then(async () => {
+    projectStoreActions.setBusy(true);
+    try {
+      await op();
+      return true;
+    } catch (err: unknown) {
+      reportError(errorTitle, err);
+      return false;
+    } finally {
+      projectStoreActions.setBusy(false);
+    }
+  });
+  queue = next;
+  return next;
+}
+
+function requireProject(): ComicProject {
+  const { project } = useProjectStore.getState();
+  if (!project) throw new Error(t('No comic project is open.'));
+  return project;
+}
+
+function findPageDocument(project: ComicProject, pageId: string): DocumentTab | undefined {
+  const page = project.pages.find((p) => p.id === pageId);
+  return page && findOpenDocumentBySourcePath(useDocumentStore.getState().documents, page.path);
+}
+
+async function loadPreviews(project: ComicProject, ids: string[]): Promise<void> {
+  for (let i = 0; i < ids.length; i += PREVIEW_BATCH) {
+    const batch = await call<Array<{ id: string; dataUrl: string | null }>>(
+      'project_page_previews',
+      { path: project.path, ids: ids.slice(i, i + PREVIEW_BATCH) }
+    );
+    if (useProjectStore.getState().project?.path !== project.path) return;
+    projectStoreActions.mergePreviews(
+      Object.fromEntries(batch.flatMap((p) => (p.dataUrl ? [[p.id, p.dataUrl]] : [])))
+    );
+  }
+}
+
+function refreshPreviews(project: ComicProject, ids: string[]): void {
+  if (ids.length === 0) return;
+  loadPreviews(project, ids).catch((err) => console.warn('[Project] Preview failed:', err));
+}
+
+/** Applies a new snapshot and loads previews of pages that have none yet. */
+function applySnapshot(project: ComicProject): void {
+  projectStoreActions.setProject(project);
+  const { previews } = useProjectStore.getState();
+  refreshPreviews(
+    project,
+    project.pages.filter((p) => !p.missing && !previews[p.id]).map((p) => p.id)
+  );
+}
+
+/** Brings the Pages panel up. It gets its own column when it is not in the workspace yet. */
+function showPagesPanel(): void {
+  if (!listVisiblePanelIds(useWorkspaceStore.getState().layout).has('pages')) {
+    workspaceStoreActions.movePanel('pages', { side: 'right', insertColumnIndex: 0 });
+  }
+  workspaceStoreActions.focusOrOpenPanel('pages');
+}
+
+async function showProject(project: ComicProject): Promise<void> {
+  // A project opened again from another path keeps no state of the previous one.
+  if (useProjectStore.getState().project?.path !== project.path) projectStoreActions.setProject(null);
+  projectStoreActions.setProject(project);
+  uiStoreActions.setAppView('workspace');
+  showPagesPanel();
+
+  await loadPreviews(project, project.pages.slice(0, 1).map((p) => p.id)).catch(() => undefined);
+  const { previews } = useProjectStore.getState();
+  refreshPreviews(project, project.pages.slice(1).filter((p) => !p.missing).map((p) => p.id));
+  saveRecentDocument({
+    id: `project:${normalizePathForComparison(project.path)}`,
+    title: `${project.title}${PROJECT_EXTENSION}`,
+    path: project.path,
+    size: 0,
+    coverUrl: project.pages[0] && previews[project.pages[0].id],
+    isStarred: false,
+    fileType: PROJECT_EXTENSION,
+    width: project.page.width,
+    height: project.page.height,
+    dpi: project.page.dpi,
+    isSaved: true,
+  }).catch(console.warn);
+}
+
+export const projectManager = {
+  /** Connects the app's document operations. Returns a cleanup function. */
+  bindHost(nextHost: ProjectHost): () => void {
+    host = nextHost;
+
+    // A page tab that turns from unsaved to saved has a new preview on disk.
+    let documents = useDocumentStore.getState().documents;
+    const unsubscribe = useDocumentStore.subscribe(() => {
+      const previous = documents;
+      documents = useDocumentStore.getState().documents;
+      const { project } = useProjectStore.getState();
+      if (!project || previous === documents) return;
+      const wasDirty = new Set(previous.filter((d) => d.isDirty).map((d) => d.id));
+      if (wasDirty.size === 0) return;
+      const saved = documents
+        .filter((d) => !d.isDirty && wasDirty.has(d.id))
+        .map((d) => project.pages[findPageIndexOfDocument(project, d)]?.id)
+        .filter((id): id is string => Boolean(id));
+      refreshPreviews(project, saved);
+    });
+    return () => {
+      unsubscribe();
+      if (host === nextHost) host = null;
+    };
+  },
+
+  /** Asks where to save, creates the project there and opens its first page. */
+  async create(options: NewProjectOptions): Promise<boolean> {
+    let created: ComicProject | null = null;
+    const ok = await run(t('Could Not Create Project'), async () => {
+      const picked = await call<PickSavePathResult>('native_pick_save_path', {
+        suggestedName: `${options.name}${PROJECT_EXTENSION}`,
+        filters: [{ name: t('Comic Project'), extensions: ['inkproj'] }],
+        defaultFilterIndex: 0,
+        title: t('Create Comic Project'),
+        initialDir: getRememberedSaveDir('project'),
+      });
+      if (picked.canceled || !picked.path) return;
+      rememberSaveDir('project', picked.directory);
+      uiStoreActions.setLoading(true, t('Creating {count} pages...', { count: options.pageCount }));
+      try {
+        created = await call<ComicProject>('project_create', {
+          path: picked.path,
+          layout: options.layout,
+          page: options.page,
+          pageCount: options.pageCount,
+        });
+        await showProject(created);
+      } finally {
+        uiStoreActions.setLoading(false, '');
+      }
+    });
+    const project = created as ComicProject | null;
+    if (!ok || !project) return false;
+    await projectManager.openPage(project.pages[0].id);
+    return true;
+  },
+
+  /** Opens a project file. Its first page is opened too when no document is open yet. */
+  async open(path: string): Promise<void> {
+    const ok = await run(t('Could Not Open Project'), async () => {
+      await showProject(await call<ComicProject>('project_open', { path }));
+    });
+    const { project } = useProjectStore.getState();
+    const first = project?.pages.find((p) => !p.missing);
+    if (ok && first && useDocumentStore.getState().documents.length === 0) {
+      await projectManager.openPage(first.id);
+    }
+  },
+
+  /** Closes the project. Page tabs stay open. */
+  close(): void {
+    projectStoreActions.setProject(null);
+  },
+
+  async openPage(pageId: string): Promise<void> {
+    const page = useProjectStore.getState().project?.pages.find((p) => p.id === pageId);
+    if (!page || !host) return;
+    if (page.missing) {
+      uiStoreActions.showToast(t('The file of this page is missing.'));
+      return;
+    }
+    projectStoreActions.setSelectedPageIds([pageId]);
+    await host.openFilePaths([page.path]);
+  },
+
+  /** Goes to the next (1) or previous (-1) page in reading order. */
+  async stepPage(direction: 1 | -1): Promise<void> {
+    const { project } = useProjectStore.getState();
+    if (!project || useUiStore.getState().isLoadingFile) return;
+    const { documents, activeDocumentId } = useDocumentStore.getState();
+    const current = findPageIndexOfDocument(
+      project,
+      documents.find((d) => d.id === activeDocumentId)
+    );
+    const target = current < 0 ? project.pages[0] : project.pages[current + direction];
+    if (target) await projectManager.openPage(target.id);
+  },
+
+  /** Adds blank pages behind the selected or active page, else at the end. */
+  addPages(count: number, index: number): Promise<boolean> {
+    return run(t('Could Not Add Pages'), async () => {
+      const { path } = requireProject();
+      applySnapshot(await call<ComicProject>('project_add_pages', { path, index, count }));
+    });
+  },
+
+  duplicatePages(ids: string[]): Promise<boolean> {
+    return run(t('Could Not Duplicate Pages'), async () => {
+      const project = requireProject();
+      // The copy is made from the file on disk, so unsaved changes go there first.
+      for (const id of ids) {
+        const doc = findPageDocument(project, id);
+        if (doc?.isDirty && (await host?.saveDocument(doc.id)) !== 'saved') return;
+      }
+      applySnapshot(await call<ComicProject>('project_duplicate_pages', { path: project.path, ids }));
+    });
+  },
+
+  async removePages(ids: string[]): Promise<boolean> {
+    const { project } = useProjectStore.getState();
+    if (!project || ids.length === 0) return false;
+    if (ids.length >= project.pages.length) {
+      uiStoreActions.showToast(t('A project needs at least one page.'));
+      return false;
+    }
+    const hasUnsaved = ids.some((id) => findPageDocument(project, id)?.isDirty);
+    const confirmed = await uiStoreActions.confirmDialog({
+      variant: 'danger',
+      title: t('Remove Pages'),
+      message: t('Remove {count} page(s) from the project?', { count: ids.length }),
+      detail: hasUnsaved
+        ? t('The files move to the "removed" folder of the project. Unsaved changes on these pages are lost.')
+        : t('The files move to the "removed" folder of the project.'),
+      confirmLabel: t('Remove'),
+    });
+    if (!confirmed) return false;
+    return run(t('Could Not Remove Pages'), async () => {
+      const current = requireProject();
+      const open = ids.flatMap((id) => findPageDocument(current, id)?.id ?? []);
+      const next = await call<ComicProject>('project_remove_pages', { path: current.path, ids });
+      // Tabs close only after the removal worked: they would save to a file that has moved.
+      open.forEach((id) => host?.forceCloseDocument(id));
+      applySnapshot(next);
+    });
+  },
+
+  reorderPages(ids: string[]): Promise<boolean> {
+    return run(t('Could Not Move Pages'), async () => {
+      const { path } = requireProject();
+      applySnapshot(await call<ComicProject>('project_reorder_pages', { path, ids }));
+    });
+  },
+
+  setLayout(layout: ProjectLayout): Promise<boolean> {
+    return run(t('Could Not Change Page Layout'), async () => {
+      const { path } = requireProject();
+      applySnapshot(await call<ComicProject>('project_set_layout', { path, layout }));
+    });
+  },
+};

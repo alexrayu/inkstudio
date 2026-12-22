@@ -24,6 +24,9 @@ import { useI18n } from '../i18n';
 const CrashRecoveryModal = React.lazy(() =>
   import('./CrashRecoveryModal').then((m) => ({ default: m.CrashRecoveryModal }))
 );
+const NewProjectModal = React.lazy(() =>
+  import('./NewProjectModal').then((m) => ({ default: m.NewProjectModal }))
+);
 const NewCanvasModal = React.lazy(() =>
   import('./NewCanvasModal').then((m) => ({ default: m.NewCanvasModal }))
 );
@@ -243,6 +246,7 @@ export const ModalHost: React.FC<ModalHostProps> = React.memo(
     const isRecoveryModalOpen = useUiStore((s) => s.isRecoveryModalOpen);
     const crashedSessions = useUiStore((s) => s.crashedSessions);
     const isNewCanvasModalOpen = useUiStore((s) => s.isNewCanvasModalOpen);
+    const isNewProjectModalOpen = useUiStore((s) => s.isNewProjectModalOpen);
     const isCanvasTextureModalOpen = useUiStore((s) => s.isCanvasTextureModalOpen);
     const isResizeCanvasModalOpen = useUiStore((s) => s.isResizeCanvasModalOpen);
     const isSettingsModalOpen = useUiStore((s) => s.isSettingsModalOpen);
@@ -299,6 +303,12 @@ export const ModalHost: React.FC<ModalHostProps> = React.memo(
               initialColorMode={activeDoc ? colorMode : (appSettings.defaultColorMode || 'color')}
               initialName={t('Untitled')}
             />
+          </React.Suspense>
+        )}
+
+        {isNewProjectModalOpen && (
+          <React.Suspense fallback={null}>
+            <NewProjectModal onClose={() => uiStoreActions.setNewProjectModalOpen(false)} />
           </React.Suspense>
         )}
 

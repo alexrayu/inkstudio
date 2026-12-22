@@ -32,6 +32,7 @@ import {
   PinOff,
   Minus,
   Keyboard,
+  BookOpen,
 } from 'lucide-react';
 import { CanvasColorMode, CspBrush, MenuSection } from '../types/editor';
 import { ThemePreset } from '../types/settings';
@@ -87,6 +88,7 @@ import { NavigatorPanel, NavigatorPanelProps } from './NavigatorPanel';
 import type { Studio3DPanelProps } from './studio3d';
 import { InfoPanel } from './InfoPanel';
 import { AutoActionPanel, AutoActionPanelProps } from './AutoActionPanel';
+import { PagesPanel, PagesPanelProps } from './PagesPanel';
 import { WorkspaceCommandHandlers } from './CommandBar';
 import { FloatingPanelWindow, FLOATING_HEADER_HEIGHT } from './FloatingPanelWindow';
 import { FocusModeOverlay } from './focus';
@@ -140,6 +142,8 @@ export function renderPanelIcon(panelId: DockPanelId, className = 'w-3.5 h-3.5')
       return <Zap className={className} />;
     case 'auto-actions':
       return <Play className={className} />;
+    case 'pages':
+      return <BookOpen className={className} />;
   }
 }
 
@@ -288,6 +292,7 @@ export interface DockWorkspaceProps {
   studio3DProps?: Omit<Studio3DPanelProps, 'colorMode'>;
   // Auto Actions palette props
   autoActionProps?: AutoActionPanelProps;
+  pagesProps?: PagesPanelProps;
   // Optional StatusBar pinned strictly below the Bottom Dock Zone
   statusBar?: React.ReactNode;
   // Lock workspace panels/docks while a modal Transform session is active
@@ -2663,6 +2668,7 @@ export const DockWorkspace: React.FC<DockWorkspaceProps> = React.memo(({
   navigatorProps,
   studio3DProps,
   autoActionProps,
+  pagesProps,
   statusBar,
   isTransformActive = false,
   onTransformBlocked,
@@ -3220,10 +3226,13 @@ export const DockWorkspace: React.FC<DockWorkspaceProps> = React.memo(({
           return autoActionProps ? (
             <AutoActionPanel {...autoActionProps} />
           ) : null;
+        case 'pages':
+          return pagesProps ? <PagesPanel {...pagesProps} /> : null;
       }
     },
     [
       autoActionProps,
+      pagesProps,
       colorMode,
       commandHandlers,
       customBrushes,

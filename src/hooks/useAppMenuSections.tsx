@@ -27,6 +27,9 @@ import {
   subscribeCanvasGrid,
   updateCanvasGrid,
 } from '../utils/canvasGrid';
+import { projectManager } from '../services/projectManager';
+import { projectStoreActions, useProjectStore } from '../stores/useProjectStore';
+import { isTauriDesktop } from '../utils/osFileOpen';
 import {
   buildExportableBrush,
   exportBrushToInkbFile,
@@ -296,6 +299,8 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
   const searchCommandsShortcut = sc('app.searchCommands');
   const valueCheckEnabled = useDocumentStore((s) => s.valueCheckEnabled);
   const [canvasGrid, setCanvasGrid] = useState(readCanvasGrid);
+  const hasProject = useProjectStore((s) => s.project !== null);
+  const showPrintGuides = useProjectStore((s) => s.showPrintGuides);
   useEffect(() => subscribeCanvasGrid(setCanvasGrid), []);
   const visiblePanels = useMemo(() => listVisiblePanelIds(workspaceLayout), [workspaceLayout]);
   const [symmetryRuler, updateSymmetryRuler] = useSymmetryRulerState();
@@ -324,6 +329,12 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
             label: t('New...'),
             shortcut: sc('file.new'),
             onClick: () => uiStoreActions.setNewCanvasModalOpen(true),
+          },
+          {
+            id: 'file-new-project',
+            label: t('New Comic Project...'),
+            disabled: !isTauriDesktop(),
+            onClick: () => uiStoreActions.setNewProjectModalOpen(true),
           },
           {
             id: 'file-open',
@@ -1578,6 +1589,27 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
               })),
             ],
           },
+          {
+            id: 'view-print-guides',
+            label: t('Show Print Guides'),
+            checked: showPrintGuides && hasProject,
+            disabled: !hasProject,
+            onClick: () => projectStoreActions.togglePrintGuides(),
+          },
+          {
+            id: 'view-page-previous',
+            label: t('Previous Page'),
+            shortcut: sc('page.previous'),
+            disabled: !hasProject,
+            onClick: () => void projectManager.stepPage(-1),
+          },
+          {
+            id: 'view-page-next',
+            label: t('Next Page'),
+            shortcut: sc('page.next'),
+            disabled: !hasProject,
+            onClick: () => void projectManager.stepPage(1),
+          },
           { id: 'view-div-ruler', label: '', divider: true },
           {
             id: 'view-straight-ruler',
@@ -2028,6 +2060,8 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
       activeSavedWorkspaceId,
       addLayerMask,
       canvasGrid,
+      hasProject,
+      showPrintGuides,
       sc,
       handlePromptSelectionAmount,
       handleSelectLayerPixels,

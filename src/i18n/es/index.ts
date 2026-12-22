@@ -7,6 +7,7 @@ import { ES_LAYERS } from './layers';
 import { ES_COLOR } from './color';
 import { ES_MANGA_AND_3D } from './mangaAnd3d';
 import { ES_SETTINGS } from './settings';
+import { ES_PROJECT } from './project';
 
 export const ES_DICTIONARY_DOMAINS: Readonly<Record<string, TranslationDictionary>> = {
   common: ES_COMMON,
@@ -17,6 +18,7 @@ export const ES_DICTIONARY_DOMAINS: Readonly<Record<string, TranslationDictionar
   color: ES_COLOR,
   mangaAnd3d: ES_MANGA_AND_3D,
   settings: ES_SETTINGS,
+  project: ES_PROJECT,
 };
 
 export const ES_DICTIONARY: TranslationDictionary = Object.assign(
@@ -28,7 +30,8 @@ export const ES_DICTIONARY: TranslationDictionary = Object.assign(
   ES_LAYERS,
   ES_COLOR,
   ES_MANGA_AND_3D,
-  ES_SETTINGS
+  ES_SETTINGS,
+  ES_PROJECT
 );
 
 export {
@@ -40,4 +43,5 @@ export {
   ES_COLOR,
   ES_MANGA_AND_3D,
   ES_SETTINGS,
+  ES_PROJECT,
 };

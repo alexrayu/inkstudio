@@ -87,6 +87,7 @@ import {
   useDocumentLifecycle,
 } from './components/DocumentLifecycleManager';
 import { GlobalShortcutListener } from './components/GlobalShortcutListener';
+import { projectManager } from './services/projectManager';
 import { ModalHost } from './components/ModalHost';
 import { AppShell } from './components/AppShell';
 import { notifySplashAppReady, reportSplashProgress } from './utils/splashBridge';
@@ -1174,6 +1175,19 @@ export function App() {
     pushHistoryStep: drawing.pushHistoryStep,
     showToast,
   });
+
+  // Connect the page manager to the document operations
+  const projectHostRef = useRef(docLifecycle);
+  projectHostRef.current = docLifecycle;
+  useEffect(
+    () =>
+      projectManager.bindHost({
+        openFilePaths: (paths) => projectHostRef.current.handleOpenFilePaths(paths),
+        forceCloseDocument: (id) => projectHostRef.current.handleForceCloseDocument(id),
+        saveDocument: (id) => projectHostRef.current.handleSaveDocumentById(id),
+      }),
+    []
+  );
 
   const handleToggleReferenceLayer = useCallback(
     (layerId: string) => {

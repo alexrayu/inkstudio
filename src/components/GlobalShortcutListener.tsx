@@ -18,6 +18,7 @@ import {
 import { importBrushFile, isSupportedBrushFileName } from '../utils/inkbBrushFormat';
 import { TonalCorrectionType } from '../utils/toolConfigs';
 import { toggleCanvasGrid } from '../utils/canvasGrid';
+import { projectManager } from '../services/projectManager';
 import {
   SPRING_LOADED_HOLD_MS,
   SpringLoadedSubToolController,
@@ -159,6 +160,8 @@ const NON_REPEATABLE_COMMANDS = new Set<string>([
   'view.perspectiveSnap',
   'view.zoomActualSize',
   'view.grid',
+  'page.previous',
+  'page.next',
   'layer.toggleClipping',
   'layer.toggleAlphaLock',
   'layer.toggleLock',
@@ -609,6 +612,8 @@ export const GlobalShortcutListener: React.FC<GlobalShortcutListenerProps> = Rea
             },
           ])
         ),
+        'page.previous': () => void projectManager.stepPage(-1),
+        'page.next': () => void projectManager.stepPage(1),
         'view.grid': () => {
           const p = propsRef.current;
           if (!p.hasOpenDocument) return;

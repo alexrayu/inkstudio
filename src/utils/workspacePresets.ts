@@ -370,7 +370,7 @@ export const PHOTOSHOP_STUDIO_LAYOUT: WorkspaceLayout = {
       groups: [
         {
           id: 'grp-ps-util',
-          panelIds: ['navigator', 'sub-view', 'studio-3d', 'info', 'history', 'quick-access', 'auto-actions'],
+          panelIds: ['navigator', 'sub-view', 'studio-3d', 'info', 'history', 'quick-access', 'auto-actions', 'pages'],
           activePanelId: 'navigator',
           heightRatio: 1,
         },
@@ -458,7 +458,7 @@ export const CLIP_STUDIO_LAYOUT: WorkspaceLayout = {
       groups: [
         {
           id: 'grp-csp-util',
-          panelIds: ['history', 'quick-access', 'auto-actions'],
+          panelIds: ['history', 'quick-access', 'auto-actions', 'pages'],
           activePanelId: 'history',
           heightRatio: 1,
         },

@@ -252,6 +252,7 @@ const PANEL_KEYWORDS: Record<DockPanelId, string[]> = {
   history: ['undo', 'redo', 'timeline', 'steps'],
   'quick-access': ['shortcuts', 'favorites', 'macros'],
   'auto-actions': ['macros', 'batch', 'record', 'play'],
+  pages: ['page manager', 'comic', 'manga', 'project', 'story', 'spread'],
 };
 
 const RETOUCH_SUBTOOLS: ReadonlyArray<{

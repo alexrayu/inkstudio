@@ -3,6 +3,7 @@ import { X, Plus, File } from 'lucide-react';
 import { DocumentTab } from '../types/editor';
 import { ThemePreset } from '../types/settings';
 import { isImeComposing, useI18n } from '../i18n';
+import { findPageIndexOfDocument, useProjectStore } from '../stores/useProjectStore';
 
 export interface DocumentTabBarProps {
   documents: DocumentTab[];
@@ -24,6 +25,7 @@ export const DocumentTabBar: React.FC<DocumentTabBarProps> = React.memo(({
   themePreset: _themePreset = 'modern',
 }) => {
   const { t } = useI18n();
+  const project = useProjectStore((s) => s.project);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState<string>('');
 
@@ -52,7 +54,11 @@ export const DocumentTabBar: React.FC<DocumentTabBarProps> = React.memo(({
         {documents.map((doc) => {
           const isActive = doc.id === activeDocumentId;
           const isDirty = Boolean(doc.isDirty);
-          const displayName = doc.name.replace(/\*+$/, '').trim() || t('Untitled');
+          const pageIndex = findPageIndexOfDocument(project, doc);
+          const displayName =
+            pageIndex >= 0
+              ? `${project!.title} · ${t('Page {n}', { n: pageIndex + 1 })}`
+              : doc.name.replace(/\*+$/, '').trim() || t('Untitled');
 
           return (
             <div
