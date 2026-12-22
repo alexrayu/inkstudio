@@ -1186,6 +1186,7 @@ export const JA_SETTINGS: TranslationDictionary = {
   'INK-7429-K8P2M9 or invite link (ws://, wss://, trycloudflare.com)':
     'INK-7429-K8P2M9 または招待リンク (ws://, wss://, trycloudflare.com)',
   'Room Passcode (if separate)': 'ルームパスコード（別入力の場合）',
+  'Enter the Room Passcode to join this room': 'このルームに参加するにはルームパスコードを入力してください',
   'Optional': '任意',
   'e.g. K8P2M9': '例: K8P2M9',
   'WebRTC P2P Room detected ({code})': 'WebRTC P2Pルームを検出しました ({code})',

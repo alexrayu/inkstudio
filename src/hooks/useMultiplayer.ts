@@ -43,6 +43,7 @@ import {
 } from '../services/multiplayerService';
 import type { WebRtcTurnConfig } from '../services/webrtcHostHub';
 import {
+  computeRoomAuthKey,
   computeRoomTopicHash,
   generateP2pRoomCredentials,
   normalizeRoomCode,
@@ -1026,6 +1027,7 @@ export function useMultiplayer({
                 const { WebRtcGuestClient } = await import('../services/webrtcGuestClient');
                 const guestClient = new WebRtcGuestClient({
                   roomHash: targetParams.roomHash,
+                  roomAuthKey: computeRoomAuthKey(targetParams.roomCode, targetParams.roomSecret),
                   peerId: String(reconnectPeer.id),
                   customSignalingUrl,
                   turnConfig,
@@ -2417,6 +2419,7 @@ export function useMultiplayer({
         const { WebRtcHostHub } = await import('../services/webrtcHostHub');
         const hub = new WebRtcHostHub({
           roomHash: creds.roomHash,
+          roomAuthKey: creds.roomAuthKey,
           hostPeerId: String(hostPeer.id),
           customSignalingUrl,
           turnConfig,
@@ -2625,6 +2628,12 @@ export function useMultiplayer({
       persistName: boolean = false,
       roomNameOverride?: string
     ): Promise<boolean> => {
+      const roomSecret = normalizeRoomSecret(rawRoomSecret);
+      if (!roomSecret) {
+        // Every room has a secret. Without it, anyone who guesses the 4-digit code could pose as host
+        showToast(t('Enter the Room Passcode to join this room'));
+        return false;
+      }
       try {
         clearReconnectTimer();
         intentionalDisconnectRef.current = false;
@@ -2633,7 +2642,6 @@ export function useMultiplayer({
         setConnectionStatus('connecting');
 
         const roomCode = normalizeRoomCode(rawRoomCode);
-        const roomSecret = normalizeRoomSecret(rawRoomSecret);
         const roomHash = computeRoomTopicHash(roomCode, roomSecret);
         const joinCode = roomSecret ? `${roomCode}-${roomSecret}` : roomCode;
         const resolvedRoomName = (roomNameOverride || roomCode).trim() || roomCode;
@@ -2681,6 +2689,7 @@ export function useMultiplayer({
         const { WebRtcGuestClient } = await import('../services/webrtcGuestClient');
         const guestClient = new WebRtcGuestClient({
           roomHash,
+          roomAuthKey: computeRoomAuthKey(roomCode, roomSecret),
           peerId: String(guestPeer.id),
           customSignalingUrl,
           turnConfig,
