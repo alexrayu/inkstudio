@@ -1580,7 +1580,21 @@ fn parse_balloon_shapes(
                 valid.then_some(BalloonPoint { x, y, is_corner: u32_at(p + 32)? != 0, pressure })
             })
             .collect::<Option<Vec<_>>>()?;
-        let outline = if flags & 0x80 != 0 { smooth_outline(&points) } else { points };
+        let outline = if flags & 0x80 != 0 {
+            smooth_outline(&points)
+        } else if flags & 0x20 != 0 {
+            // Each point ends with the control point of the curve to the next one
+            let controls = (0..count)
+                .map(|i| {
+                    let control = points_at + i * psize + 88;
+                    let (x, y) = (f64_at(control)?, f64_at(control + 8)?);
+                    (psize >= 104 && x.abs() < 1e6 && y.abs() < 1e6).then_some((x, y))
+                })
+                .collect::<Option<Vec<_>>>()?;
+            quadratic_outline(&points, &controls)
+        } else {
+            points
+        };
         let points: Vec<_> = outline.iter().map(|p| (p.x, p.y)).collect();
 
         if BALLOON_TAIL_KINDS.contains(&kind) {
@@ -1651,6 +1665,27 @@ fn smooth_outline(points: &[BalloonPoint]) -> Vec<BalloonPoint> {
                 y: hp * p.y + htp * tp.1 + hq * q.y + htq * tq.1,
                 pressure: p.pressure + (q.pressure - p.pressure) * t,
                 ..p
+            });
+        }
+    }
+    outline
+}
+
+/// Closed outline of quadratic Bezier curves. `controls[i]` bends the curve from point `i` to the next.
+fn quadratic_outline(points: &[BalloonPoint], controls: &[(f64, f64)]) -> Vec<BalloonPoint> {
+    let mut outline = Vec::with_capacity(points.len() * BALLOON_CURVE_STEPS);
+    for (i, (p, c)) in points.iter().zip(controls).enumerate() {
+        let q = points[(i + 1) % points.len()];
+        // CSP doubles the points of ovals: nothing to draw between two equal ones
+        let steps = if (p.x, p.y) == (q.x, q.y) { 1 } else { BALLOON_CURVE_STEPS };
+        for step in 0..steps {
+            let t = step as f64 / steps as f64;
+            let (a, b, d) = ((1.0 - t) * (1.0 - t), 2.0 * t * (1.0 - t), t * t);
+            outline.push(BalloonPoint {
+                x: a * p.x + b * c.0 + d * q.x,
+                y: a * p.y + b * c.1 + d * q.y,
+                pressure: p.pressure + (q.pressure - p.pressure) * t,
+                ..*p
             });
         }
     }
@@ -7714,6 +7749,36 @@ pub(crate) mod tests {
         };
         assert_eq!(top(true), 0.0);
         assert!((-20.0..-10.0).contains(&top(false)), "{}", top(false));
+    }
+
+    #[test]
+    fn test_oval_balloons_follow_their_control_points() {
+        // Points and controls as CSP stores an oval: every quarter ends in a doubled point
+        let quarters = [
+            ((100.0, 0.0), (200.0, 0.0)),
+            ((200.0, 50.0), (200.0, 100.0)),
+            ((100.0, 100.0), (0.0, 100.0)),
+            ((0.0, 50.0), (0.0, 0.0)),
+        ];
+        let records: Vec<_> = quarters.iter().flat_map(|&(p, c)| [(p, p), (p, c)]).collect();
+        let points: Vec<_> = records.iter().map(|((x, y), _)| (*x, *y, true)).collect();
+        let plain = build_balloon_object((100, BALLOON_KIND, 0x128), &points, 1.0, BALLOON_COLORS);
+        let mut object = plain[..100].to_vec();
+        object[8..12].copy_from_slice(&104u32.to_be_bytes());
+        for (point, (_, (cx, cy))) in plain[100..].chunks(88).zip(&records) {
+            object.extend([point, &cx.to_be_bytes(), &cy.to_be_bytes()].concat());
+        }
+
+        let shape = read_balloon(&object, &HashMap::new()).unwrap().shapes.remove(0);
+        // Middle of the first quarter: (p + 2c + q) / 4. A straight line would pass (150, 25).
+        assert!(shape.points.contains(&(175.0, 12.5)), "{:?}", shape.points);
+        assert_eq!(shape.points.len(), 4 * (BALLOON_CURVE_STEPS + 1));
+
+        // The flag without room for control points, and a damaged control point
+        assert!(read_balloon(&plain, &HashMap::new()).unwrap().shapes.is_empty());
+        let last = object.len() - 8;
+        object[last..].copy_from_slice(&f64::NAN.to_be_bytes());
+        assert!(read_balloon(&object, &HashMap::new()).unwrap().shapes.is_empty());
     }
 
     #[test]
