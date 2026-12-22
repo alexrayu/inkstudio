@@ -336,6 +336,10 @@ pub fn hydrate_assembled_document(
             } else {
                 LayerNodeMeta::new_raster(al.id.clone(), al.name.clone())
             };
+            if al.layer_type == "text" {
+                meta.layer_type = LayerType::Text;
+                meta.text_data = al.text_data.clone();
+            }
             meta.visible = al.visible;
             meta.opacity = al.opacity.clamp(0.0, 1.0);
             meta.blend_mode = parse_blend_mode_str(&al.blend_mode);
@@ -2450,6 +2454,55 @@ mod tests {
     }
 
     #[test]
+    fn test_hydrate_text_layer_keeps_type_text_data_and_pixels() {
+        use crate::doc_wire::{AssembledLayer, ParsedDocumentAssembled, RawTile, BYTES_32BIT};
+
+        let mut rgba = vec![0u8; BYTES_32BIT];
+        rgba[0..4].copy_from_slice(&[0, 0, 0, 255]);
+        let text_data = serde_json::json!({ "text": "Hi", "fontSize": 100.0, "x": 0, "y": 0 });
+        let parsed = ParsedDocumentAssembled {
+            width: 256,
+            height: 256,
+            dpi: 600,
+            color_mode: "color".to_string(),
+            preview: None,
+            layers: vec![AssembledLayer {
+                id: "csp-text".to_string(),
+                name: "Speech".to_string(),
+                layer_type: "text".to_string(),
+                visible: true,
+                opacity: 1.0,
+                blend_mode: "normal".to_string(),
+                locked: false,
+                alpha_locked: false,
+                clipped: false,
+                collapsed: false,
+                parent_id: None,
+                solid_fill_hex: None,
+                expression_color: None,
+                mono_express_black: None,
+                mono_express_white: None,
+                layer_color_enabled: None,
+                layer_color: None,
+                layer_sub_color: None,
+                tiles: vec![RawTile { tx: 0, ty: 0, rgba }],
+                mask: None,
+                text_data: Some(text_data.clone()),
+            }],
+        };
+
+        let (doc, _) = hydrate_assembled_document(parsed, "doc-clip-text", "test.clip", 50);
+        let layer = doc.layer("csp-text").expect("text layer");
+        assert_eq!(layer.meta.layer_type, LayerType::Text);
+        assert_eq!(layer.meta.text_data, Some(text_data));
+        let px = layer
+            .grid
+            .read_rgba8_rect(RectI32::new(0, 0, 1, 1), false, None)
+            .unwrap();
+        assert_eq!(&px[0..4], &[0, 0, 0, 255]);
+    }
+
+    #[test]
     fn test_hydrate_gray_and_monochrome_layers_preserves_black_white_ink_and_alpha() {
         use crate::doc_wire::{AssembledLayer, ParsedDocumentAssembled, RawTile, BYTES_32BIT};
 
@@ -2499,6 +2552,7 @@ mod tests {
                         rgba: gray_rgba,
                     }],
                     mask: None,
+                    text_data: None,
                 },
                 AssembledLayer {
                     id: "csp-mono".to_string(),
@@ -2525,6 +2579,7 @@ mod tests {
                         rgba: mono_rgba,
                     }],
                     mask: None,
+                    text_data: None,
                 },
             ],
         };

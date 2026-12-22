@@ -126,6 +126,8 @@ pub struct AssembledLayer {
     pub layer_sub_color: Option<String>,
     pub tiles: Vec<RawTile>,
     pub mask: Option<RawMask>,
+    /// `TextLayerData` of a `text` layer.
+    pub text_data: Option<serde_json::Value>,
 }
 
 /// Complete parsed document ready for direct zero-copy hydration into `ink-engine`

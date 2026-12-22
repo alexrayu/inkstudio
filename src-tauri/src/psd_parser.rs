@@ -1044,6 +1044,7 @@ pub fn parse_psd_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocume
                     layer_sub_color: None,
                     tiles: Vec::new(),
                     mask,
+                    text_data: None,
                 });
             }
 
@@ -1086,6 +1087,7 @@ pub fn parse_psd_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocume
                 layer_sub_color: None,
                 tiles,
                 mask,
+                text_data: None,
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -1131,6 +1133,7 @@ pub fn parse_psd_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocume
                 layer_sub_color: None,
                 tiles,
                 mask: None,
+                text_data: None,
             });
         }
     }
