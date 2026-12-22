@@ -1109,6 +1109,180 @@ fn extract_solid_fill_color(
 
 /// Parses a `.clip` / `.csp` / `.lip` file buffer natively using bundled rusqlite + flate2 + rayon,
 /// returning raw assembled layers ready for direct zero-copy hydration into `ink-engine`.
+/// Closed comic frame panel outline in canvas pixels, read from a frame folder's vector data.
+#[derive(Debug, Clone)]
+struct FramePanel {
+    points: Vec<(f64, f64)>,
+    line_width: f64,
+}
+
+const MAX_FRAME_PANELS: usize = 4096;
+const MAX_FRAME_PANEL_POINTS: usize = 65536;
+
+/// Parses a CSP `VectorObjectList.VectorData` payload into frame panel outlines.
+///
+/// Object layout: u32 header size, u32, u32 point size, u32, u32 point count, ..., f64 line width
+/// at header offset 88. Each point record starts with f64 x, f64 y. Objects follow back to back.
+fn parse_frame_vector_panels(data: &[u8]) -> Vec<FramePanel> {
+    let read_f64 = |off: usize| read_u64_be(data, off).map(f64::from_bits);
+    let mut panels = Vec::new();
+    let mut off = 0usize;
+    while panels.len() < MAX_FRAME_PANELS {
+        let (Some(hsize), Some(psize), Some(count)) = (
+            read_u32_be(data, off),
+            read_u32_be(data, off + 8),
+            read_u32_be(data, off + 16),
+        ) else {
+            break;
+        };
+        let (hsize, psize, count) = (hsize as usize, psize as usize, count as usize);
+        if hsize < 20 || psize < 16 || count > MAX_FRAME_PANEL_POINTS {
+            break;
+        }
+        let Some(end) = count
+            .checked_mul(psize)
+            .and_then(|p| p.checked_add(off + hsize))
+            .filter(|&e| e <= data.len())
+        else {
+            break;
+        };
+
+        let points: Vec<(f64, f64)> = (0..count)
+            .filter_map(|i| {
+                let p = off + hsize + i * psize;
+                Some((read_f64(p)?, read_f64(p + 8)?))
+            })
+            .filter(|(x, y)| x.is_finite() && y.is_finite())
+            .collect();
+        let line_width = if hsize >= 96 {
+            read_f64(off + 88).filter(|w| w.is_finite() && *w > 0.0 && *w < 1000.0)
+        } else {
+            None
+        };
+        if points.len() >= 3 {
+            panels.push(FramePanel {
+                points,
+                line_width: line_width.unwrap_or(0.0),
+            });
+        }
+        off = end;
+    }
+    panels
+}
+
+/// Even-odd scanline fill sampled at pixel centers. Calls `span(y, x0, x1)` for each covered
+/// run `[x0, x1)` clipped to a `w` x `h` canvas.
+fn fill_polygon_spans(
+    points: &[(f64, f64)],
+    w: i32,
+    h: i32,
+    mut span: impl FnMut(usize, usize, usize),
+) {
+    if points.len() < 3 || w <= 0 || h <= 0 {
+        return;
+    }
+    let (min_y, max_y) = points.iter().fold((f64::MAX, f64::MIN), |(lo, hi), p| {
+        (lo.min(p.1), hi.max(p.1))
+    });
+    let y0 = (min_y.floor() as i32).max(0);
+    let y1 = (max_y.ceil() as i32).min(h);
+    let mut xs: Vec<f64> = Vec::new();
+    for y in y0..y1 {
+        let cy = y as f64 + 0.5;
+        xs.clear();
+        for i in 0..points.len() {
+            let (ax, ay) = points[i];
+            let (bx, by) = points[(i + 1) % points.len()];
+            if (ay <= cy) != (by <= cy) {
+                xs.push(ax + (cy - ay) * (bx - ax) / (by - ay));
+            }
+        }
+        xs.sort_by(|a, b| a.total_cmp(b));
+        for pair in xs.chunks_exact(2) {
+            let x0 = ((pair[0] - 0.5).ceil() as i32).clamp(0, w);
+            let x1 = ((pair[1] - 0.5).ceil() as i32).clamp(0, w);
+            if x0 < x1 {
+                span(y as usize, x0 as usize, x1 as usize);
+            }
+        }
+    }
+}
+
+/// Rasterizes panel interiors into a full-canvas grayscale folder mask (255 = revealed).
+fn fill_frame_panels_into_mask(
+    panels: &[FramePanel],
+    ox: f64,
+    oy: f64,
+    gray: &mut [u8],
+    w: u32,
+    h: u32,
+) {
+    for panel in panels {
+        let pts: Vec<(f64, f64)> = panel
+            .points
+            .iter()
+            .map(|&(x, y)| (x + ox, y + oy))
+            .collect();
+        fill_polygon_spans(&pts, w as i32, h as i32, |y, x0, x1| {
+            let row = y * w as usize;
+            gray[row + x0..row + x1].fill(255);
+        });
+    }
+}
+
+/// Strokes panel outlines in opaque black into sparse document tiles. Each edge is a quad
+/// extended by half the line width at both ends, which closes square corners.
+fn stroke_frame_panels_into_tiles(
+    panels: &[FramePanel],
+    ox: f64,
+    oy: f64,
+    w: u32,
+    h: u32,
+    tile_map: &mut HashMap<(i32, i32), Vec<u8>>,
+) {
+    let ts = TILE_SIZE;
+    for panel in panels.iter().filter(|p| p.line_width > 0.0) {
+        let hw = panel.line_width / 2.0;
+        let n = panel.points.len();
+        for i in 0..n {
+            let (ax, ay) = (panel.points[i].0 + ox, panel.points[i].1 + oy);
+            let (bx, by) = (
+                panel.points[(i + 1) % n].0 + ox,
+                panel.points[(i + 1) % n].1 + oy,
+            );
+            let len = ((bx - ax).powi(2) + (by - ay).powi(2)).sqrt();
+            if len < f64::EPSILON {
+                continue;
+            }
+            let (dx, dy) = ((bx - ax) / len * hw, (by - ay) / len * hw);
+            let (nx, ny) = (-dy, dx);
+            let quad = [
+                (ax - dx + nx, ay - dy + ny),
+                (bx + dx + nx, by + dy + ny),
+                (bx + dx - nx, by + dy - ny),
+                (ax - dx - nx, ay - dy - ny),
+            ];
+            fill_polygon_spans(&quad, w as i32, h as i32, |y, x0, x1| {
+                let (ty, ly) = ((y / ts) as i32, y % ts);
+                let mut x = x0;
+                while x < x1 {
+                    let tx = x / ts;
+                    let run_end = x1.min((tx + 1) * ts);
+                    let tile = tile_map
+                        .entry((tx as i32, ty))
+                        .or_insert_with(|| vec![0u8; BYTES_32BIT]);
+                    let start = (ly * ts + x % ts) * 4;
+                    let stop = (ly * ts + (run_end - 1) % ts + 1) * 4;
+                    for px in tile[start..stop].chunks_exact_mut(4) {
+                        px.copy_from_slice(&[0, 0, 0, 255]);
+                    }
+                    x = run_end;
+                }
+            });
+        }
+    }
+}
+
 pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocumentAssembled, String> {
     let chunks = parse_csp_chunks(bytes);
     let sqlite_data = find_sqlite_data(&chunks, bytes).ok_or_else(|| {
@@ -1184,6 +1358,19 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
 
     // 3. External CHNKExta map
     let exta_chunks = extract_exta_chunks(&chunks);
+
+    // Frame folder panel outlines, used when CSP saved no raster for the panel mask or border
+    let mut frame_vectors = HashMap::<i64, Vec<FramePanel>>::new();
+    for row in query_table(&conn, &tables, "VectorObjectList") {
+        let layer_id = get_i64(&row, &["LayerId"], -1);
+        let ext_id = get_str(&row, &["VectorData"], "");
+        if let Some(&payload) = exta_chunks.get(&ext_id) {
+            let panels = parse_frame_vector_panels(payload);
+            if !panels.is_empty() {
+                frame_vectors.entry(layer_id).or_default().extend(panels);
+            }
+        }
+    }
 
     // 4. Mipmap / MipmapInfo / Offscreen lookup tables
     let mut mipmap_base_info = HashMap::<i64, i64>::new();
@@ -1366,6 +1553,8 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
         row: &'a SqlRow,
         is_bottom_most_root: bool,
         is_frame_border_overlay: bool,
+        frame_panels: Option<&'a [FramePanel]>,
+        frame_origin: (f64, f64),
     }
 
     let resolve_render_offscreen = |row: &SqlRow, main_id: i64| -> Option<OffscreenRecord> {
@@ -1435,6 +1624,7 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
         plans: &mut Vec<LayerPlan<'a>>,
         layer_row_by_id: &HashMap<i64, &'a SqlRow>,
         exta_chunks: &HashMap<String, &'a [u8]>,
+        frame_vectors: &'a HashMap<i64, Vec<FramePanel>>,
         resolve_render: &dyn Fn(&SqlRow, i64) -> Option<OffscreenRecord>,
         resolve_mipmap: &dyn Fn(i64) -> Option<OffscreenRecord>,
     ) {
@@ -1515,11 +1705,17 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
             false
         };
         let mask_linked = layer_select.map_or(true, |v| (v & 256) != 0);
+        let frame_panels = if comic_frame_mm > 0 {
+            frame_vectors.get(&main_id).map(Vec::as_slice)
+        } else {
+            None
+        };
 
         // Emit rasterized Comic Frame Border lines immediately ABOVE the frame folder so borders
         // render crisply on top of panel artwork without being clipped by the folder's inner mask.
+        // Without a stored border raster, the border is stroked from the panel vectors.
         if is_folder {
-            if let Some(frame_off) = comic_frame_offscreen {
+            if comic_frame_offscreen.is_some() || frame_panels.is_some() {
                 *seq += 1;
                 plans.push(LayerPlan {
                     id: format!("csp-frame-border-{}-{}", main_id, *seq),
@@ -1544,10 +1740,12 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
                     mask_enabled: false,
                     mask_linked: true,
                     mask_offscreen: None,
-                    render_offscreen: Some(frame_off),
+                    frame_panels: if comic_frame_offscreen.is_some() { None } else { frame_panels },
+                    render_offscreen: comic_frame_offscreen,
                     row,
                     is_bottom_most_root: false,
                     is_frame_border_overlay: true,
+                    frame_origin: (base_ox, base_oy),
                 });
             }
         }
@@ -1583,6 +1781,8 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
             row,
             is_bottom_most_root,
             is_frame_border_overlay: false,
+            frame_panels,
+            frame_origin: (base_ox, base_oy),
         });
 
         if is_folder && first_child_id > 0 {
@@ -1600,6 +1800,7 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
                     plans,
                     layer_row_by_id,
                     exta_chunks,
+                    frame_vectors,
                     resolve_render,
                     resolve_mipmap,
                 );
@@ -1655,6 +1856,7 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
                     &mut plans,
                     &layer_row_by_id,
                     &exta_chunks,
+                    &frame_vectors,
                     &resolve_render_offscreen,
                     &resolve_mipmap_to_offscreen,
                 );
@@ -1681,6 +1883,7 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
                 &mut plans,
                 &layer_row_by_id,
                 &exta_chunks,
+                &frame_vectors,
                 &resolve_render_offscreen,
                 &resolve_mipmap_to_offscreen,
             );
@@ -1741,6 +1944,9 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
                             gray[d0..d0 + (s1 - s0)].copy_from_slice(&mask_tile[s0..s1]);
                         }
                     }
+                } else if let Some(panels) = plan.frame_panels {
+                    let (ox, oy) = plan.frame_origin;
+                    fill_frame_panels_into_mask(panels, ox, oy, &mut gray, width, height);
                 }
 
                 RawMask {
@@ -1891,6 +2097,13 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
                             );
                         }
                     }
+                }
+            }
+
+            if plan.is_frame_border_overlay {
+                if let Some(panels) = plan.frame_panels {
+                    let (ox, oy) = plan.frame_origin;
+                    stroke_frame_panels_into_tiles(panels, ox, oy, width, height, &mut tile_map);
                 }
             }
 
@@ -5999,6 +6212,111 @@ pub(crate) mod tests {
         // Non-English LayerType=1584 Paper with custom cream DrawColorMain*
         assert_eq!(layers[3]["name"], "用紙");
         assert_eq!(layers[3]["solidFillHex"], "#fff0e0");
+    }
+
+    /// One CSP frame vector object: 100-byte header (line width at 88), 88-byte point records.
+    fn build_frame_vector_object(points: &[(f64, f64)], line_width: f64) -> Vec<u8> {
+        let mut obj = Vec::new();
+        for v in [100u32, 76, 88, 88, points.len() as u32, 0x1118] {
+            obj.extend_from_slice(&v.to_be_bytes());
+        }
+        obj.resize(88, 0);
+        obj.extend_from_slice(&line_width.to_bits().to_be_bytes());
+        obj.resize(100, 0);
+        for &(x, y) in points {
+            obj.extend_from_slice(&x.to_bits().to_be_bytes());
+            obj.extend_from_slice(&y.to_bits().to_be_bytes());
+            obj.extend_from_slice(&[0u8; 72]);
+        }
+        obj
+    }
+
+    #[test]
+    fn test_frame_folder_without_rasters_uses_panel_vectors() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "
+            CREATE TABLE Canvas (
+                CanvasWidth REAL, CanvasHeight REAL, CanvasResolution REAL,
+                CanvasUnit INTEGER, CanvasRootFolder INTEGER
+            );
+            CREATE TABLE Layer (
+                MainId INTEGER, LayerName TEXT, LayerFolder INTEGER, LayerFirstChildIndex INTEGER,
+                LayerNextIndex INTEGER, LayerType INTEGER, LayerVisibility INTEGER, LayerMasking INTEGER,
+                LayerLayerMaskMipmap INTEGER, ComicFrameLineMipmap INTEGER
+            );
+            CREATE TABLE Mipmap (MainId INTEGER, BaseMipmapInfo INTEGER);
+            CREATE TABLE MipmapInfo (MainId INTEGER, Offscreen INTEGER, ThisScale REAL, NextIndex INTEGER);
+            CREATE TABLE Offscreen (MainId INTEGER, LayerId INTEGER, BlockData TEXT, Attribute BLOB);
+            CREATE TABLE VectorObjectList (MainId INTEGER, LayerId INTEGER, VectorData BLOB);
+            INSERT INTO Canvas VALUES (512, 256, 600.0, 0, 1);
+            INSERT INTO Layer VALUES (1, '', 1, 3, 0, 256, 1, 0, 0, 0);
+            INSERT INTO Layer VALUES (3, 'Frame', 1, 0, 0, 0, 3, 114, 20, 30);
+            INSERT INTO Mipmap VALUES (20, 200);
+            INSERT INTO MipmapInfo VALUES (200, 2000, 100.0, 0);
+            INSERT INTO Mipmap VALUES (30, 300);
+            INSERT INTO MipmapInfo VALUES (300, 3000, 100.0, 0);
+            INSERT INTO VectorObjectList VALUES (1, 3, CAST('ext_vec' AS BLOB));
+            ",
+        )
+        .unwrap();
+        // Mask and border offscreens point at block data that is absent from the file
+        let attr = build_real_csp_offscreen_attribute(512, 256, 1, false, 0, &[]);
+        for (id, ext) in [(2000, "ext_mask_missing"), (3000, "ext_border_missing")] {
+            conn.execute(
+                "INSERT INTO Offscreen VALUES (?1, 3, ?2, ?3)",
+                rusqlite::params![id, ext, attr.as_slice()],
+            )
+            .unwrap();
+        }
+        let sqlite_bytes = conn.serialize(DatabaseName::Main).unwrap().to_vec();
+
+        let vectors = build_frame_vector_object(
+            &[(100.0, 50.0), (300.0, 50.0), (300.0, 200.0), (100.0, 200.0)],
+            6.0,
+        );
+        let panels = parse_frame_vector_panels(&vectors);
+        assert_eq!(panels.len(), 1);
+        assert_eq!(panels[0].points.len(), 4);
+        assert_eq!(panels[0].line_width, 6.0);
+        assert!(parse_frame_vector_panels(&vectors[..vectors.len() - 1]).is_empty());
+
+        let mut clip = Vec::new();
+        clip.extend_from_slice(b"CSFCHUNK");
+        clip.extend_from_slice(&[0u8; 16]);
+        clip.extend_from_slice(&build_exta("ext_vec", &vectors));
+        clip.extend_from_slice(&build_chunk(b"SQLi", &sqlite_bytes));
+        clip.extend_from_slice(&build_chunk(b"Foot", &[]));
+
+        let doc = parse_clip_assembled(&clip).expect("parse_clip_assembled failed");
+        assert_eq!((doc.width, doc.height), (512, 256));
+        assert_eq!(doc.layers.len(), 2);
+
+        // Border stroked from vectors, centered on the outline, square corners closed
+        let border = &doc.layers[0];
+        assert_eq!(border.name, "Frame (Border)");
+        let px = |x: usize, y: usize| -> [u8; 4] {
+            border
+                .tiles
+                .iter()
+                .find(|t| t.tx == (x / TILE_SIZE) as i32 && t.ty == (y / TILE_SIZE) as i32)
+                .map(|t| {
+                    let i = ((y % TILE_SIZE) * TILE_SIZE + x % TILE_SIZE) * 4;
+                    t.rgba[i..i + 4].try_into().unwrap()
+                })
+                .unwrap_or([0; 4])
+        };
+        assert_eq!(px(100, 120), [0, 0, 0, 255]);
+        assert_eq!(px(97, 47), [0, 0, 0, 255]);
+        assert_eq!(px(200, 120)[3], 0);
+        assert_eq!(px(94, 120)[3], 0);
+
+        // Folder mask reveals panel interiors only
+        let mask = doc.layers[1].mask.as_ref().expect("frame folder mask");
+        assert!(mask.enabled);
+        assert_eq!(mask.gray[120 * 512 + 200], 255);
+        assert_eq!(mask.gray[20 * 512 + 50], 0);
+        assert_eq!(mask.gray[230 * 512 + 400], 0);
     }
 
     #[test]
