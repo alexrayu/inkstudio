@@ -1820,6 +1820,53 @@ pub fn evaluate_wintab_focus_transition(
     WintabFocusDecision::ReacquireAndDrain
 }
 
+/// A canvas click is only suspicious when WinTab has been silent for at least this long.
+pub const WINTAB_STALL_SILENCE_MS: f64 = 100.0;
+/// Minimum spacing between context reopens while WinTab stays silent.
+pub const WINTAB_REOPEN_BACKOFF_MS: f64 = 1000.0;
+/// Recovery steps (one re-assert, then reopens) before giving up until packets flow again. A
+/// physical mouse used after the pen looks the same as a stalled pen, so this must stay bounded.
+pub const WINTAB_MAX_RECOVERY_ATTEMPTS: u8 = 4;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WintabStallAction {
+    None,
+    /// Re-enable the context and raise it to the top of the overlap stack.
+    Reassert,
+    /// Close the context and open a fresh one.
+    Reopen,
+}
+
+/// Returns `true` when a canvas click arrives while a WinTab context that has worked before is
+/// silent: either a physical mouse, or a pen whose `WT_PACKET` stream stalled.
+#[inline]
+pub fn wintab_click_is_suspicious(wintab_running: bool, last_delivery_ms: f64, now_ms: f64) -> bool {
+    wintab_running
+        && last_delivery_ms > 0.0
+        && (now_ms - last_delivery_ms) >= WINTAB_STALL_SILENCE_MS
+}
+
+/// Picks the recovery step once a suspicious click at `click_ms` had time to produce packets.
+#[inline]
+pub fn evaluate_wintab_stall(
+    click_ms: f64,
+    last_delivery_ms: f64,
+    attempts: u8,
+    last_attempt_ms: f64,
+    now_ms: f64,
+) -> WintabStallAction {
+    if last_delivery_ms >= click_ms || attempts >= WINTAB_MAX_RECOVERY_ATTEMPTS {
+        return WintabStallAction::None;
+    }
+    if attempts == 0 {
+        return WintabStallAction::Reassert;
+    }
+    if attempts > 1 && (now_ms - last_attempt_ms) < WINTAB_REOPEN_BACKOFF_MS {
+        return WintabStallAction::None;
+    }
+    WintabStallAction::Reopen
+}
+
 /// Packs a slice of TabletSamples into a raw little-endian binary frame:
 /// `[count: u32 LE][sample_0: 36 bytes]...[sample_N-1: 36 bytes]`
 pub fn pack_tablet_samples(samples: &[TabletSample]) -> Vec<u8> {
@@ -1891,8 +1938,16 @@ mod win_impl {
     const WM_APP_WINTAB_BLUR: u32 = WM_APP + 2;
     const WM_APP_WINTAB_DISPLAY_CHANGE: u32 = WM_APP + 3;
     const WM_APP_WINTAB_RELEASE_STALE: u32 = WM_APP + 4;
+    const WM_APP_WINTAB_STALL_CHECK: u32 = WM_APP + 5;
     const WINTAB_LIFT_TIMER_ID: usize = 1;
     const WINTAB_FOCUS_SETTLE_TIMER_ID: usize = 2;
+    const WINTAB_POLL_TIMER_ID: usize = 3;
+    const WINTAB_STALL_TIMER_ID: usize = 4;
+    /// Queue poll period, and how long polling continues after the last packet.
+    const WINTAB_POLL_INTERVAL_MS: u32 = 16;
+    const WINTAB_POLL_WINDOW_MS: f64 = 10_000.0;
+    /// Time a suspicious click gets to produce packets before recovery starts.
+    const WINTAB_STALL_GRACE_MS: u32 = 60;
     const WINTAB_FOCUS_SUBCLASS_ID: usize = 0x494E_4B57; // "INKW"
 
     // --- WinTab ABI constants & types ---
@@ -2397,6 +2452,9 @@ mod win_impl {
     static WINTAB_MSG_HWND: AtomicIsize = AtomicIsize::new(0);
     static WINTAB_FOCUS_SUBCLASS_HWND: AtomicIsize = AtomicIsize::new(0);
     static LAST_WINTAB_PACKET_MS_BITS: AtomicU64 = AtomicU64::new(0);
+    /// Last non-empty foreground packet read. Unlike `LAST_WINTAB_PACKET_MS_BITS` it survives
+    /// focus changes, so stall recovery knows this context has worked before.
+    static LAST_WINTAB_DELIVERY_MS_BITS: AtomicU64 = AtomicU64::new(0);
     static LAST_WINTAB_CONTACT_MS_BITS: AtomicU64 = AtomicU64::new(0);
     static LAST_WIN32_INK_PACKET_MS_BITS: AtomicU64 = AtomicU64::new(0);
     static LAST_STYLUS_ACTIVITY_MS_BITS: AtomicU64 = AtomicU64::new(0);
@@ -3061,6 +3119,25 @@ mod win_impl {
         }
         STYLUS_IN_CONTACT.store(false, Ordering::Release);
         true
+    }
+
+    /// Called from `WH_MOUSE_LL` for a left click on the canvas that Windows Ink did not
+    /// synthesize. If WinTab worked before but is silent now, asks its thread to check for a
+    /// stalled context. Never blocks.
+    pub fn note_canvas_click_for_wintab() {
+        if !wintab_click_is_suspicious(
+            WINTAB_RUNNING.load(Ordering::Relaxed),
+            load_ts_ms(&LAST_WINTAB_DELIVERY_MS_BITS),
+            qpc_now_ms(),
+        ) {
+            return;
+        }
+        let wt_hwnd = WINTAB_MSG_HWND.load(Ordering::Acquire);
+        if wt_hwnd != 0 {
+            unsafe {
+                PostMessageW(wt_hwnd as HWND, WM_APP_WINTAB_STALL_CHECK, 0, 0);
+            }
+        }
     }
 
     /// Notifies both Windows Ink (`GetPointerDeviceRects` cache) and WinTab (virtual screen
@@ -3864,6 +3941,11 @@ mod win_impl {
         focus_settle_timer_armed: bool,
         focus_settle_retries: u8,
         context_enabled: bool,
+        poll_timer_armed: bool,
+        logged_missed_notification: bool,
+        stall_click_ms: f64,
+        stall_attempts: u8,
+        stall_last_attempt_ms: f64,
         last_contact_phys: (f32, f32),
         last_contact_css: (f32, f32),
         has_contact_pos: bool,
@@ -4177,6 +4259,240 @@ mod win_impl {
         });
     }
 
+    /// Default system context configured for Ink Studio, plus the axes needed to decode packets.
+    struct WintabContextSpec {
+        lc: LogContextW,
+        device_name: Option<String>,
+        min_pressure: u32,
+        max_pressure: u32,
+        az_max: i32,
+        alt_max: i32,
+        twist_max: i32,
+    }
+
+    unsafe fn query_wintab_context_spec(lib: &WintabLib) -> Option<WintabContextSpec> {
+        let mut lc: LogContextW = std::mem::zeroed();
+        if !query_wintab_struct(lib, WTI_DEFSYSCTX, 0, &mut lc) {
+            return None;
+        }
+
+        let device_name = query_wintab_device_name(lib);
+        let dvc_cat = WTI_DEVICES.saturating_add(lc.lc_device);
+
+        let mut p_axis: Axis = std::mem::zeroed();
+        let has_p_axis = (query_wintab_struct(lib, dvc_cat, DVC_NPRESSURE, &mut p_axis)
+            || (dvc_cat != WTI_DEVICES
+                && query_wintab_struct(lib, WTI_DEVICES, DVC_NPRESSURE, &mut p_axis)))
+            && p_axis.ax_max > 0;
+        let (min_pressure, max_pressure) = if has_p_axis {
+            let lo = p_axis.ax_min.max(0) as u32;
+            let hi = (p_axis.ax_max as u32).max(lo.saturating_add(1));
+            (lo, hi)
+        } else {
+            (0, 1024)
+        };
+
+        let mut ori_axes: [Axis; 3] = std::mem::zeroed();
+        let has_ori = query_wintab_struct(lib, dvc_cat, DVC_ORIENTATION, &mut ori_axes)
+            || (dvc_cat != WTI_DEVICES
+                && query_wintab_struct(lib, WTI_DEVICES, DVC_ORIENTATION, &mut ori_axes));
+        let (az_max, alt_max, twist_max) = if has_ori {
+            (ori_axes[0].ax_max, ori_axes[1].ax_max, ori_axes[2].ax_max)
+        } else {
+            (0, 0, 0)
+        };
+
+        // Configure virtual desktop mapping
+        let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1);
+        let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1);
+
+        let has_ori_axes = has_ori && (az_max > 0 || alt_max > 0 || twist_max > 0);
+        let desired_pkt_mask = if has_ori_axes {
+            PACKET_DATA_MASK
+        } else {
+            PACKET_DATA_MASK_BASE
+        };
+
+        lc.lc_options |= CXO_SYSTEM | CXO_MESSAGES;
+        lc.lc_pkt_data = desired_pkt_mask;
+        lc.lc_pkt_mode = 0;
+        lc.lc_move_mask = desired_pkt_mask;
+        lc.lc_btn_dn_mask = u32::MAX;
+        lc.lc_btn_up_mask = u32::MAX;
+        lc.lc_out_org_x = 0;
+        lc.lc_out_org_y = 0;
+        lc.lc_out_ext_x = vw.saturating_mul(WINTAB_SUBPIXEL_SCALE);
+        lc.lc_out_ext_y = (-vh).saturating_mul(WINTAB_SUBPIXEL_SCALE); // top-down Y with 1/16px subpixel precision
+        lc.lc_sys_org_x = vx;
+        lc.lc_sys_org_y = vy;
+        lc.lc_sys_ext_x = vw;
+        lc.lc_sys_ext_y = vh;
+
+        Some(WintabContextSpec {
+            lc,
+            device_name,
+            min_pressure,
+            max_pressure,
+            az_max,
+            alt_max,
+            twist_max,
+        })
+    }
+
+    /// Opens, enables and raises a context. `spec.lc` is updated to what the driver granted.
+    unsafe fn open_wintab_context(
+        lib: &WintabLib,
+        msg_hwnd: HWND,
+        spec: &mut WintabContextSpec,
+    ) -> Result<(HCTX, WintabPacketLayout), String> {
+        let lc = &mut spec.lc;
+        let mut hctx = (lib.wt_open)(msg_hwnd, &mut *lc, 1);
+        if hctx.is_null() && lc.lc_pkt_data != PACKET_DATA_MASK_BASE {
+            // Retry without PK_ORIENTATION for drivers that reject tilt masks during WTOpenW
+            lc.lc_pkt_data = PACKET_DATA_MASK_BASE;
+            lc.lc_move_mask = PACKET_DATA_MASK_BASE;
+            hctx = (lib.wt_open)(msg_hwnd, &mut *lc, 1);
+        }
+        if hctx.is_null() {
+            return Err("WTOpenW failed to open WinTab context".to_string());
+        }
+
+        // Re-query the active packet format returned by the driver and compute a dynamic
+        // WinTab 1.4 byte-offset layout (accepts non-tilt tablets that strip PK_ORIENTATION
+        // or drivers that enforce extra standard fields like PK_CONTEXT).
+        let fallback_out = (
+            lc.lc_out_org_x,
+            lc.lc_out_org_y,
+            lc.lc_out_ext_x,
+            lc.lc_out_ext_y,
+        );
+        let fallback_sys = (
+            lc.lc_sys_org_x,
+            lc.lc_sys_org_y,
+            lc.lc_sys_ext_x,
+            lc.lc_sys_ext_y,
+        );
+        if let Some(wt_get) = lib.wt_get {
+            let mut active_lc: LogContextW = std::mem::zeroed();
+            if wt_get(hctx, &mut active_lc) != 0 {
+                *lc = active_lc;
+                if lc.lc_out_ext_x == 0 || lc.lc_out_ext_y == 0 {
+                    (
+                        lc.lc_out_org_x,
+                        lc.lc_out_org_y,
+                        lc.lc_out_ext_x,
+                        lc.lc_out_ext_y,
+                    ) = fallback_out;
+                }
+                if lc.lc_sys_ext_x == 0 || lc.lc_sys_ext_y == 0 {
+                    (
+                        lc.lc_sys_org_x,
+                        lc.lc_sys_org_y,
+                        lc.lc_sys_ext_x,
+                        lc.lc_sys_ext_y,
+                    ) = fallback_sys;
+                }
+            }
+        }
+        let Some(pkt_layout) = WintabPacketLayout::from_mask(lc.lc_pkt_data) else {
+            (lib.wt_close)(hctx);
+            return Err(format!(
+                "WinTab driver returned unsupported packet mask: 0x{:08X}",
+                lc.lc_pkt_data
+            ));
+        };
+
+        if let Some(qset) = lib.wt_queue_size_set {
+            // A failed WTQueueSizeSet leaves the context with NO queue (WinTab 1.4), so keep
+            // asking for smaller ones until the driver accepts.
+            let _ = [128, 64, 32, 16, 8].iter().any(|&size| qset(hctx, size) != 0);
+        }
+        if let Some(enable) = lib.wt_enable {
+            enable(hctx, 1);
+        }
+        if let Some(overlap) = lib.wt_overlap {
+            overlap(hctx, 1);
+        }
+        Ok((hctx, pkt_layout))
+    }
+
+    /// Replaces a context that stopped delivering packets. The new one is opened before the old
+    /// one is closed, so a failure leaves the current context in place. Driver calls run outside
+    /// the `WT_RT` borrow because they may synchronously re-enter `wintab_wnd_proc`.
+    unsafe fn reopen_wintab_context(hwnd: HWND) {
+        let Some(lib) = WT_RT.with(|cell| {
+            cell.try_borrow()
+                .ok()
+                .and_then(|b| b.as_ref().map(|rt| rt.lib))
+        }) else {
+            return;
+        };
+        // Same crash/hang guard as start-up: this enters the driver again.
+        wintab_guard_arm();
+        let opened = query_wintab_context_spec(&lib)
+            .ok_or_else(|| "WinTab driver reported no default system context".to_string())
+            .and_then(|mut spec| {
+                open_wintab_context(&lib, hwnd, &mut spec).map(|(hctx, layout)| (spec, hctx, layout))
+            });
+        let (spec, new_hctx, pkt_layout) = match opened {
+            Ok(v) => v,
+            Err(err) => {
+                wintab_guard_disarm();
+                crate::native_engine::log_engine_line(&format!("WinTab reopen failed: {err}"));
+                return;
+            }
+        };
+        let (stale_hctx, js_end) = WT_RT.with(|cell| {
+            let Ok(mut borrow) = cell.try_borrow_mut() else {
+                return (new_hctx, None);
+            };
+            let Some(rt) = borrow.as_mut() else {
+                return (new_hctx, None);
+            };
+            if rt.lift_timer_armed {
+                KillTimer(hwnd, WINTAB_LIFT_TIMER_ID);
+                rt.lift_timer_armed = false;
+            }
+            let js_end = finish_wintab_active_stroke_or_hover(rt, qpc_now_ms());
+            WINTAB_STROKE_ACTIVE.store(false, Ordering::Release);
+            WINTAB_IN_PROXIMITY.store(false, Ordering::Release);
+            STYLUS_IN_CONTACT.store(
+                WEBVIEW_STROKE_ACTIVE_ATOMIC.load(Ordering::Acquire),
+                Ordering::Release,
+            );
+            let old = std::mem::replace(&mut rt.hctx, new_hctx);
+            rt.pkt_layout = pkt_layout;
+            rt.pkt_mode = spec.lc.lc_pkt_mode;
+            rt.min_pressure = spec.min_pressure;
+            rt.max_pressure = spec.max_pressure;
+            rt.az_max = spec.az_max;
+            rt.alt_max = spec.alt_max;
+            rt.twist_max = spec.twist_max;
+            rt.out_org_x = spec.lc.lc_out_org_x;
+            rt.out_org_y = spec.lc.lc_out_org_y;
+            rt.out_ext_x = spec.lc.lc_out_ext_x;
+            rt.out_ext_y = spec.lc.lc_out_ext_y;
+            rt.sys_org_x = spec.lc.lc_sys_org_x;
+            rt.sys_org_y = spec.lc.lc_sys_org_y;
+            rt.sys_ext_x = spec.lc.lc_sys_ext_x;
+            rt.sys_ext_y = spec.lc.lc_sys_ext_y;
+            rt.coord_mapper.reset();
+            rt.context_enabled = true;
+            (old, js_end)
+        });
+        (lib.wt_close)(stale_hctx);
+        wintab_guard_disarm();
+        if let Some(sample) = js_end {
+            send_samples(&[sample]);
+        }
+        crate::native_engine::log_engine_line(&format!(
+            "WinTab context reopened (device={:?})",
+            spec.device_name
+        ));
+    }
+
     unsafe extern "system" fn wintab_wnd_proc(
         hwnd: HWND,
         msg: u32,
@@ -4272,6 +4588,109 @@ mod win_impl {
                             overlap(hctx, 1);
                         }
                     }
+                }
+            } else if msg == WM_TIMER && wparam == WINTAB_POLL_TIMER_ID {
+                // Some drivers skip WT_PACKET notifications while packets are queued: read the
+                // queue anyway. Leaves focus transitions to their own handlers.
+                let poll = WT_RT.with(|cell| {
+                    let Ok(mut borrow) = cell.try_borrow_mut() else {
+                        return false;
+                    };
+                    let Some(rt) = borrow.as_mut() else {
+                        return false;
+                    };
+                    let silent_ms = qpc_now_ms() - load_ts_ms(&LAST_WINTAB_DELIVERY_MS_BITS);
+                    let (is_fg, _) = is_wintab_main_window_foreground(rt.main_hwnd);
+                    if !is_fg || silent_ms > WINTAB_POLL_WINDOW_MS {
+                        KillTimer(hwnd, WINTAB_POLL_TIMER_ID);
+                        rt.poll_timer_armed = false;
+                        return false;
+                    }
+                    rt.was_foreground
+                        && rt.context_enabled
+                        && !rt.focus_settle_timer_armed
+                        && silent_ms >= WINTAB_POLL_INTERVAL_MS as f64
+                });
+                if poll {
+                    let before = LAST_WINTAB_DELIVERY_MS_BITS.load(Ordering::Relaxed);
+                    wintab_wnd_proc(hwnd, WT_PACKET, 0, 0);
+                    if LAST_WINTAB_DELIVERY_MS_BITS.load(Ordering::Relaxed) != before {
+                        let first = WT_RT.with(|cell| {
+                            cell.try_borrow_mut().is_ok_and(|mut b| {
+                                b.as_mut().is_some_and(|rt| {
+                                    !std::mem::replace(&mut rt.logged_missed_notification, true)
+                                })
+                            })
+                        });
+                        if first {
+                            crate::native_engine::log_engine_line(
+                                "WinTab packets were queued without a WT_PACKET message; reading them by polling",
+                            );
+                        }
+                    }
+                }
+            } else if msg == WM_APP_WINTAB_STALL_CHECK {
+                let check = WT_RT.with(|cell| {
+                    let Ok(mut borrow) = cell.try_borrow_mut() else {
+                        return false;
+                    };
+                    let Some(rt) = borrow.as_mut() else {
+                        return false;
+                    };
+                    let (is_fg, _) = is_wintab_main_window_foreground(rt.main_hwnd);
+                    if !is_fg {
+                        return false;
+                    }
+                    rt.stall_click_ms = qpc_now_ms();
+                    SetTimer(hwnd, WINTAB_STALL_TIMER_ID, WINTAB_STALL_GRACE_MS, None);
+                    true
+                });
+                if check {
+                    wintab_wnd_proc(hwnd, WT_PACKET, 0, 0);
+                }
+            } else if msg == WM_TIMER && wparam == WINTAB_STALL_TIMER_ID {
+                KillTimer(hwnd, WINTAB_STALL_TIMER_ID);
+                let (action, driver_call) = WT_RT.with(|cell| {
+                    let Ok(mut borrow) = cell.try_borrow_mut() else {
+                        return (WintabStallAction::None, None);
+                    };
+                    let Some(rt) = borrow.as_mut() else {
+                        return (WintabStallAction::None, None);
+                    };
+                    let (is_fg, _) = is_wintab_main_window_foreground(rt.main_hwnd);
+                    if !is_fg {
+                        return (WintabStallAction::None, None);
+                    }
+                    let now_ms = qpc_now_ms();
+                    let action = evaluate_wintab_stall(
+                        rt.stall_click_ms,
+                        load_ts_ms(&LAST_WINTAB_DELIVERY_MS_BITS),
+                        rt.stall_attempts,
+                        rt.stall_last_attempt_ms,
+                        now_ms,
+                    );
+                    if action != WintabStallAction::None {
+                        rt.stall_attempts += 1;
+                        rt.stall_last_attempt_ms = now_ms;
+                    }
+                    (action, Some((rt.hctx, rt.lib.wt_enable, rt.lib.wt_overlap)))
+                });
+                match action {
+                    WintabStallAction::None => {}
+                    WintabStallAction::Reassert => {
+                        if let Some((hctx, enable_fn, overlap_fn)) = driver_call {
+                            crate::native_engine::log_engine_line(
+                                "Canvas click without WinTab packets; re-asserting the WinTab context",
+                            );
+                            if let Some(enable) = enable_fn {
+                                enable(hctx, 1);
+                            }
+                            if let Some(overlap) = overlap_fn {
+                                overlap(hctx, 1);
+                            }
+                        }
+                    }
+                    WintabStallAction::Reopen => reopen_wintab_context(hwnd),
                 }
             } else if msg == WM_APP_WINTAB_RELEASE_STALE {
                 let js_end = WT_RT.with(|cell| {
@@ -4653,6 +5072,12 @@ mod win_impl {
                     }
 
                     let ts_now = qpc_now_ms();
+                    LAST_WINTAB_DELIVERY_MS_BITS.store(ts_now.to_bits(), Ordering::Relaxed);
+                    rt.stall_attempts = 0;
+                    if !rt.poll_timer_armed {
+                        rt.poll_timer_armed =
+                            SetTimer(hwnd, WINTAB_POLL_TIMER_ID, WINTAB_POLL_INTERVAL_MS, None) != 0;
+                    }
                     let mut forced_js_end: Option<TabletSample> = None;
                     if WINTAB_FORCE_RELEASE_REQUESTED.swap(false, Ordering::AcqRel) {
                         if rt.lift_timer_armed {
@@ -5321,66 +5746,11 @@ mod win_impl {
                     return;
                 }
 
-                let mut lc: LogContextW = std::mem::zeroed();
-                if !query_wintab_struct(&lib, WTI_DEFSYSCTX, 0, &mut lc) {
+                let Some(mut spec) = query_wintab_context_spec(&lib) else {
                     let _ = tx.send(Err("WinTab driver reported no compatible default system context".to_string()));
                     WINTAB_RUNNING.store(false, Ordering::SeqCst);
                     return;
-                }
-
-                let device_name = query_wintab_device_name(&lib);
-                let dvc_cat = WTI_DEVICES.saturating_add(lc.lc_device);
-
-                let mut p_axis: Axis = std::mem::zeroed();
-                let has_p_axis = (query_wintab_struct(&lib, dvc_cat, DVC_NPRESSURE, &mut p_axis)
-                    || (dvc_cat != WTI_DEVICES
-                        && query_wintab_struct(&lib, WTI_DEVICES, DVC_NPRESSURE, &mut p_axis)))
-                    && p_axis.ax_max > 0;
-                let (min_pressure, max_pressure) = if has_p_axis {
-                    let lo = p_axis.ax_min.max(0) as u32;
-                    let hi = (p_axis.ax_max as u32).max(lo.saturating_add(1));
-                    (lo, hi)
-                } else {
-                    (0, 1024)
                 };
-
-                let mut ori_axes: [Axis; 3] = std::mem::zeroed();
-                let has_ori = query_wintab_struct(&lib, dvc_cat, DVC_ORIENTATION, &mut ori_axes)
-                    || (dvc_cat != WTI_DEVICES
-                        && query_wintab_struct(&lib, WTI_DEVICES, DVC_ORIENTATION, &mut ori_axes));
-                let (az_max, alt_max, twist_max) = if has_ori {
-                    (ori_axes[0].ax_max, ori_axes[1].ax_max, ori_axes[2].ax_max)
-                } else {
-                    (0, 0, 0)
-                };
-
-                // Configure virtual desktop mapping
-                let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
-                let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
-                let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1);
-                let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1);
-
-                let has_ori_axes = has_ori && (az_max > 0 || alt_max > 0 || twist_max > 0);
-                let desired_pkt_mask = if has_ori_axes {
-                    PACKET_DATA_MASK
-                } else {
-                    PACKET_DATA_MASK_BASE
-                };
-
-                lc.lc_options |= CXO_SYSTEM | CXO_MESSAGES;
-                lc.lc_pkt_data = desired_pkt_mask;
-                lc.lc_pkt_mode = 0;
-                lc.lc_move_mask = desired_pkt_mask;
-                lc.lc_btn_dn_mask = u32::MAX;
-                lc.lc_btn_up_mask = u32::MAX;
-                lc.lc_out_org_x = 0;
-                lc.lc_out_org_y = 0;
-                lc.lc_out_ext_x = vw.saturating_mul(WINTAB_SUBPIXEL_SCALE);
-                lc.lc_out_ext_y = (-vh).saturating_mul(WINTAB_SUBPIXEL_SCALE); // top-down Y with 1/16px subpixel precision
-                lc.lc_sys_org_x = vx;
-                lc.lc_sys_org_y = vy;
-                lc.lc_sys_ext_x = vw;
-                lc.lc_sys_ext_y = vh;
 
                 // A driver query above hung past the init timeout: do not go on to WTOpen.
                 if wintab_attempt_abandoned(generation) {
@@ -5423,77 +5793,15 @@ mod win_impl {
                     return;
                 }
 
-                let mut hctx = (lib.wt_open)(msg_hwnd, &mut lc, 1);
-                if hctx.is_null() && lc.lc_pkt_data != PACKET_DATA_MASK_BASE {
-                    // Retry without PK_ORIENTATION for drivers that reject tilt masks during WTOpenW
-                    lc.lc_pkt_data = PACKET_DATA_MASK_BASE;
-                    lc.lc_move_mask = PACKET_DATA_MASK_BASE;
-                    hctx = (lib.wt_open)(msg_hwnd, &mut lc, 1);
-                }
-                if hctx.is_null() {
-                    DestroyWindow(msg_hwnd);
-                    let _ = tx.send(Err("WTOpenW failed to open WinTab context".to_string()));
-                    WINTAB_RUNNING.store(false, Ordering::SeqCst);
-                    return;
-                }
-
-                // Re-query the active packet format returned by the driver and compute a dynamic
-                // WinTab 1.4 byte-offset layout (accepts non-tilt tablets that strip PK_ORIENTATION
-                // or drivers that enforce extra standard fields like PK_CONTEXT).
-                let fallback_out = (
-                    lc.lc_out_org_x,
-                    lc.lc_out_org_y,
-                    lc.lc_out_ext_x,
-                    lc.lc_out_ext_y,
-                );
-                let fallback_sys = (
-                    lc.lc_sys_org_x,
-                    lc.lc_sys_org_y,
-                    lc.lc_sys_ext_x,
-                    lc.lc_sys_ext_y,
-                );
-                if let Some(wt_get) = lib.wt_get {
-                    let mut active_lc: LogContextW = std::mem::zeroed();
-                    if wt_get(hctx, &mut active_lc) != 0 {
-                        lc = active_lc;
-                        if lc.lc_out_ext_x == 0 || lc.lc_out_ext_y == 0 {
-                            (
-                                lc.lc_out_org_x,
-                                lc.lc_out_org_y,
-                                lc.lc_out_ext_x,
-                                lc.lc_out_ext_y,
-                            ) = fallback_out;
-                        }
-                        if lc.lc_sys_ext_x == 0 || lc.lc_sys_ext_y == 0 {
-                            (
-                                lc.lc_sys_org_x,
-                                lc.lc_sys_org_y,
-                                lc.lc_sys_ext_x,
-                                lc.lc_sys_ext_y,
-                            ) = fallback_sys;
-                        }
+                let (hctx, pkt_layout) = match open_wintab_context(&lib, msg_hwnd, &mut spec) {
+                    Ok(opened) => opened,
+                    Err(err) => {
+                        DestroyWindow(msg_hwnd);
+                        let _ = tx.send(Err(err));
+                        WINTAB_RUNNING.store(false, Ordering::SeqCst);
+                        return;
                     }
-                }
-                let Some(pkt_layout) = WintabPacketLayout::from_mask(lc.lc_pkt_data) else {
-                    (lib.wt_close)(hctx);
-                    DestroyWindow(msg_hwnd);
-                    let _ = tx.send(Err(format!(
-                        "WinTab driver returned unsupported packet mask: 0x{:08X}",
-                        lc.lc_pkt_data
-                    )));
-                    WINTAB_RUNNING.store(false, Ordering::SeqCst);
-                    return;
                 };
-
-                if let Some(qset) = lib.wt_queue_size_set {
-                    qset(hctx, 128);
-                }
-                if let Some(enable) = lib.wt_enable {
-                    enable(hctx, 1);
-                }
-                if let Some(overlap) = lib.wt_overlap {
-                    overlap(hctx, 1);
-                }
                 // WTOpen (or a call after it) hung past the init timeout: the caller already fell
                 // back to Windows Ink, so close our context without touching shared state.
                 if wintab_attempt_abandoned(generation) {
@@ -5502,6 +5810,15 @@ mod win_impl {
                     return;
                 }
                 WINTAB_MSG_HWND.store(msg_hwnd as isize, Ordering::Release);
+                let WintabContextSpec {
+                    lc,
+                    device_name,
+                    min_pressure,
+                    max_pressure,
+                    az_max,
+                    alt_max,
+                    twist_max,
+                } = spec;
 
                 let (engine_tx, hit_test) = take_wintab_engine_binding();
 
@@ -5538,6 +5855,11 @@ mod win_impl {
                         focus_settle_timer_armed: false,
                         focus_settle_retries: 0,
                         context_enabled: true,
+                        poll_timer_armed: false,
+                        logged_missed_notification: false,
+                        stall_click_ms: 0.0,
+                        stall_attempts: 0,
+                        stall_last_attempt_ms: 0.0,
                         last_contact_phys: (0.0, 0.0),
                         last_contact_css: (0.0, 0.0),
                         has_contact_pos: false,
@@ -5657,6 +5979,7 @@ mod win_impl {
         WINTAB_CONTEXT_FOREGROUND.store(false, Ordering::SeqCst);
         WINTAB_FORCE_RELEASE_REQUESTED.store(false, Ordering::SeqCst);
         LAST_WINTAB_PACKET_MS_BITS.store(0, Ordering::Relaxed);
+        LAST_WINTAB_DELIVERY_MS_BITS.store(0, Ordering::Relaxed);
         LAST_WINTAB_CONTACT_MS_BITS.store(0, Ordering::Relaxed);
         let tid = WINTAB_THREAD_ID.load(Ordering::SeqCst);
         if tid != 0 {
@@ -6737,6 +7060,11 @@ pub fn is_native_win32_ink_active_recently() -> bool {
 #[cfg(target_os = "windows")]
 pub fn try_release_stale_stylus_contact_nonblocking() -> bool {
     win_impl::try_release_stale_stylus_contact_nonblocking()
+}
+
+#[cfg(target_os = "windows")]
+pub fn note_canvas_click_for_wintab() {
+    win_impl::note_canvas_click_for_wintab();
 }
 
 #[cfg(target_os = "windows")]
@@ -8051,6 +8379,49 @@ mod tests {
         assert_eq!(
             evaluate_wintab_focus_transition(true, false, true, true, false),
             WintabFocusDecision::ReacquireAndDrain
+        );
+    }
+
+    #[test]
+    fn test_wintab_stall_recovery_escalates_and_stays_bounded() {
+        // Never delivered, not running, or streaming: a click is not suspicious.
+        assert!(!wintab_click_is_suspicious(true, 0.0, 5000.0));
+        assert!(!wintab_click_is_suspicious(false, 1000.0, 5000.0));
+        assert!(!wintab_click_is_suspicious(true, 4990.0, 5000.0));
+        assert!(wintab_click_is_suspicious(true, 4000.0, 5000.0));
+
+        // Packets arrived after the click: healthy.
+        assert_eq!(
+            evaluate_wintab_stall(5000.0, 5010.0, 0, 0.0, 5060.0),
+            WintabStallAction::None
+        );
+        // Stalled pen: re-assert on the first stroke, reopen on the very next one.
+        assert_eq!(
+            evaluate_wintab_stall(5000.0, 4000.0, 0, 0.0, 5060.0),
+            WintabStallAction::Reassert
+        );
+        assert_eq!(
+            evaluate_wintab_stall(5300.0, 4000.0, 1, 5060.0, 5360.0),
+            WintabStallAction::Reopen
+        );
+        // Further reopens back off, then stop (physical mouse after the pen).
+        assert_eq!(
+            evaluate_wintab_stall(5600.0, 4000.0, 2, 5360.0, 5660.0),
+            WintabStallAction::None
+        );
+        assert_eq!(
+            evaluate_wintab_stall(6600.0, 4000.0, 2, 5360.0, 6660.0),
+            WintabStallAction::Reopen
+        );
+        assert_eq!(
+            evaluate_wintab_stall(
+                99_000.0,
+                4000.0,
+                WINTAB_MAX_RECOVERY_ATTEMPTS,
+                6660.0,
+                99_060.0
+            ),
+            WintabStallAction::None
         );
     }
 

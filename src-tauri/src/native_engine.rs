@@ -1353,6 +1353,10 @@ mod win_host {
                         {
                             let _ = tablet_input::try_release_stale_stylus_contact_nonblocking();
                         }
+                        if (ms.dwExtraInfo & MI_WP_MASK) != MI_WP_SIGNATURE {
+                            // May be a pen whose WinTab stream stalled, not a mouse.
+                            tablet_input::note_canvas_click_for_wintab();
+                        }
                         if is_pen_or_touch_synthesized(ms.dwExtraInfo, ms.flags) {
                             return false;
                         }
