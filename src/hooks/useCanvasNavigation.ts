@@ -15,6 +15,7 @@ import {
   executeTouchGestureAction,
   getActiveTouchScrubBaseSize,
 } from '../utils/touchGestureActions';
+import { isPenBlockingTouchGestures, subscribePenContactStart } from '../utils/penActivity';
 
 export const MIN_ZOOM = 0.01; // 1%
 export const MAX_ZOOM = 32.0; // 3200%
@@ -2648,14 +2649,28 @@ export function useCanvasNavigation({
       return tg;
     };
 
+    // The stylus touched down. A single lingering contact is an orphaned palm touch whose pointerup
+    // was dropped by the OS; clear it so future 1-finger pans stay unblocked. Two or more are the
+    // drawing hand: drop them too, so they neither move the canvas nor count as an undo/redo tap.
+    const yieldToPen = () => {
+      if (recognizer.getActiveTouchCount() === 0) return;
+      const wasGesture = recognizer.isGestureActive();
+      if (wasGesture && useUiStore.getState().appSettings.touchGestures.palmRejection === 'off') {
+        return;
+      }
+      recognizer.reset();
+      cachedRect = null;
+      threeFingerScrubBaseSize = null;
+      syncGlobalTouchCount();
+      if (wasGesture) {
+        broadcastCameraImmediate();
+        commitNavStateImmediate();
+      }
+    };
+
     const handleTouchDown = (e: PointerEvent) => {
       if (e.pointerType === 'pen') {
-        // A single lingering contact when the stylus touches down is an orphaned palm touch
-        // whose pointerup was dropped by the OS; clear it so future 1-finger pans stay unblocked.
-        if (recognizer.getActiveTouchCount() === 1 && !recognizer.isGestureActive()) {
-          recognizer.reset();
-          syncGlobalTouchCount();
-        }
+        yieldToPen();
         return;
       }
       if (e.pointerType !== 'touch') return;
@@ -2669,6 +2684,9 @@ export function useCanvasNavigation({
 
       const tg = syncRecognizerOptions();
       if (!tg.enableTouchGestures) {
+        return;
+      }
+      if (tg.palmRejection !== 'off' && isPenBlockingTouchGestures()) {
         return;
       }
 
@@ -2874,8 +2892,10 @@ export function useCanvasNavigation({
     window.addEventListener('pointerup', handleTouchUp, true);
     window.addEventListener('pointercancel', handleTouchCancel, true);
     window.addEventListener('blur', handleResetTouch);
+    const unsubscribePenContact = subscribePenContactStart(yieldToPen);
 
     return () => {
+      unsubscribePenContact();
       handleResetTouch();
       viewport.removeEventListener('pointerdown', handleTouchDown, { capture: true });
       window.removeEventListener('pointermove', handleTouchMove);
