@@ -1507,6 +1507,16 @@ export function hasTileBackedLayer(layer: Pick<LayerItem, 'type'> | null | undef
   );
 }
 
+/**
+ * Vector layer that has pixels but no strokes, such as a speech balloon from a Clip Studio file.
+ * Drawing strokes on it would replace its pixels.
+ */
+export function isPixelOnlyVectorLayer(
+  layer: Pick<LayerItem, 'type' | 'vectorStrokes'> | null | undefined
+): boolean {
+  return layer?.type === 'vector' && layer.vectorStrokes == null;
+}
+
 export type Layer = LayerItem;
 
 export interface LTConversionSettings {

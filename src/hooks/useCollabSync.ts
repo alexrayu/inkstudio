@@ -6,6 +6,7 @@ import {
   CanvasDimensions,
   DocumentTab,
   LayerItem,
+  isPixelOnlyVectorLayer,
 } from '../types/editor';
 import {
   CollabPeer,
@@ -838,7 +839,7 @@ export function useCollabSync({
         disposeLayerAwaitingSessions(action.layerId);
         const layerId = action.layerId;
         const target = layersRef.current.find((l) => l.id === layerId);
-        if (target?.type === 'vector') {
+        if (target?.type === 'vector' && !isPixelOnlyVectorLayer(target)) {
           target.vectorStrokes = [];
           lastSyncedWireLayersRef.current = lastSyncedWireLayersRef.current.map((wl) =>
             wl.id === layerId ? { ...wl, vectorStrokes: [] } : wl
@@ -1657,7 +1658,7 @@ export function useCollabSync({
       showToast(t('Layer is locked'));
       return;
     }
-    if (active?.type === 'vector') {
+    if (active?.type === 'vector' && !isPixelOnlyVectorLayer(active)) {
       active.vectorStrokes = [];
     }
     clearActiveLayer();

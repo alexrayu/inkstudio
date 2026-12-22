@@ -12,7 +12,7 @@ import {
   useDocumentStore,
   useUiStore,
 } from '../../stores';
-import { LayerItem, LoadedDocument } from '../../types/editor';
+import { isPixelOnlyVectorLayer, LayerItem, LoadedDocument } from '../../types/editor';
 import { createDefaultStraightRuler } from '../straightRulerMath';
 import { globalTimelapseManager } from '../timelapseEngine';
 
@@ -557,6 +557,19 @@ describe('Document tab layer isolation across CLIP/PSD open, switch, and close',
     // Native engine must be rolled back to the previous active doc and the uncommitted doc closed
     expect(mockSwitchNativeDocument).toHaveBeenCalledWith(initialDocId);
     expect(mockCloseNativeDocument).toHaveBeenCalledTimes(1);
+  });
+
+  it('creates vector layers with a stroke list, so they do not count as pixel-only', () => {
+    mountAppHarness();
+    createDefaultCanvas();
+    act(() => {
+      layerMgrApi!.addLayer('vector');
+      layerMgrApi!.addLayer('raster');
+    });
+    const [raster, vector] = layerMgrApi!.layers;
+    expect([vector.type, vector.vectorStrokes, isPixelOnlyVectorLayer(vector)]).toEqual(['vector', [], false]);
+    expect([raster.type, 'vectorStrokes' in raster]).toEqual(['raster', false]);
+    expect(isPixelOnlyVectorLayer({ type: 'vector' })).toBe(true);
   });
 
   it('isolates layers on the Windows Desktop native zero-copy PSD/CLIP path and orders native switch before close', async () => {
