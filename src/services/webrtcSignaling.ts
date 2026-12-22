@@ -232,29 +232,62 @@ export function computeRoomAuthKey(roomCode: string, roomSecret: string = ''): s
   return deriveRoomValue('auth', roomCode, roomSecret);
 }
 
-/** First DTLS certificate fingerprint of an SDP (`sha-256 AB:CD:…`), or null if it has none. */
+/**
+ * The single DTLS certificate fingerprint of an SDP (`sha-256 AB:CD:…`). Returns null if there is
+ * none, or if any session or media level line is malformed or differs: the browser may verify the
+ * peer against any of them, so the join proof could be bound to the wrong certificate.
+ */
 export function extractDtlsFingerprint(sdp: string): string | null {
-  const m = sdp.match(/^a=fingerprint:(\S+)\s+([0-9A-Fa-f:]+)\s*$/m);
-  return m ? `${m[1].toLowerCase()} ${m[2].toUpperCase()}` : null;
+  let fingerprint: string | null = null;
+  for (const line of sdp.split(/[\r\n]+/)) {
+    if (!/^\s*a\s*=\s*fingerprint/i.test(line)) continue;
+    const m = line.match(/^a=fingerprint:(\S+)\s+([0-9A-Fa-f:]+)\s*$/);
+    if (!m) return null;
+    const value = `${m[1].toLowerCase()} ${m[2].toUpperCase()}`;
+    if (fingerprint !== null && fingerprint !== value) return null;
+    fingerprint = value;
+  }
+  return fingerprint;
 }
 
 /**
- * Join proof a guest sends as its first DataChannel message. Binding it to the offer and answer
- * DTLS fingerprints makes it useless on any other connection, so a relay in the middle cannot
- * forward a real guest's proof.
+ * Proof of the room secret, the first DataChannel message in each direction: the guest sends its
+ * own on open, the host answers a valid one with its own. Binding it to the offer and answer DTLS
+ * fingerprints makes it useless on any other connection, so a relay in the middle cannot forward
+ * it. The role keeps a fake host from echoing the guest's proof.
  */
 export function computeP2pAuthProof(
+  role: 'guest' | 'host',
   roomAuthKey: string,
   offerFingerprint: string,
   answerFingerprint: string
 ): string {
   return hmacSha256Hex(
     hexToBytes(roomAuthKey),
-    `inkstudio-p2p-auth-v2\n${offerFingerprint}\n${answerFingerprint}`
+    `inkstudio-p2p-auth-v2:${role}\n${offerFingerprint}\n${answerFingerprint}`
   );
 }
 
 export const P2P_AUTH_MESSAGE_TYPE = 'P2P_AUTH';
+/** Largest first frame of an unverified peer; a P2P_AUTH message is about 120 bytes. */
+export const MAX_P2P_AUTH_FRAME_BYTES = 1024;
+
+export function encodeP2pAuthMessage(proof: string): string {
+  return JSON.stringify({ type: P2P_AUTH_MESSAGE_TYPE, proof });
+}
+
+export function isP2pAuthMessage(text: string, expectedProof: string): boolean {
+  try {
+    const parsed = JSON.parse(text) as { type?: unknown; proof?: unknown } | null;
+    return (
+      parsed?.type === P2P_AUTH_MESSAGE_TYPE &&
+      typeof parsed.proof === 'string' &&
+      constantTimeStrEqual(parsed.proof, expectedProof)
+    );
+  } catch {
+    return false;
+  }
+}
 
 export function generateP2pRoomCredentials(): P2pRoomCredentials {
   const rb = randomBytes(10);

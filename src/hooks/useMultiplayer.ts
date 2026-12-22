@@ -2628,6 +2628,12 @@ export function useMultiplayer({
       persistName: boolean = false,
       roomNameOverride?: string
     ): Promise<boolean> => {
+      const roomSecret = normalizeRoomSecret(rawRoomSecret);
+      if (!roomSecret) {
+        // Every room has a secret. Without it, anyone who guesses the 4-digit code could pose as host
+        showToast(t('Enter the Room Passcode to join this room'));
+        return false;
+      }
       try {
         clearReconnectTimer();
         intentionalDisconnectRef.current = false;
@@ -2636,7 +2642,6 @@ export function useMultiplayer({
         setConnectionStatus('connecting');
 
         const roomCode = normalizeRoomCode(rawRoomCode);
-        const roomSecret = normalizeRoomSecret(rawRoomSecret);
         const roomHash = computeRoomTopicHash(roomCode, roomSecret);
         const joinCode = roomSecret ? `${roomCode}-${roomSecret}` : roomCode;
         const resolvedRoomName = (roomNameOverride || roomCode).trim() || roomCode;

@@ -1185,6 +1185,7 @@ export const ES_SETTINGS: TranslationDictionary = {
   'INK-7429-K8P2M9 or invite link (ws://, wss://, trycloudflare.com)':
     'INK-7429-K8P2M9 o enlace de invitación (ws://, wss://, trycloudflare.com)',
   'Room Passcode (if separate)': 'Contraseña de la sala (si va aparte)',
+  'Enter the Room Passcode to join this room': 'Introduce la contraseña de la sala para unirte',
   'Optional': 'Opcional',
   'e.g. K8P2M9': 'p. ej., K8P2M9',
   'WebRTC P2P Room detected ({code})': 'Sala WebRTC P2P detectada ({code})',

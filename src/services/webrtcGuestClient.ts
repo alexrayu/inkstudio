@@ -17,9 +17,11 @@ import {
 import {
   computeP2pAuthProof,
   createSignalingClient,
+  encodeP2pAuthMessage,
   extractDtlsFingerprint,
   ISignalingClient,
-  P2P_AUTH_MESSAGE_TYPE,
+  isP2pAuthMessage,
+  MAX_P2P_AUTH_FRAME_BYTES,
   SignalingEnvelope,
 } from './webrtcSignaling';
 
@@ -69,6 +71,7 @@ export class WebRtcGuestClient implements ICollabTransport {
   private hostSignalingPeerId: string | null = null;
   private offerDtlsFingerprint: string | null = null;
   private answerDtlsFingerprint: string | null = null;
+  private hostVerified = false;
 
   private textHandlers = new Set<(text: string) => void>();
   private binaryHandlers = new Set<(data: ArrayBuffer) => void>();
@@ -169,6 +172,16 @@ export class WebRtcGuestClient implements ICollabTransport {
       const pc = new RTCPeerConnection({ iceServers: this.iceServers });
       this.pc = pc;
 
+      const proofOf = (role: 'guest' | 'host'): string | null =>
+        this.offerDtlsFingerprint && this.answerDtlsFingerprint
+          ? computeP2pAuthProof(
+              role,
+              this.roomAuthKey,
+              this.offerDtlsFingerprint,
+              this.answerDtlsFingerprint
+            )
+          : null;
+
       const wireOnMessage = (reassembler: ChunkReassembler) => async (msgEv: MessageEvent) => {
         if (this.closed) return;
         try {
@@ -179,6 +192,22 @@ export class WebRtcGuestClient implements ICollabTransport {
                 ? await msgEv.data.arrayBuffer()
                 : null;
           if (!rawBuf) return;
+
+          if (!this.hostVerified) {
+            // Anyone on the signaling topic can answer an offer: until the host has proven the
+            // room secret, take nothing but its proof, in one small frame on the reliable channel
+            if (reassembler !== this.reassembler) return;
+            const first =
+              rawBuf.byteLength <= MAX_P2P_AUTH_FRAME_BYTES ? reassembler.pushFrame(rawBuf) : null;
+            const expected = proofOf('host');
+            if (first?.kind !== 'text' || !expected || !isP2pAuthMessage(first.text, expected)) {
+              settleReject(new Error('The room host could not prove that it knows the Room Secret.'));
+              return;
+            }
+            this.hostVerified = true;
+            settleResolve();
+            return;
+          }
 
           const assembled = reassembler.pushFrame(rawBuf);
           if (!assembled) return;
@@ -232,22 +261,13 @@ export class WebRtcGuestClient implements ICollabTransport {
       }
 
       dc.onopen = () => {
-        if (!this.offerDtlsFingerprint || !this.answerDtlsFingerprint) {
+        const proof = proofOf('guest');
+        if (!proof) {
           settleReject(new Error('WebRTC session has no DTLS fingerprint to authenticate with'));
           return;
         }
-        // Join proof goes first on the ordered channel, ahead of any app message
-        this.sendText(
-          JSON.stringify({
-            type: P2P_AUTH_MESSAGE_TYPE,
-            proof: computeP2pAuthProof(
-              this.roomAuthKey,
-              this.offerDtlsFingerprint,
-              this.answerDtlsFingerprint
-            ),
-          })
-        );
-        settleResolve();
+        // Join proof goes first on the ordered channel; the host's proof completes connect()
+        this.sendText(encodeP2pAuthMessage(proof));
       };
 
       dc.onmessage = wireOnMessage(this.reassembler);
@@ -375,9 +395,12 @@ export class WebRtcGuestClient implements ICollabTransport {
       return;
     }
 
-    if (env.type === 'answer' && env.sdp && !this.remoteDescSet) {
+    if (env.type === 'answer' && env.sdp && !this.answerDtlsFingerprint) {
+      // Without one unambiguous fingerprint the join proof cannot be bound: ignore the answer
+      const answerDtlsFingerprint = extractDtlsFingerprint(env.sdp);
+      if (!answerDtlsFingerprint) return;
       this.hostSignalingPeerId = env.fromPeerId;
-      this.answerDtlsFingerprint = extractDtlsFingerprint(env.sdp);
+      this.answerDtlsFingerprint = answerDtlsFingerprint;
       if (this.offerRetryTimer !== null) {
         clearInterval(this.offerRetryTimer);
         this.offerRetryTimer = null;

@@ -48,7 +48,7 @@ import {
 import { WebRtcGuestClient } from '../../services/webrtcGuestClient';
 import type { CollabPeer, MultiplayerMessage } from '../../types/multiplayer';
 import type { WireTilePayload } from '../collabTileCodec';
-import { ANSWER_FP_LINE, OFFER_FP_LINE, TEST_ROOM_AUTH_KEY, sendTestP2pAuth } from './p2pAuthTestUtils';
+import { ANSWER_FP_LINE, OFFER_FP_LINE, TEST_ROOM_AUTH_KEY, sendTestP2pAuth, testP2pAuthText } from './p2pAuthTestUtils';
 
 describe('WebRTC Framing & Chunking (collabTransport.ts)', () => {
   it('round-trips small text and binary messages in a single frame', () => {
@@ -2066,6 +2066,7 @@ describe('WebRTC Production Parity: Dual Channels, Backpressure, Single-Encode, 
         if (reliableDcRef) {
           reliableDcRef.readyState = 'open';
           reliableDcRef.onopen?.();
+          sendTestP2pAuth(reliableDcRef, 'host');
         }
       }
       async addIceCandidate() {}
@@ -2156,12 +2157,201 @@ describe('P2P room join proof (webrtcSignaling.ts + WebRtcHostHub)', () => {
     expect(answerFp).toMatch(/^sha-256 (0B:){31}0B$/);
     expect(extractDtlsFingerprint('v=0\r\na=ice-ufrag:x\r\n')).toBeNull();
 
-    const proof = computeP2pAuthProof(TEST_ROOM_AUTH_KEY, offerFp, answerFp);
-    expect(computeP2pAuthProof(TEST_ROOM_AUTH_KEY, answerFp, offerFp)).not.toBe(proof);
-    expect(computeP2pAuthProof(computeRoomAuthKey('INK-1', 'X'), offerFp, answerFp)).not.toBe(proof);
+    const proof = computeP2pAuthProof('guest', TEST_ROOM_AUTH_KEY, offerFp, answerFp);
+    expect(computeP2pAuthProof('guest', TEST_ROOM_AUTH_KEY, answerFp, offerFp)).not.toBe(proof);
+    expect(computeP2pAuthProof('guest', computeRoomAuthKey('INK-1', 'X'), offerFp, answerFp)).not.toBe(proof);
   });
 
-  async function startHubWithGuest(offerSdp: string) {
+  // A decoy fingerprint next to the real one: the browser may verify the peer against either
+  const DECOY_FP_LINE = OFFER_FP_LINE.replace(/0A/g, 'EE');
+  const MEDIA = 'm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n';
+  const ambiguousSdps = (real: string): Array<[string, string]> => [
+    ['decoy at session level', `v=0\r\n${DECOY_FP_LINE}${MEDIA}${real}`],
+    ['two lines in one media section', `v=0\r\n${MEDIA}${DECOY_FP_LINE}${real}`],
+    ['decoy after the real one', `v=0\r\n${MEDIA}${real}${DECOY_FP_LINE}`],
+    ['malformed extra line', `v=0\r\n${MEDIA}${real}a=fingerprint:sha-256\r\n`],
+  ];
+
+  it('accepts repeated equal fingerprints and rejects ambiguous ones', () => {
+    const single = extractDtlsFingerprint(OFFER_FP_LINE);
+    const repeated = `v=0\r\n${OFFER_FP_LINE}${MEDIA}${OFFER_FP_LINE.toLowerCase()}`;
+    expect(extractDtlsFingerprint(repeated)).toBe(single);
+    for (const [name, sdp] of ambiguousSdps(OFFER_FP_LINE)) {
+      expect(extractDtlsFingerprint(sdp), name).toBeNull();
+    }
+  });
+
+  /** A guest whose offer is out; `answer` delivers an SDP answer, after which its channels open. */
+  async function startGuest() {
+    const listeners = new Set<(env: SignalingEnvelope) => void>();
+    const signaling: ISignalingClient = {
+      connect: vi.fn().mockResolvedValue(undefined),
+      send: vi.fn(),
+      onMessage: (cb) => {
+        listeners.add(cb);
+        return () => listeners.delete(cb);
+      },
+      onError: () => () => {},
+      close: vi.fn(),
+    };
+    interface FakeChannel {
+      sent: Uint8Array[];
+      onopen: (() => void) | null;
+      onmessage: ((ev: { data: ArrayBuffer }) => void) | null;
+    }
+    const channels = new Map<string, FakeChannel>();
+    const applied: string[] = [];
+    class FakeGuestPC {
+      connectionState: RTCPeerConnectionState = 'new';
+      localDescription: RTCSessionDescriptionInit | null = null;
+      createDataChannel(label: string) {
+        const sent: Uint8Array[] = [];
+        const dc = {
+          label,
+          readyState: 'open',
+          bufferedAmount: 0,
+          sent,
+          onopen: null,
+          onmessage: null,
+          send: (d: Uint8Array) => sent.push(d),
+          close() {},
+        };
+        channels.set(label, dc);
+        return dc;
+      }
+      async createOffer() {
+        return { type: 'offer' as const, sdp: 'v=0\r\n' + OFFER_FP_LINE };
+      }
+      async setLocalDescription(d: RTCSessionDescriptionInit) {
+        this.localDescription = d;
+      }
+      async setRemoteDescription(d: RTCSessionDescriptionInit) {
+        applied.push(d.sdp!);
+        channels.get(WEBRTC_DATACHANNEL_LABEL)!.onopen?.();
+      }
+      async addIceCandidate() {}
+      close() {}
+    }
+    (globalThis as Record<string, unknown>).RTCPeerConnection = FakeGuestPC;
+
+    const roomHash = computeRoomTopicHash('INK-5555', 'AUTH00');
+    const guest = new WebRtcGuestClient({
+      roomHash,
+      roomAuthKey: TEST_ROOM_AUTH_KEY,
+      peerId: 'g1',
+      signalingClient: signaling,
+    });
+    const received: unknown[] = [];
+    guest.onTextMessage((t) => received.push(t));
+    guest.onBinaryMessage((b) => received.push(b));
+    let outcome = 'pending';
+    const connected = guest.connect().then(
+      () => (outcome = 'connected'),
+      (err: Error) => (outcome = err.message)
+    );
+    const tick = () => new Promise((r) => setTimeout(r, 0));
+    await tick();
+    return {
+      guest,
+      connected,
+      applied,
+      received,
+      outcome: () => outcome,
+      reliable: channels.get(WEBRTC_DATACHANNEL_LABEL)!,
+      ephemeral: channels.get(WEBRTC_EPHEMERAL_DATACHANNEL_LABEL)!,
+      answer: async (sdp: string) => {
+        for (const l of listeners) {
+          l({ v: 1, mid: sdp, roomHash, type: 'answer', fromPeerId: 'host-1', sdp, ts: Date.now() });
+        }
+        await tick();
+      },
+      tick,
+    };
+  }
+
+  const decodeSent = (frames: ArrayBuffer[]): string[] => {
+    const reassembler = new ChunkReassembler();
+    return frames.flatMap((f) => {
+      const msg = reassembler.pushFrame(f);
+      return msg?.kind === 'text' ? [msg.text] : [];
+    });
+  };
+  const HOST_ANSWER = `v=0\r\n${MEDIA}${ANSWER_FP_LINE}`;
+  const sendTextTo = (dc: { onmessage: ((ev: { data: ArrayBuffer }) => void) | null }, text: string) => {
+    for (const f of encodeTransportFrames('text', text, 1)) {
+      dc.onmessage?.({ data: f.buffer.slice(f.byteOffset, f.byteOffset + f.byteLength) as ArrayBuffer });
+    }
+  };
+
+  it('ignores answers with ambiguous fingerprints and still accepts the real one', async () => {
+    const g = await startGuest();
+    for (const [, sdp] of ambiguousSdps(ANSWER_FP_LINE)) await g.answer(sdp);
+    expect(g.applied).toHaveLength(0);
+
+    await g.answer(HOST_ANSWER);
+    sendTestP2pAuth(g.reliable, 'host');
+    await g.connected;
+    expect(g.outcome()).toBe('connected');
+    expect(g.applied).toEqual([HOST_ANSWER]);
+    g.guest.close();
+  });
+
+  it('keeps a second answer from replacing the fingerprint of the first', async () => {
+    const g = await startGuest();
+    // The second one arrives while the browser still applies the first
+    await Promise.all([g.answer(HOST_ANSWER), g.answer(`v=0\r\n${MEDIA}${DECOY_FP_LINE}`)]);
+    sendTestP2pAuth(g.reliable, 'host');
+    await g.connected;
+    expect(g.outcome()).toBe('connected');
+    expect(g.applied).toEqual([HOST_ANSWER]);
+    g.guest.close();
+  });
+
+  it('is connected only after the host has proven the room secret', async () => {
+    const g = await startGuest();
+    await g.answer(HOST_ANSWER);
+    expect(g.reliable.sent).toHaveLength(1);
+
+    // Neither channel delivers anything before the proof, and the proof counts only on the reliable one
+    sendTextTo(g.ephemeral, JSON.stringify({ type: 'CHAT_MESSAGE', text: 'fake' }));
+    sendTestP2pAuth(g.ephemeral, 'host');
+    await g.tick();
+    expect(g.outcome()).toBe('pending');
+
+    sendTestP2pAuth(g.reliable, 'host');
+    await g.connected;
+    expect(g.outcome()).toBe('connected');
+    expect(g.received).toHaveLength(0);
+    sendTextTo(g.reliable, 'after');
+    expect(g.received).toEqual(['after']);
+    g.guest.close();
+  });
+
+  it.each([
+    ['sends app messages right away', JSON.stringify({ type: 'JOIN_ACCEPTED', targetPeerId: 'g1' })],
+    ['sends a wrong proof', JSON.stringify({ type: 'P2P_AUTH', proof: 'f'.repeat(64) })],
+    ["echoes the guest's proof", testP2pAuthText('guest')],
+    ['sends an oversized first message', 'x'.repeat(5_000)],
+  ])('refuses a fake host that %s', async (_name, first) => {
+    const g = await startGuest();
+    await g.answer(HOST_ANSWER);
+    sendTextTo(g.reliable, first);
+    await g.connected;
+    expect(g.outcome()).toMatch(/could not prove/);
+    expect(g.received).toHaveLength(0);
+    expect(g.guest.isOpen()).toBe(false);
+  });
+
+  it('refuses a host proof made for another connection', async () => {
+    const g = await startGuest();
+    // A relay answers with its own certificate and forwards the real host's proof
+    await g.answer(`v=0\r\n${MEDIA}${DECOY_FP_LINE}`);
+    sendTestP2pAuth(g.reliable, 'host');
+    await g.connected;
+    expect(g.outcome()).toMatch(/could not prove/);
+  });
+
+  async function startHubWithGuest(offerSdp: string, openChannel = true) {
     const listeners = new Set<(env: SignalingEnvelope) => void>();
     const signaling: ISignalingClient = {
       connect: vi.fn().mockResolvedValue(undefined),
@@ -2189,7 +2379,7 @@ describe('P2P room join proof (webrtcSignaling.ts + WebRtcHostHub)', () => {
         this.readyState = 'closed';
       }
     }
-    const pcs: Array<{ dc: FakeDataChannel; ondatachannel: ((ev: { channel: FakeDataChannel }) => void) | null }> = [];
+    const pcs: Array<{ dc: FakeDataChannel; connectionState: RTCPeerConnectionState; ondatachannel: ((ev: { channel: FakeDataChannel }) => void) | null }> = [];
     class FakePeerConnection {
       connectionState: RTCPeerConnectionState = 'connected';
       onicecandidate = null;
@@ -2226,7 +2416,7 @@ describe('P2P room join proof (webrtcSignaling.ts + WebRtcHostHub)', () => {
     }
     await new Promise((r) => setTimeout(r, 0));
     const dc = pcs[0]?.dc ?? null;
-    if (dc) pcs[0].ondatachannel?.({ channel: dc });
+    if (dc && openChannel) pcs[0].ondatachannel?.({ channel: dc });
     const sendJson = (obj: object, id: number) => {
       for (const f of encodeTransportFrames('text', JSON.stringify(obj), id)) {
         dc!.onmessage?.({ data: f.buffer.slice(f.byteOffset, f.byteOffset + f.byteLength) as ArrayBuffer });
@@ -2243,12 +2433,24 @@ describe('P2P room join proof (webrtcSignaling.ts + WebRtcHostHub)', () => {
     hub.close();
   });
 
+  it('ignores offers with ambiguous DTLS fingerprints', async () => {
+    for (const [name, sdp] of ambiguousSdps(OFFER_FP_LINE)) {
+      const { hub, pcs } = await startHubWithGuest(sdp);
+      expect(pcs, name).toHaveLength(0);
+      hub.close();
+    }
+  });
+
   it('accepts a guest only after a valid proof, and never forwards the proof', async () => {
     const { hub, dc, hostTexts, sendJson } = await startHubWithGuest('v=0\r\n' + OFFER_FP_LINE);
     sendTestP2pAuth(dc!);
     sendJson(joinRequest, 1);
     expect(hostTexts.map((t) => JSON.parse(t).type)).toEqual(['JOIN_REQUEST']);
     expect(hub.getConnectedGuestCount()).toBe(1);
+
+    // The host answers with its own proof, ahead of everything else
+    const [reply] = decodeSent(dc!.sent);
+    expect(reply).toBe(testP2pAuthText('host'));
     hub.close();
   });
 
@@ -2268,6 +2470,77 @@ describe('P2P room join proof (webrtcSignaling.ts + WebRtcHostHub)', () => {
     expect(wrong.hostTexts).toHaveLength(0);
     expect(wrong.dc!.readyState).toBe('closed');
     wrong.hub.close();
+  });
+
+  it('never sends targeted messages to a peer that only claims a guest id', async () => {
+    const { hub, dc } = await startHubWithGuest('v=0\r\n' + OFFER_FP_LINE);
+    hub.sendBinaryTo('g1', new Uint8Array(64));
+    hub.sendText(JSON.stringify({ type: 'JOIN_ACCEPTED', targetPeerId: 'g1' }));
+    expect(dc!.sent).toHaveLength(0);
+
+    sendTestP2pAuth(dc!);
+    dc!.sent.length = 0;
+    hub.sendBinaryTo('g1', new Uint8Array(64));
+    expect(dc!.sent).toHaveLength(1);
+    hub.close();
+  });
+
+  it('drops an unverified guest that sends a partial or oversized first message', async () => {
+    const big = JSON.stringify({ type: 'P2P_AUTH', proof: 'x'.repeat(200_000) });
+    const [partial] = encodeTransportFrames('text', big, 1);
+    const [oversized] = encodeTransportFrames('text', big.slice(0, 5_000), 1);
+    for (const f of [partial.slice(0, 200), partial, oversized]) {
+      const { hub, dc } = await startHubWithGuest('v=0\r\n' + OFFER_FP_LINE);
+      dc!.onmessage?.({ data: f.buffer.slice(f.byteOffset, f.byteOffset + f.byteLength) as ArrayBuffer });
+      expect(dc!.readyState).toBe('closed');
+      hub.close();
+    }
+  });
+
+  it('ignores the ephemeral channel until the proof arrived on the reliable one', async () => {
+    const { hub, dc, pcs, hostTexts, sendJson } = await startHubWithGuest('v=0\r\n' + OFFER_FP_LINE);
+    const ephemeral = Object.assign(Object.create(Object.getPrototypeOf(dc)), dc, {
+      label: WEBRTC_EPHEMERAL_DATACHANNEL_LABEL,
+      sent: [],
+    });
+    pcs[0].ondatachannel?.({ channel: ephemeral });
+    sendTestP2pAuth(ephemeral);
+    for (const f of encodeTransportFrames('text', JSON.stringify(joinRequest), 1)) {
+      ephemeral.onmessage?.({ data: f.buffer.slice(f.byteOffset, f.byteOffset + f.byteLength) });
+    }
+    hub.sendText(JSON.stringify({ type: 'CHAT_MESSAGE', id: 'c1', text: 'hi' }));
+    expect(hostTexts).toHaveLength(0);
+    expect(ephemeral.sent).toHaveLength(0);
+    expect(dc!.readyState).toBe('open');
+
+    sendTestP2pAuth(dc!);
+    sendJson(joinRequest, 2);
+    expect(hostTexts).toHaveLength(1);
+    hub.close();
+  });
+
+  it('kicks a guest that is still reconnecting', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const pending = startHubWithGuest('v=0\r\n' + OFFER_FP_LINE);
+    await vi.advanceTimersByTimeAsync(0);
+    const { hub, dc } = await pending;
+    hub.sendText(JSON.stringify({ type: 'PEER_KICK', targetPeerId: 'g1' }));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(dc!.sent).toHaveLength(0);
+    expect(dc!.readyState).toBe('closed');
+    hub.close();
+  });
+
+  it('frees the room slot of a peer that never opens a channel', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const pending = startHubWithGuest('v=0\r\n' + OFFER_FP_LINE, false);
+    await vi.advanceTimersByTimeAsync(0);
+    const { hub, pcs } = await pending;
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(pcs[0].connectionState).toBe('connected');
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(pcs[0].connectionState).toBe('closed');
+    hub.close();
   });
 
   it('keeps room traffic from unauthenticated guests and drops them after the auth timeout', async () => {

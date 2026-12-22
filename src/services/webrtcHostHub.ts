@@ -12,11 +12,12 @@ import {
 } from './collabTransport';
 import {
   computeP2pAuthProof,
-  constantTimeStrEqual,
   createSignalingClient,
+  encodeP2pAuthMessage,
   extractDtlsFingerprint,
   ISignalingClient,
-  P2P_AUTH_MESSAGE_TYPE,
+  isP2pAuthMessage,
+  MAX_P2P_AUTH_FRAME_BYTES,
   SignalingEnvelope,
 } from './webrtcSignaling';
 
@@ -112,6 +113,8 @@ const HEX32_RE = /^[0-9a-f]{32}$/;
 const DISCONNECTED_GRACE_MS = 5_000;
 /** A guest whose DataChannel opens must prove the room secret within this time. */
 const P2P_AUTH_TIMEOUT_MS = 10_000;
+/** Time an accepted offer may hold a room slot before its reliable channel opens. */
+const P2P_CONNECT_TIMEOUT_MS = 30_000;
 const sharedTextEncoder = new TextEncoder();
 const sharedTextDecoder = new TextDecoder();
 
@@ -409,7 +412,8 @@ interface GuestConnection {
   appPeerId: string | null;
   /** Set once the guest's first reliable message carries a valid room-secret proof. */
   authenticated: boolean;
-  expectedAuthProof: string | null;
+  /** Expected guest proof and the host's answer, known once both fingerprints are. */
+  authProofs: { guest: string; host: string } | null;
   authTimer: ReturnType<typeof setTimeout> | null;
   joined: boolean;
   role: Exclude<CollabRole, 'host'>;
@@ -992,6 +996,8 @@ export class WebRtcHostHub implements ICollabTransport {
     if (peerId === undefined || peerId === null) return null;
     const target = String(peerId);
     for (const guest of this.guests.values()) {
+      // Peer ids are public on the signaling topic, so an unverified peer can claim any of them
+      if (!guest.authenticated) continue;
       if (guest.appPeerId === target || guest.signalingPeerId === target) {
         return guest;
       }
@@ -1004,7 +1010,7 @@ export class WebRtcHostHub implements ICollabTransport {
     frames: readonly Uint8Array[],
     ephemeral: boolean
   ): void {
-    if (guest.closed) return;
+    if (guest.closed || !guest.authenticated) return;
     if (guest.sender) {
       guest.sender.sendFrames(frames, ephemeral);
       return;
@@ -1406,7 +1412,9 @@ export class WebRtcHostHub implements ICollabTransport {
         type === 'PEER_BAN' ||
         (type === 'ACCESS_DENIED' && (parsed.code === 'BANNED' || parsed.code === 'KICKED'))
       ) {
-        const guest = this.findGuestByAppOrSignalingId(targetPeerId);
+        // Also drops a guest that is reconnecting and has not proven itself yet
+        const guest =
+          this.findGuestByAppOrSignalingId(targetPeerId) ?? this.guests.get(String(targetPeerId));
         if (type === 'ACCESS_DENIED') {
           if (guest) this.sendTextToGuest(guest, sequenced, false);
         } else {
@@ -1607,7 +1615,7 @@ export class WebRtcHostHub implements ICollabTransport {
     if (this.closed) return;
 
     if (env.type === 'offer' && env.sdp) {
-      // No DTLS fingerprint means no way to bind the join proof: ignore the offer
+      // Without one unambiguous fingerprint the join proof cannot be bound: ignore the offer
       const offerDtlsFingerprint = extractDtlsFingerprint(env.sdp);
       if (!offerDtlsFingerprint) return;
       const incomingFingerprint = extractSdpSessionFingerprint(env.sdp);
@@ -1660,7 +1668,7 @@ export class WebRtcHostHub implements ICollabTransport {
         signalingPeerId: env.fromPeerId,
         appPeerId: null,
         authenticated: false,
-        expectedAuthProof: null,
+        authProofs: null,
         authTimer: null,
         joined: false,
         role: this.peerRoles.get(env.fromPeerId) ?? 'editor',
@@ -1689,6 +1697,7 @@ export class WebRtcHostHub implements ICollabTransport {
         closed: false,
       };
       this.guests.set(env.fromPeerId, guest);
+      this.startAuthTimer(guest, P2P_CONNECT_TIMEOUT_MS);
 
       pc.onicecandidate = (ev) => {
         if (guest.closed || !ev.candidate) return;
@@ -1753,17 +1762,20 @@ export class WebRtcHostHub implements ICollabTransport {
                   : null;
             if (!rawBuf) return;
 
-            const assembled = reassembler.pushFrame(rawBuf);
-            if (!assembled) return;
-
             if (!guest.authenticated) {
-              // Nothing but the join proof on the reliable channel; anything else drops the peer
+              // Only the join proof, in one small frame on the reliable channel; anything else
+              // drops the peer, so it cannot make the host buffer partial messages
               if (isEphemeralChannel) return;
-              if (assembled.kind !== 'text' || !this.verifyGuestAuth(guest, assembled.text)) {
+              const first =
+                rawBuf.byteLength <= MAX_P2P_AUTH_FRAME_BYTES ? reassembler.pushFrame(rawBuf) : null;
+              if (first?.kind !== 'text' || !this.verifyGuestAuth(guest, first.text)) {
                 this.removeGuest(guest.signalingPeerId, false);
               }
               return;
             }
+
+            const assembled = reassembler.pushFrame(rawBuf);
+            if (!assembled) return;
 
             if (assembled.kind === 'text') {
               this.handleGuestTextMessage(guest, assembled.text);
@@ -1794,15 +1806,12 @@ export class WebRtcHostHub implements ICollabTransport {
         }
 
         // Reliable ordered primary channel (WEBRTC_DATACHANNEL_LABEL or unlabeled mock channel)
+        if (!guest.authenticated && guest.dc === null) {
+          this.startAuthTimer(guest, P2P_AUTH_TIMEOUT_MS);
+        }
         guest.dc = dc;
         guest.sender.attachReliableChannel(dc);
         dc.onmessage = wireOnMessage(guest.reassembler);
-        if (!guest.authenticated && guest.authTimer === null) {
-          guest.authTimer = setTimeout(() => {
-            guest.authTimer = null;
-            if (!guest.authenticated) this.removeGuest(guest.signalingPeerId, false);
-          }, P2P_AUTH_TIMEOUT_MS);
-        }
 
         dc.onclose = () => {
           if (guest.dc === dc) {
@@ -1835,11 +1844,9 @@ export class WebRtcHostHub implements ICollabTransport {
           this.removeGuest(guest.signalingPeerId, false);
           return;
         }
-        guest.expectedAuthProof = computeP2pAuthProof(
-          this.roomAuthKey,
-          offerDtlsFingerprint,
-          answerDtlsFingerprint
-        );
+        const proofOf = (role: 'guest' | 'host') =>
+          computeP2pAuthProof(role, this.roomAuthKey, offerDtlsFingerprint, answerDtlsFingerprint);
+        guest.authProofs = { guest: proofOf('guest'), host: proofOf('host') };
         if (answerSdp) {
           guest.lastAnswerSdp = answerSdp;
           this.signaling.send({
@@ -1881,24 +1888,24 @@ export class WebRtcHostHub implements ICollabTransport {
     }
   }
 
+  /** Drops the guest unless it sends a valid join proof within `ms`; replaces a running timer. */
+  private startAuthTimer(guest: GuestConnection, ms: number): void {
+    if (guest.authTimer !== null) clearTimeout(guest.authTimer);
+    guest.authTimer = setTimeout(() => {
+      guest.authTimer = null;
+      if (!guest.authenticated) this.removeGuest(guest.signalingPeerId, false);
+    }, ms);
+  }
+
+  /** Accepts a guest whose proof is valid and answers with the host's own proof. */
   private verifyGuestAuth(guest: GuestConnection, rawText: string): boolean {
-    if (!guest.expectedAuthProof) return false;
-    let proof: unknown;
-    try {
-      const parsed = JSON.parse(rawText) as { type?: unknown; proof?: unknown } | null;
-      if (!parsed || parsed.type !== P2P_AUTH_MESSAGE_TYPE) return false;
-      proof = parsed.proof;
-    } catch {
-      return false;
-    }
-    if (typeof proof !== 'string' || !constantTimeStrEqual(proof, guest.expectedAuthProof)) {
-      return false;
-    }
+    if (!guest.authProofs || !isP2pAuthMessage(rawText, guest.authProofs.guest)) return false;
     guest.authenticated = true;
     if (guest.authTimer !== null) {
       clearTimeout(guest.authTimer);
       guest.authTimer = null;
     }
+    this.sendTextToGuest(guest, encodeP2pAuthMessage(guest.authProofs.host));
     return true;
   }
 
