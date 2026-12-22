@@ -897,7 +897,7 @@ export interface TextLayerData extends TextSettings {
   y: number;
 }
 
-export type FrameToolMode = 'create' | 'divide';
+export type FrameToolMode = 'create' | 'divide' | 'edit';
 export type FrameDivideMode = 'same-folder' | 'split-folders';
 
 export interface FrameSettings {

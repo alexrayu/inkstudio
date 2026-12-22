@@ -1775,6 +1775,18 @@ export const ES_BRUSHES: TranslationDictionary = {
   'Vert Gutter': 'Margen vertical',
   'Horiz Gutter': 'Margen horizontal',
   'Frame Background': 'Fondo de la viñeta',
+  'Move Panel Corner': 'Mover esquina de la viñeta',
+  'Move Panel Edge': 'Mover borde de la viñeta',
+  'Move Panel': 'Mover viñeta',
+  'Extend Panel': 'Ampliar viñeta',
+  'Change Panel Style': 'Cambiar estilo de la viñeta',
+  'Delete Panel': 'Eliminar viñeta',
+  'A frame folder needs at least one panel. Delete the folder instead.':
+    'Una carpeta de marco necesita al menos una viñeta. Elimina la carpeta en su lugar.',
+  'Border Color': 'Color del borde',
+  'Panel Fill': 'Relleno de la viñeta',
+  'Click a panel to select it. Drag its edges, corners or inside; click a yellow triangle to extend it to the next panel or the page edge.':
+    'Haz clic en una viñeta para seleccionarla. Arrastra sus bordes, esquinas o interior; haz clic en un triángulo amarillo para ampliarla hasta la siguiente viñeta o el borde de la página.',
   Empty: 'Sin elementos',
 
   Border: 'Borde',

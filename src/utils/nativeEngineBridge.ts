@@ -2673,7 +2673,12 @@ export async function syncNativeLayers(
   docId: string,
   layers: LayerItem[],
   activeLayerId?: string | null,
-  options?: { recordHistory?: boolean; historyLabel?: string }
+  options?: {
+    recordHistory?: boolean;
+    historyLabel?: string;
+    /** `[source, new id]` layers whose pixels are copied in the same undo step. */
+    duplicates?: Array<[string, string]>;
+  }
 ): Promise<NativeDocumentMetaSnapshot | null> {
   if (!(await ensureNativeBridgeActive())) return null;
   return invokeNative<NativeDocumentMetaSnapshot>('native_engine_sync_layers', {
@@ -2682,6 +2687,7 @@ export async function syncNativeLayers(
     activeLayerId: activeLayerId ?? null,
     recordHistory: options?.recordHistory ?? false,
     historyLabel: options?.historyLabel ?? null,
+    duplicates: options?.duplicates ?? [],
   });
 }
 

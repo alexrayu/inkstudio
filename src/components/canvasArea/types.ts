@@ -25,6 +25,7 @@ import type { CloneSourceIndicator } from '../../hooks/drawing/useRetouchTool';
 import type { GradientMeshMarqueeRect } from '../../hooks/drawing/useGradientTool';
 import type { LassoFillPreview } from '../../hooks/drawing/useShapeAndFillTools';
 import type { QuickShapePreviewState } from '../../utils/quickShapeEngine';
+import type { FrameEditOverlay } from '../../utils/frameEditGeometry';
 import { ROTATE_CURSOR_CSS, CanvasNavigationHandle } from '../../hooks/useCanvasNavigation';
 import { PerspectiveRuler, StraightRuler, ConstraintAxis } from '../../types/perspective';
 import { ModifierAction, ResizeCanvasOptions } from '../../types/settings';
@@ -167,6 +168,7 @@ export interface CanvasAreaProps {
   showCursorCoordinates?: boolean;
   showPressureInStatusBar?: boolean;
   frameDragPreview?: { mode: 'create' | 'divide'; start: { x: number; y: number }; end: { x: number; y: number } } | null;
+  frameEditOverlay?: FrameEditOverlay | null;
   shapeDragPreview?: ShapeDragPreview | null;
   quickShapePreview?: QuickShapePreviewState | null;
   lassoFillPreview?: LassoFillPreview | null;

@@ -1775,6 +1775,18 @@ export const JA_BRUSHES: TranslationDictionary = {
   'Vert Gutter': '縦の間隔',
   'Horiz Gutter': '横の間隔',
   'Frame Background': 'コマの背景',
+  'Move Panel Corner': 'コマの角を移動',
+  'Move Panel Edge': 'コマの辺を移動',
+  'Move Panel': 'コマを移動',
+  'Extend Panel': 'コマを広げる',
+  'Change Panel Style': 'コマのスタイルを変更',
+  'Delete Panel': 'コマを削除',
+  'A frame folder needs at least one panel. Delete the folder instead.':
+    'コマ枠フォルダーには1つ以上のコマが必要です。フォルダーを削除してください。',
+  'Border Color': '枠線の色',
+  'Panel Fill': 'コマの塗り',
+  'Click a panel to select it. Drag its edges, corners or inside; click a yellow triangle to extend it to the next panel or the page edge.':
+    'コマをクリックして選択します。辺・角・内側をドラッグして編集し、黄色の三角をクリックすると隣のコマまたはページ端まで広げます。',
   Empty: '項目なし',
 
   Border: '枠線',

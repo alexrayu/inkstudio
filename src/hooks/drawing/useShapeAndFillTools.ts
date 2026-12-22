@@ -219,14 +219,16 @@ export interface UseShapeAndFillToolsParams {
   createFrameFolder: (
     frames: ComicFrame[],
     customName?: string,
-    addInitialChildLayer?: boolean
+    addInitialChildLayer?: boolean,
+    historyLabel?: string
   ) => { folder: LayerItem; childLayer: LayerItem | null; layerTreeDelta: LayerTreeDelta };
   divideFrameFolder: (
     folderId: string,
     cutStart: Point2D,
     cutEnd: Point2D,
     dpi?: number,
-    mode?: FrameDivideMode
+    mode?: FrameDivideMode,
+    historyLabel?: string
   ) => { divided: boolean; layerTreeDelta?: LayerTreeDelta; tileDeltas?: TileDelta[] };
   deleteLayer?: (id: string) => void;
   updateLayerThumbnail: (layerId: string, immediate?: boolean) => void;
@@ -1171,6 +1173,8 @@ export function useShapeAndFillTools({
           // Ignore
         }
         const mode = useToolStore.getState().frameSettings.mode ?? 'create';
+        // Edit mode is handled by useFrameEditTool
+        if (mode === 'edit') return true;
         frameStartRef.current = pt;
         setFrameDragPreview({ mode, start: pt, end: pt });
         return true;
@@ -1304,6 +1308,7 @@ export function useShapeAndFillTools({
 
       if (tool === 'frame' && frameStartRef.current) {
         const mode = useToolStore.getState().frameSettings.mode ?? 'create';
+        if (mode === 'edit') return true;
         const endPt = getCanvasCoords(e);
         scheduleDragPreviewFlush(() => {
           if (!frameStartRef.current) return;
@@ -1660,12 +1665,14 @@ export function useShapeAndFillTools({
             return true;
           }
           const divideMode = frameSettings.divideMode ?? 'same-folder';
+          const divideLabel =
+            divideMode === 'split-folders' ? t('Divide Frame Folder') : t('Divide Frame Border');
           flushPendingHistoryTasks?.();
-          const res = divideFrameFolder(targetFolder.id, s, pt, dpi, divideMode);
+          const res = divideFrameFolder(targetFolder.id, s, pt, dpi, divideMode, divideLabel);
           if (res.divided) {
             pushHistoryStep(
               'frame',
-              divideMode === 'split-folders' ? t('Divide Frame Folder') : t('Divide Frame Border'),
+              divideLabel,
               null,
               null,
               targetFolder.id,
@@ -1714,7 +1721,12 @@ export function useShapeAndFillTools({
             fillColor: frameSettings.fillColor || '#ffffff',
             strokeColor: frameSettings.strokeColor || primaryColor || '#000000',
           });
-          const { folder, layerTreeDelta } = createFrameFolder([rectFrame], undefined, true);
+          const { folder, layerTreeDelta } = createFrameFolder(
+            [rectFrame],
+            undefined,
+            true,
+            t('Create Frame Folder')
+          );
           pushHistoryStep(
             'frame',
             t('Create Frame Folder'),

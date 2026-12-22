@@ -453,6 +453,7 @@ export function useLayerManager({
     upsertTextLayer: specialLayers.upsertTextLayer,
     createFrameFolder: specialLayers.createFrameFolder,
     divideFrameFolder: specialLayers.divideFrameFolder,
+    updateFrameFolders: specialLayers.updateFrameFolders,
     applyLayerTreeDelta: applyLayerTreeDeltaWithSoloSync,
     rasterizeLayer: specialLayers.rasterizeLayer,
   };
