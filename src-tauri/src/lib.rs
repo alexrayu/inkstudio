@@ -3065,63 +3065,6 @@ fn install_crash_panic_hook() {
     });
 }
 
-/// The macOS menu bar. Its "Quit" closes the main window, so Cmd+Q goes through the same
-/// unsaved-work prompt as the close button: AppKit's own `terminate:` would skip it.
-#[cfg(target_os = "macos")]
-fn install_macos_menu(app: &tauri::AppHandle) -> tauri::Result<()> {
-    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem as Item, Submenu};
-    const QUIT_ID: &str = "quit-ink-studio";
-
-    let quit = MenuItem::with_id(app, QUIT_ID, "Quit Ink Studio", true, Some("CmdOrCtrl+Q"))?;
-    let app_menu = Submenu::with_items(
-        app,
-        "Ink Studio",
-        true,
-        &[
-            &Item::about(app, None, None)?,
-            &Item::separator(app)?,
-            &Item::hide(app, None)?,
-            &Item::hide_others(app, None)?,
-            &Item::show_all(app, None)?,
-            &Item::separator(app)?,
-            &quit,
-        ],
-    )?;
-    // Without an Edit menu, Cmd+C / V / X / A do nothing in text fields.
-    let edit_menu = Submenu::with_items(
-        app,
-        "Edit",
-        true,
-        &[
-            &Item::undo(app, None)?,
-            &Item::redo(app, None)?,
-            &Item::separator(app)?,
-            &Item::cut(app, None)?,
-            &Item::copy(app, None)?,
-            &Item::paste(app, None)?,
-            &Item::select_all(app, None)?,
-        ],
-    )?;
-    let window_menu = Submenu::with_items(
-        app,
-        "Window",
-        true,
-        &[&Item::minimize(app, None)?, &Item::maximize(app, None)?, &Item::fullscreen(app, None)?],
-    )?;
-    app.set_menu(Menu::with_items(app, &[&app_menu, &edit_menu, &window_menu])?)?;
-    app.on_menu_event(|app, event| {
-        if event.id().as_ref() == QUIT_ID {
-            match app.get_webview_window(MAIN_WINDOW_LABEL) {
-                Some(window) => {
-                    let _ = window.close();
-                }
-                None => app.exit(0),
-            }
-        }
-    });
-    Ok(())
-}
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     install_crash_panic_hook();
@@ -3209,9 +3152,7 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .setup(move |app| {
             #[cfg(target_os = "macos")]
-            if let Err(err) = install_macos_menu(app.handle()) {
-                eprintln!("[macos_menu] Failed to install the application menu: {}", err);
-            }
+            macos_menu::install_initial_macos_menu(app.handle());
             // Register the `inkstudio://` custom URL protocol for the current user on Windows
             // so Cloudflare Tunnel / LAN invite links can launch or focus Ink Studio directly.
             #[cfg(target_os = "windows")]
@@ -3368,7 +3309,6 @@ pub fn run() {
                     }
                     #[cfg(target_os = "macos")]
                     {
-                        macos_menu::install_initial_macos_menu(app.handle());
                         let on_engine_done_app = app.handle().clone();
                         if let Err(err) = native_engine::init_for_main_window(
                             app.handle().clone(),
@@ -3412,10 +3352,7 @@ pub fn run() {
         })
         .on_menu_event(|app, event| {
             #[cfg(target_os = "macos")]
-            {
-                let id = event.id().as_ref();
-                let _ = app.emit_to(MAIN_WINDOW_LABEL, macos_menu::EVENT_MACOS_MENU_ACTION, id);
-            }
+            macos_menu::handle_macos_menu_event(app, event.id().as_ref());
             #[cfg(not(target_os = "macos"))]
             {
                 let _ = (app, event);
