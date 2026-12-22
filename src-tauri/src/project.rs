@@ -25,7 +25,7 @@ const REMOVED_DIR: &str = "removed";
 const MAX_PROJECT_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_PAGES: usize = 500;
 const MAX_PAGE_DIM: u32 = 32_768;
-const MM_PER_INCH: f64 = 25.4;
+pub(crate) const MM_PER_INCH: f64 = 25.4;
 const DEFAULT_FRAME_MARGIN_MM: f64 = 15.0;
 
 /// Serializes read-modify-write cycles on project files.
@@ -232,7 +232,7 @@ fn store(project_path: &Path, project: &ProjectFile) -> Result<(), String> {
     write_file_atomic(project_path, &json)
 }
 
-fn is_regular_file(path: &Path) -> bool {
+pub(crate) fn is_regular_file(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
 }
 
@@ -560,6 +560,38 @@ pub fn reorder_pages(project_path: &Path, ids: &[String]) -> Result<ProjectSnaps
     })
 }
 
+/// Pages chosen for an export, in reading order.
+pub(crate) struct ExportPages {
+    pub binding: Side,
+    pub guides: Option<PrintGuides>,
+    /// Number of pages in the whole project.
+    pub total: usize,
+    /// Page number (from 1) and file.
+    pub pages: Vec<(usize, PathBuf)>,
+}
+
+pub(crate) fn export_pages(project_path: &Path, ids: &[String]) -> Result<ExportPages, String> {
+    let project = load(project_path)?;
+    let dir = pages_dir(project_path)?;
+    let wanted: HashSet<&str> = ids.iter().map(String::as_str).collect();
+    let pages: Vec<_> = project
+        .pages
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| wanted.contains(p.id.as_str()))
+        .filter_map(|(i, p)| Some((i + 1, dir.join(page_file_name(&p.file)?))))
+        .collect();
+    if pages.is_empty() || pages.len() != wanted.len() {
+        return Err("The chosen pages do not match the project".to_string());
+    }
+    Ok(ExportPages {
+        binding: project.layout.binding,
+        guides: project.page.guides,
+        total: project.pages.len(),
+        pages,
+    })
+}
+
 pub fn page_previews(project_path: &Path, ids: &[String]) -> Result<Vec<PagePreview>, String> {
     let project = load(project_path)?;
     let dir = project_dir(project_path)?;
@@ -579,14 +611,14 @@ pub fn page_previews(project_path: &Path, ids: &[String]) -> Result<Vec<PagePrev
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use ink_engine::io::parse_ink_document;
 
-    struct TempDir(PathBuf);
+    pub(crate) struct TempDir(pub PathBuf);
 
     impl TempDir {
-        fn new() -> Self {
+        pub(crate) fn new() -> Self {
             let dir = std::env::temp_dir().join(format!("inkstudio_project_{}", random_id().unwrap()));
             std::fs::create_dir(&dir).unwrap();
             Self(std::fs::canonicalize(dir).unwrap())
@@ -621,11 +653,11 @@ mod tests {
         }
     }
 
-    fn make(tmp: &TempDir, count: usize) -> (PathBuf, ProjectSnapshot) {
+    pub(crate) fn make(tmp: &TempDir, count: usize) -> (PathBuf, ProjectSnapshot) {
         create(&tmp.0.join("Manga.inkproj"), LAYOUT, spec(), count).unwrap()
     }
 
-    fn ids(snap: &ProjectSnapshot) -> Vec<String> {
+    pub(crate) fn ids(snap: &ProjectSnapshot) -> Vec<String> {
         snap.pages.iter().map(|p| p.id.clone()).collect()
     }
 

@@ -1,12 +1,23 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, MockInstance, vi } from 'vitest';
 import type { DocumentTab } from '../../types/editor';
-import type { ComicProject, NewProjectOptions } from '../../types/project';
+import type { ComicProject, NewProjectOptions, PageExportOptions } from '../../types/project';
 import { documentStoreActions, uiStoreActions, useDocumentStore, useUiStore } from '../../stores';
 import { useProjectStore } from '../../stores/useProjectStore';
+import { _resetAppCloseFlowForTests, finalizeAppClose } from '../../utils/appCloseFlow';
 import { projectManager } from '../projectManager';
 
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock('@tauri-apps/api/core', () => ({ invoke }));
+/** Sends an export progress event while the listener is attached. */
+let sendProgress: ((payload: { done: number; total: number }) => void) | null = null;
+vi.mock('@tauri-apps/api/event', () => ({
+  listen: vi.fn(async (_name: string, handler: (event: { payload: unknown }) => void) => {
+    sendProgress = (payload) => handler({ payload });
+    return () => {
+      sendProgress = null;
+    };
+  }),
+}));
 vi.mock('../../utils/recentDocumentsManager', () => ({ saveRecentDocument: vi.fn(async () => {}) }));
 
 const page = {
@@ -145,5 +156,139 @@ describe('projectManager', () => {
     await vi.waitFor(() =>
       expect(useProjectStore.getState().previews).toEqual({ a: 'data:a', b: 'old' })
     );
+  });
+
+  describe('exportPages', () => {
+    const pdf: PageExportOptions = { container: 'pdf', image: 'jpeg', quality: 0.9, crop: 'trim' };
+    const progress = () => useProjectStore.getState().exportProgress;
+    let confirm: MockInstance<typeof uiStoreActions.confirmDialog>;
+
+    beforeEach(() => {
+      useProjectStore.setState({ project: project('a', 'b') });
+      answers.native_pick_save_path = { canceled: false, path: '/out/M.pdf', directory: '/out' };
+      answers.project_export = '/out/M.pdf';
+      confirm = vi.spyOn(uiStoreActions, 'confirmDialog').mockResolvedValue(true);
+    });
+    afterEach(() => confirm.mockRestore());
+
+    it('exports to the chosen file and names it in the message', async () => {
+      expect(await projectManager.exportPages(['a', 'b'], pdf)).toBe(true);
+      expect(invoke).toHaveBeenCalledWith('project_export', {
+        path: '/art/M/M.inkproj',
+        ids: ['a', 'b'],
+        target: '/out/M.pdf',
+        options: pdf,
+      });
+      expect(useUiStore.getState().toastMessage).toContain('/out/M.pdf');
+      expect(confirm).not.toHaveBeenCalled();
+      expect(progress()).toBeNull();
+      expect(sendProgress).toBeNull();
+    });
+
+    it('suggests a name and file type for each format', async () => {
+      const suggested = async (options: Partial<PageExportOptions>) => {
+        invoke.mockClear();
+        await projectManager.exportPages(['a'], { ...pdf, ...options });
+        const args = invoke.mock.calls.find(([name]) => name === 'native_pick_save_path')![1];
+        return [args.suggestedName, ...args.filters[0].extensions];
+      };
+      expect(await suggested({})).toEqual(['M.pdf', 'pdf']);
+      expect(await suggested({ container: 'cbz' })).toEqual(['M.cbz', 'cbz']);
+      expect(await suggested({ container: 'images' })).toEqual(['M_pages.jpg', 'jpg']);
+      expect(await suggested({ container: 'images', image: 'png' })).toEqual(['M_pages.png', 'png']);
+    });
+
+    it('saves unsaved pages of the export first, and only those', async () => {
+      documentStoreActions.setDocuments([tab('d', 'a', true), tab('e', 'b', true)]);
+      expect(await projectManager.exportPages(['a'], pdf)).toBe(true);
+      expect(host.saveDocument.mock.calls).toEqual([['d']]);
+      expect(host.saveDocument.mock.invocationCallOrder[0]).toBeLessThan(
+        invoke.mock.invocationCallOrder[commands().indexOf('project_export')]
+      );
+    });
+
+    it('stops when saving is refused, fails or the save dialog is canceled', async () => {
+      documentStoreActions.setDocuments([tab('d', 'a', true)]);
+      confirm.mockResolvedValueOnce(false);
+      expect(await projectManager.exportPages(['a'], pdf)).toBe(false);
+      expect(host.saveDocument).not.toHaveBeenCalled();
+
+      host.saveDocument.mockResolvedValueOnce('error');
+      expect(await projectManager.exportPages(['a'], pdf)).toBe(false);
+
+      answers.native_pick_save_path = { canceled: true };
+      expect(await projectManager.exportPages(['b'], pdf)).toBe(false);
+      expect(commands()).not.toContain('project_export');
+    });
+
+    it('reports an export error with its own message', async () => {
+      answers.project_export = new Error('Page 2: disk full');
+      expect(await projectManager.exportPages(['a', 'b'], pdf)).toBe(false);
+      expect(confirm).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: 'The pages could not be exported.',
+          detail: 'Page 2: disk full',
+        })
+      );
+      expect(progress()).toBeNull();
+      expect(useProjectStore.getState().isBusy).toBe(false);
+    });
+
+    it('stops a running export before the app closes', async () => {
+      const destroyTauriWindow = vi.fn(async () => {});
+      const close = () => finalizeAppClose({ isTauri: () => true, flushBrushSettings: () => {}, destroyTauriWindow });
+      let finish: (path: string | null) => void = () => {};
+      answers.project_export = new Promise((resolve) => (finish = resolve));
+      const exporting = projectManager.exportPages(['a'], pdf);
+      await vi.waitFor(() => expect(commands()).toContain('project_export'));
+
+      const closing = close();
+      await vi.waitFor(() => expect(commands()).toContain('project_export_cancel'));
+      expect(destroyTauriWindow).not.toHaveBeenCalled();
+      finish(null);
+      await Promise.all([exporting, closing]);
+      expect(destroyTauriWindow).toHaveBeenCalledOnce();
+      _resetAppCloseFlowForTests();
+    });
+
+    it('closes the app even when the export does not stop', async () => {
+      vi.useFakeTimers();
+      try {
+        useProjectStore.setState({ exportProgress: { done: 0, total: 1 } });
+        let stopped = false;
+        void projectManager.stopExport().then(() => (stopped = true));
+        await vi.advanceTimersByTimeAsync(9_000);
+        expect(stopped).toBe(false);
+        await vi.advanceTimersByTimeAsync(1_500);
+        expect(stopped).toBe(true);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('shows progress, and repeats a cancel the backend may have missed', async () => {
+      let finish: (path: string | null) => void = () => {};
+      answers.project_export = new Promise((resolve) => (finish = resolve));
+      const exporting = projectManager.exportPages(['a', 'b'], pdf);
+      await vi.waitFor(() => expect(commands()).toContain('project_export'));
+      expect(progress()).toEqual({ done: 0, total: 2 });
+      const cancels = () => commands().filter((name) => name === 'project_export_cancel').length;
+
+      projectManager.cancelExport();
+      await vi.waitFor(() => expect(cancels()).toBe(1));
+      sendProgress?.({ done: 1, total: 2 });
+      expect(progress()).toEqual({ done: 1, total: 2 });
+      await vi.waitFor(() => expect(cancels()).toBe(2));
+
+      finish(null);
+      expect(await exporting).toBe(false);
+      expect(progress()).toBeNull();
+      expect(useUiStore.getState().toastMessage).toBeFalsy();
+
+      // The next export starts without the old cancel.
+      answers.project_export = '/out/M.pdf';
+      expect(await projectManager.exportPages(['a'], pdf)).toBe(true);
+      expect(cancels()).toBe(2);
+    });
   });
 });

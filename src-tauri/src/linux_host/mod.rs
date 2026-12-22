@@ -1267,6 +1267,11 @@ pub fn render_document_flattened(doc_id: Option<String>, options: FlattenOptions
     request(30, "GPU document flatten", |reply| EngineCommand::RenderDocumentFlattened { doc_id, options, reply })
 }
 
+/// Flattens a document that is not open in the document manager.
+pub fn render_snapshot_flattened(doc: Arc<ink_engine::Document>, options: FlattenOptions) -> Result<(u32, u32, Vec<u8>), String> {
+    request(120, "GPU page flatten", |reply| EngineCommand::RenderSnapshotFlattened { doc, options, reply })
+}
+
 pub fn render_layer_thumbnail_gpu(doc_id: Option<String>, layer_id: String, max_dim: u32) -> Result<(u32, u32, Vec<u8>), String> {
     request(10, "GPU layer thumbnail", |reply| EngineCommand::RenderLayerThumbnail { doc_id, layer_id, max_dim, reply })
 }

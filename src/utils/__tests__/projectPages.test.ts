@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ProjectLayout, ProjectPage } from '../../types/project';
-import { arrangePages, movePages } from '../projectLayout';
+import { arrangePages, movePages, parsePageRange } from '../projectLayout';
 import { guidesFitPaper, mmToWholePixels, PROJECT_PRESETS } from '../projectPresets';
 import { findPageIndexOfDocument } from '../../stores/useProjectStore';
 import { MAX_CANVAS_DIM } from '../canvasResizeCrop';
@@ -56,6 +56,25 @@ describe('movePages', () => {
     expect(movePages(ids, new Set(['b', 'c']), 1)).toEqual(ids);
     expect(movePages(ids, new Set(['b', 'c']), 2)).toEqual(ids);
     expect(movePages(ids, new Set(['b', 'c']), 3)).toEqual(ids);
+  });
+});
+
+describe('parsePageRange', () => {
+  it('reads single pages and ranges in reading order without repeats', () => {
+    expect(parsePageRange('1', 1)).toEqual([0]);
+    expect(parsePageRange(' 7, 1 - 3,2 ', 8)).toEqual([0, 1, 2, 6]);
+    expect(parsePageRange('8-8', 8)).toEqual([7]);
+  });
+
+  it('accepts full-width input and an en dash', () => {
+    expect(parsePageRange('\uFF11\uFF0D\uFF13\u30015', 8)).toEqual([0, 1, 2, 4]);
+    expect(parsePageRange('1\u20132', 8)).toEqual([0, 1]);
+  });
+
+  it('rejects everything else', () => {
+    for (const text of ['', ' ', '0', '9', '3-1', '7-9', '1,', '1-', '-3', 'a', '1.5', '1 2']) {
+      expect(parsePageRange(text, 8), text).toBeNull();
+    }
   });
 });
 

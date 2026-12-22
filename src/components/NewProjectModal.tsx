@@ -11,6 +11,7 @@ import {
   PROJECT_PRESETS,
   ProjectPreset,
 } from '../utils/projectPresets';
+import { SegmentedControl, SegmentedOption } from './ui';
 
 export interface NewProjectModalProps {
   onClose: () => void;
@@ -20,10 +21,10 @@ const MAX_PAGES = 500;
 const DEFAULT_PAGE_COUNT = 24;
 const DEFAULT_GUIDES: PrintGuides = PROJECT_PRESETS[0].guides!;
 const DPI_CHOICES = [150, 300, 350, 600, 1200];
-const COLOR_MODES: Array<{ id: CanvasColorMode; label: string }> = [
-  { id: 'monochrome', label: 'Monochrome' },
-  { id: 'grayscale', label: 'Grayscale' },
-  { id: 'color', label: 'Color' },
+const COLOR_MODES: Array<{ value: CanvasColorMode; label: string }> = [
+  { value: 'monochrome', label: 'Monochrome' },
+  { value: 'grayscale', label: 'Grayscale' },
+  { value: 'color', label: 'Color' },
 ];
 const LABEL = 'text-[11px] font-medium text-ui-muted block';
 const INPUT =
@@ -167,31 +168,22 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({ onClose }) => 
     </div>
   );
 
-  const choice = <T extends string | number>(
+  const choice = <T extends string>(
     label: string,
     value: T,
-    options: Array<{ id: T; label: string }>,
+    options: Array<SegmentedOption<T>>,
     onChange: (next: T) => void
   ) => (
     <div className="flex-1 min-w-0 space-y-1">
       <span className={LABEL}>{label}</span>
-      <div role="group" aria-label={label} className="flex bg-ui-input border border-ui-subtle p-0.5 rounded-ui-sm gap-0.5">
-        {options.map((o) => (
-          <button
-            key={o.id}
-            type="button"
-            aria-pressed={value === o.id}
-            onClick={() => onChange(o.id)}
-            className={`flex-1 px-1.5 py-1 rounded-ui-xs text-[11px] truncate transition-colors cursor-pointer ${
-              value === o.id
-                ? 'bg-ui-control-active text-ui-primary font-medium'
-                : 'text-ui-muted hover:text-ui-primary'
-            }`}
-          >
-            {o.label}
-          </button>
-        ))}
-      </div>
+      <SegmentedControl
+        aria-label={label}
+        value={value}
+        options={options}
+        onChange={onChange}
+        size="md"
+        fullWidth
+      />
     </div>
   );
 
@@ -202,9 +194,9 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({ onClose }) => 
     </label>
   );
 
-  const sides: Array<{ id: PageSide; label: string }> = [
-    { id: 'left', label: tc('pageSide', 'Left') },
-    { id: 'right', label: tc('pageSide', 'Right') },
+  const sides: Array<SegmentedOption<PageSide>> = [
+    { value: 'left', label: tc('pageSide', 'Left') },
+    { value: 'right', label: tc('pageSide', 'Right') },
   ];
 
   return (
@@ -292,14 +284,14 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({ onClose }) => 
               </div>
               {choice(
                 t('Resolution (DPI)'),
-                dpi,
-                DPI_CHOICES.map((d) => ({ id: d, label: String(d) })),
-                setDpi
+                String(dpi),
+                DPI_CHOICES.map((d) => ({ value: String(d), label: String(d) })),
+                (next) => setDpi(Number(next))
               )}
               {choice(
                 t('Color Mode'),
                 colorMode,
-                COLOR_MODES.map((m) => ({ id: m.id, label: td(m.label) })),
+                COLOR_MODES.map((m) => ({ value: m.value, label: td(m.label) })),
                 setColorMode
               )}
               {Number.isFinite(width) && Number.isFinite(height) && (

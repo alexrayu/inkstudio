@@ -4045,6 +4045,14 @@ impl EngineThreadState {
                 };
                 let _ = reply.send(res);
             }
+            EngineCommand::RenderSnapshotFlattened { doc, options, reply } => {
+                let res = self.renderer.render_document_flattened(&doc, None, &options);
+                let no_active_docs = self.documents.read().active_document().is_none();
+                self.renderer.invalidate_document(&doc.id, no_active_docs);
+                *self.shared_pool_stats.write() = self.renderer.gpu_pool_stats();
+                self.dirty = true;
+                let _ = reply.send(res);
+            }
             EngineCommand::RenderLayerThumbnail {
                 doc_id,
                 layer_id,
@@ -4196,6 +4204,7 @@ impl EngineThreadState {
                     self.dirty = true;
                 }
                 cmd @ EngineCommand::RenderDocumentFlattened { .. }
+                | cmd @ EngineCommand::RenderSnapshotFlattened { .. }
                 | cmd @ EngineCommand::RenderLayerThumbnail { .. } => {
                     if self.is_any_stroke_active() {
                         self.deferred_readback_cmds.push_back(cmd);

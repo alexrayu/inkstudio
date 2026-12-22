@@ -38,10 +38,11 @@ use crate::document::{
     BlendMode, CanvasColorMode, CanvasDimensions, ComicFrame, Document, ExpressionColor,
     LayerNode, LayerNodeMeta, LayerType, ToneDensityType, ToneDotShape,
 };
+use crate::engine::{EngineConfig, EngineHandle};
 use crate::gpu::GpuRenderer;
 use crate::stroke::DabInstance;
 use crate::tiles::{RectI32, SparseLayerGrid, TileFormat};
-use crate::types::{CameraState, CursorConfig, SurfaceTarget, ViewportRect};
+use crate::types::{CameraState, CursorConfig, EngineCommand, SurfaceTarget, ViewportRect};
 use std::collections::HashMap;
 
 // ============================================================================
@@ -906,6 +907,78 @@ fn test_gpu_comic_frame_folder_clipping_fill_and_border() {
         border_px[0] < 15 && border_px[1] < 15 && border_px[2] < 15 && border_px[3] > 240,
         "Expected black comic frame border, got {border_px:?}"
     );
+}
+
+#[test]
+fn test_engine_flattens_a_page_that_is_not_open_and_frees_its_tiles() {
+    let _dx12_guard = crate::lock_dx12_test();
+    let (handle, _producers) = match EngineHandle::spawn(
+        SurfaceTarget::Headless { width: 160, height: 160 },
+        EngineConfig { doc_width: 160, doc_height: 160, ..Default::default() },
+    ) {
+        Ok(pair) => pair,
+        Err(e) => {
+            eprintln!("Skipping page flatten test (no adapter available): {e}");
+            return;
+        }
+    };
+
+    let mut page = make_empty_doc("page", 160, 160);
+    let mut folder = LayerNodeMeta::new_folder("panel", "Panel");
+    folder.layer_type = LayerType::FrameFolder;
+    folder.blend_mode = BlendMode::Normal;
+    folder.comic_frames = Some(vec![ComicFrame {
+        id: "frame".into(),
+        layer_id: "panel".into(),
+        polygon: vec![
+            Point2D { x: 40.0, y: 40.0 },
+            Point2D { x: 120.0, y: 40.0 },
+            Point2D { x: 120.0, y: 120.0 },
+            Point2D { x: 40.0, y: 120.0 },
+        ],
+        border_width: 6.0,
+        gutter_vertical: 0.0,
+        gutter_horizontal: 0.0,
+        clip_children: true,
+        fill_background: None,
+        fill_color: None,
+        stroke_color: Some("#000000".into()),
+    }]);
+    let mut art = LayerNodeMeta::new_raster("art", "Art");
+    art.parent_id = Some("panel".into());
+    for meta in [folder, art] {
+        page.layers.push(LayerNode { meta, grid: SparseLayerGrid::new(TileFormat::Color32Bit) });
+    }
+    fill_layer_rect(&mut page, "art", RectI32::new(0, 0, 160, 160), [0, 128, 255, 255]);
+    let page = std::sync::Arc::new(page);
+
+    let open_documents = handle.documents().read().active_document().map(|d| d.id.clone());
+    let mut slots = Vec::new();
+    for _ in 0..3 {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        handle.send_command(EngineCommand::RenderSnapshotFlattened {
+            doc: page.clone(),
+            options: FlattenOptions {
+                region: Some(RectI32::new(20, 20, 100, 80)),
+                fill_white_background: true,
+                ..Default::default()
+            },
+            reply: tx,
+        });
+        let (w, h, rgba) = rx
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("reply")
+            .expect("page flatten");
+        slots.push(handle.gpu_pool_stats().slots_used);
+        assert_eq!((w, h), (100, 80));
+        assert_eq!(pixel_at(&rgba, w, 5, 5), [255; 4], "clipped outside the panel");
+        assert_eq!(pixel_at(&rgba, w, 60, 50), [0, 128, 255, 255], "art inside the panel");
+        let border = pixel_at(&rgba, w, 20, 50);
+        assert!(border[0] < 15 && border[2] < 15, "panel border: {border:?}");
+    }
+    assert_eq!(slots, [0; 3], "tiles of the page are freed");
+    assert_eq!(handle.documents().read().active_document().map(|d| d.id.clone()), open_documents);
+    handle.shutdown();
 }
 
 #[test]

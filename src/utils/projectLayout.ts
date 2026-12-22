@@ -51,3 +51,20 @@ export function movePages(
   const after = ids.slice(targetIndex).filter((id) => !moving.has(id));
   return [...before, ...ids.filter((id) => moving.has(id)), ...after];
 }
+
+/**
+ * Page indexes (from 0, in reading order) of a list such as "1-4, 7", or null when the text is
+ * not a valid list. Accepts full-width digits and separators.
+ */
+export function parsePageRange(text: string, pageCount: number): number[] | null {
+  const indexes = new Set<number>();
+  for (const part of text.normalize('NFKC').split(/[,\u3001]/)) {
+    const match = /^\s*(\d+)\s*(?:[-\u2013]\s*(\d+)\s*)?$/.exec(part);
+    if (!match) return null;
+    const from = Number(match[1]);
+    const to = Number(match[2] ?? match[1]);
+    if (from < 1 || from > to || to > pageCount) return null;
+    for (let page = from; page <= to; page++) indexes.add(page - 1);
+  }
+  return [...indexes].sort((a, b) => a - b);
+}

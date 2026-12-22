@@ -2641,6 +2641,30 @@ mod win_host {
             .map_err(|_| "Timed out waiting for GPU document flatten".to_string())?
     }
 
+    /// Flattens a document that is not open in the document manager.
+    pub fn render_snapshot_flattened(
+        doc: std::sync::Arc<ink_engine::Document>,
+        options: FlattenOptions,
+    ) -> Result<(u32, u32, Vec<u8>), String> {
+        let rx = {
+            let guard = RUNTIME
+                .lock()
+                .map_err(|_| "Native engine runtime lock poisoned".to_string())?;
+            let Some(rt) = guard.as_ref() else {
+                return Err("Native DX12 engine is not active".to_string());
+            };
+            let (tx, rx) = crossbeam_channel::bounded(1);
+            rt.engine.send_command(EngineCommand::RenderSnapshotFlattened {
+                doc,
+                options,
+                reply: tx,
+            });
+            rx
+        };
+        rx.recv_timeout(std::time::Duration::from_secs(120))
+            .map_err(|_| "Timed out waiting for GPU page flatten".to_string())?
+    }
+
     /// Executes a GPU-accurate single-layer thumbnail render on the DX12 render thread.
     pub fn render_layer_thumbnail_gpu(
         doc_id: Option<String>,
@@ -3277,6 +3301,12 @@ mod win_host {
     ) -> Result<(u32, u32, Vec<u8>), String> {
         Err("Native DX12 engine is not supported on this OS".to_string())
     }
+    pub fn render_snapshot_flattened(
+        _doc: std::sync::Arc<ink_engine::Document>,
+        _options: FlattenOptions,
+    ) -> Result<(u32, u32, Vec<u8>), String> {
+        Err("Native DX12 engine is not supported on this OS".to_string())
+    }
     pub fn render_layer_thumbnail_gpu(
         _doc_id: Option<String>,
         _layer_id: String,
@@ -3411,7 +3441,7 @@ pub use win_host::{
     remote_peer_dispose,
     remote_stroke_chunk, remote_stroke_dispose, remote_stroke_finish, remote_stroke_start,
     render_brush_preview, render_document_flattened, render_layer_thumbnail_gpu,
-    render_scratchpad_preview, retouch_session, set_appearance, set_brush, set_camera,
+    render_scratchpad_preview, render_snapshot_flattened, retouch_session, set_appearance, set_brush, set_camera,
     set_collab_points_enabled, set_cursor, set_cursor_pro_options, set_cursor_shape,
     set_display_config, set_document, set_full_brush, set_mask_mode, set_occluded_rects,
     set_policy, set_pressure_curve, set_rulers, set_stabilizer_mode, set_symmetry_ruler,
@@ -3440,7 +3470,7 @@ pub use macos_host::{
     remote_peer_dispose,
     remote_stroke_chunk, remote_stroke_dispose, remote_stroke_finish, remote_stroke_start,
     render_brush_preview, render_document_flattened, render_layer_thumbnail_gpu,
-    render_scratchpad_preview, retouch_session, set_appearance, set_brush, set_camera,
+    render_scratchpad_preview, render_snapshot_flattened, retouch_session, set_appearance, set_brush, set_camera,
     set_collab_points_enabled, set_cursor, set_cursor_pro_options, set_cursor_shape,
     set_display_config, set_document, set_full_brush, set_mask_mode, set_occluded_rects,
     set_policy, set_pressure_curve, set_rulers, set_stabilizer_mode, set_symmetry_ruler,
@@ -3476,7 +3506,7 @@ pub use linux_host::{
     remote_peer_dispose,
     remote_stroke_chunk, remote_stroke_dispose, remote_stroke_finish, remote_stroke_start,
     render_brush_preview, render_document_flattened, render_layer_thumbnail_gpu,
-    render_scratchpad_preview, retouch_session, set_appearance, set_brush, set_camera,
+    render_scratchpad_preview, render_snapshot_flattened, retouch_session, set_appearance, set_brush, set_camera,
     set_collab_points_enabled, set_cursor, set_cursor_pro_options, set_cursor_shape,
     set_display_config, set_document, set_full_brush, set_mask_mode, set_occluded_rects,
     set_policy, set_pressure_curve, set_rulers, set_stabilizer_mode, set_symmetry_ruler,

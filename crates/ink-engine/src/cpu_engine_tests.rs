@@ -7,7 +7,7 @@ use crate::brush::NativeBrushConfig;
 use crate::clock;
 use crate::compositor::FlattenOptions;
 use crate::cpu::viewport::{CpuViewParams, CpuViewportRenderer, SampleQuality};
-use crate::document::{CanvasColorMode, CanvasDimensions, DocumentManager, LayerNodeMeta};
+use crate::document::{CanvasColorMode, CanvasDimensions, Document, DocumentManager, LayerNodeMeta};
 use crate::engine::{EngineConfig, EngineHandle};
 use crate::memory::{InMemoryScratchBackend, MemoryBudgetConfig};
 use crate::ring::InputProducers;
@@ -289,6 +289,25 @@ fn cpu_engine_eraser_and_flatten_and_brush_preview() {
         .expect("CPU flatten");
     assert_eq!((w, h), (64, 64));
     assert_eq!(rgba.len(), 64 * 64 * 4);
+
+    // A page that is not open needs the GPU renderer.
+    let page = Document::new_blank(
+        "page",
+        "Page",
+        CanvasDimensions { width: 64, height: 64, dpi: 72 },
+        CanvasColorMode::Color,
+        "#ffffff",
+        60.0,
+        1,
+    );
+    let (tx, rx) = crossbeam_channel::bounded(1);
+    handle.send_command(EngineCommand::RenderSnapshotFlattened {
+        doc: Arc::new(page),
+        options: FlattenOptions::default(),
+        reply: tx,
+    });
+    let refused = rx.recv_timeout(Duration::from_secs(5)).expect("reply");
+    assert!(refused.unwrap_err().contains("graphics card"));
 
     let (tx, rx) = crossbeam_channel::bounded(1);
     handle.send_command(EngineCommand::RenderBrushPreview {
