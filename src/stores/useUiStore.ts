@@ -166,6 +166,7 @@ export interface UiStoreState {
   isNewCanvasModalOpen: boolean;
   isNewProjectModalOpen: boolean;
   isExportPagesModalOpen: boolean;
+  isPageNumbersModalOpen: boolean;
   isCanvasTextureModalOpen: boolean;
   isResizeCanvasModalOpen: boolean;
   canvasResizeDraft: CanvasResizeDraft | null;
@@ -243,6 +244,7 @@ const createInitialUiState = (): UiStoreState => {
     isNewCanvasModalOpen: false,
     isNewProjectModalOpen: false,
     isExportPagesModalOpen: false,
+    isPageNumbersModalOpen: false,
     isCanvasTextureModalOpen: false,
     isResizeCanvasModalOpen: false,
     canvasResizeDraft: null,
@@ -530,6 +532,10 @@ export const uiStoreActions = {
     useUiStore.setState({ isExportPagesModalOpen: open });
   },
 
+  setPageNumbersModalOpen(open: boolean): void {
+    useUiStore.setState({ isPageNumbersModalOpen: open });
+  },
+
   setNewCanvasModalOpen(open: boolean): void {
     useUiStore.setState({ isNewCanvasModalOpen: open });
   },
@@ -790,6 +796,7 @@ export function selectIsAnyModalOpen(
     state.isNewCanvasModalOpen ||
     state.isNewProjectModalOpen ||
     state.isExportPagesModalOpen ||
+    state.isPageNumbersModalOpen ||
     state.isCanvasTextureModalOpen ||
     state.isResizeCanvasModalOpen ||
     state.isSettingsModalOpen ||

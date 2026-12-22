@@ -8,8 +8,10 @@ import { selectIsAnyModalOpen } from '../../stores/useUiStore';
 import { useProjectStore } from '../../stores/useProjectStore';
 import type { DocumentTab } from '../../types/editor';
 import type { ComicProject } from '../../types/project';
+import { DEFAULT_PAGE_NUMBERS } from '../../utils/pageNumbers';
 import { ExportPagesModal } from '../ExportPagesModal';
 import { ModalHost, ModalHostProps } from '../ModalHost';
+import { PageNumbersModal } from '../PageNumbersModal';
 import { NewProjectModal } from '../NewProjectModal';
 import { PagesPanel } from '../PagesPanel';
 import { PrintGuidesOverlay } from '../PrintGuidesOverlay';
@@ -65,6 +67,20 @@ class El extends EventTarget {
     return this.attributes.get(name) ?? null;
   }
   focus() {}
+  /** Canvas stand-in: digits are 70 px high and 50 px wide at a font size of 100 px. */
+  getContext() {
+    const measureText = (text: string) => ({
+      actualBoundingBoxAscent: 70,
+      actualBoundingBoxDescent: 0,
+      actualBoundingBoxLeft: 0,
+      actualBoundingBoxRight: text.length * 50,
+    });
+    return { measureText, strokeText: () => {}, fillText: (text: string) => (this.drawn = text) };
+  }
+  drawn = '';
+  toDataURL() {
+    return `data:${this.drawn}`;
+  }
   select() {}
   closest() {
     return this;
@@ -147,6 +163,7 @@ const project = (count: number, patch: Partial<ComicProject> = {}): ComicProject
     frameFolder: false,
     guides,
   },
+  pageNumbers: null,
   pages: Array.from({ length: count }, (_, i) => ({
     id: `p${i + 1}`,
     path: `/art/M/pages/p${i + 1}.ink`,
@@ -222,6 +239,18 @@ const type = (el: El, value: string) => {
   return act(async () => props.onChange({ target: el }));
 };
 
+const toggle = (el: El) => {
+  const key = Object.keys(el).find((k) => k.startsWith('__reactProps$'))!;
+  const props = (el as unknown as Record<string, { onChange: (e: object) => void }>)[key];
+  return act(async () => props.onChange({ target: el }));
+};
+const checkbox = () => container.all((el) => el.nodeName === 'LABEL' && el.childNodes.length === 2)[0].childNodes[0] as El;
+/** Pictures of page numbers as [text, x, y]. */
+const numberImages = () =>
+  container
+    .all((el) => el.nodeName === 'IMAGE')
+    .map((el) => [el.getAttribute('href'), ...['x', 'y'].map((k) => Math.round(Number(el.getAttribute(k))))]);
+
 describe('ExportPagesModal', () => {
   const onClose = vi.fn();
   let exportPages: MockInstance<typeof projectManager.exportPages>;
@@ -241,7 +270,7 @@ describe('ExportPagesModal', () => {
       image: 'png',
       quality: 0.9,
       crop: 'paper',
-    });
+    }, true);
     expect(onClose).toHaveBeenCalledOnce();
   });
 
@@ -256,7 +285,7 @@ describe('ExportPagesModal', () => {
       image: 'jpeg',
       quality: 0.9,
       crop: 'bleed',
-    });
+    }, true);
   });
 
   it('exports a typed page range and refuses a wrong one', async () => {
@@ -288,6 +317,18 @@ describe('ExportPagesModal', () => {
     const base = project(1);
     await open({ project: { ...base, page: { ...base.page, guides: null } } });
     expect(container.textContent).not.toContain('Trim Size');
+  });
+
+  it('can leave out the page numbers of a project that has them', async () => {
+    await open({ project: project(1) });
+    expect(container.textContent).not.toContain('Page Numbers');
+    await open({ project: project(1, { pageNumbers: DEFAULT_PAGE_NUMBERS }) });
+    const box = checkbox();
+    expect(container.textContent).toContain('Page Numbers');
+    box.checked = false;
+    await toggle(box);
+    await click('Export...');
+    expect(exportPages.mock.calls[0][2]).toBe(false);
   });
 
   it('shows progress, stays open while exporting and can cancel', async () => {
@@ -361,6 +402,136 @@ describe('export entry points', () => {
     await click('Cancel');
     expect(useUiStore.getState().isExportPagesModalOpen).toBe(false);
     expect(container.textContent).not.toContain('Whole Paper');
+  });
+});
+
+describe('PageNumbersModal', () => {
+  const onClose = vi.fn();
+  const open = async (patch: Partial<ComicProject> = {}) => {
+    onClose.mockClear();
+    useProjectStore.setState({ project: project(4, patch) });
+    const save = vi.spyOn(projectManager, 'setPageNumbers').mockResolvedValue(true);
+    await render(<PageNumbersModal onClose={onClose} />);
+    return save;
+  };
+
+  it('opens from the Pages panel and the File menu', async () => {
+    useProjectStore.setState({ project: project(2) });
+    let sections: ReturnType<typeof useAppMenuSections> = [];
+    const Probe = () => {
+      sections = useAppMenuSections({ layers: [], softProofSettings: {} } as unknown as UseAppMenuSectionsParams);
+      return null;
+    };
+    await render(
+      <>
+        <Probe />
+        <PagesPanel onOpenFile={() => {}} />
+        <ModalHost {...({ layers: [] } as unknown as ModalHostProps)} />
+      </>
+    );
+    await click('Page Numbers...');
+    await vi.waitFor(async () => {
+      await act(async () => {});
+      expect(container.textContent).toContain('Number of Page 1');
+    });
+    expect(selectIsAnyModalOpen(useUiStore.getState(), false, false)).toBe(true);
+    await click('Cancel');
+    expect(useUiStore.getState().isPageNumbersModalOpen).toBe(false);
+    const item = sections.flatMap((s) => s.items).find((i) => i.id === 'file-page-numbers')!;
+    await act(async () => item.onClick?.());
+    expect(useUiStore.getState().isPageNumbersModalOpen).toBe(true);
+  });
+
+  it('saves the edited settings', async () => {
+    const save = await open();
+    await type(input('Number of Page 1'), '25');
+    await type(input('Show From Page'), '2');
+    await type(input('Digit Height (mm)'), '3,5');
+    await type(input('Font Family'), 'Verdana, Geneva, sans-serif');
+    await click('White');
+    await click('Top');
+    await click('Inner Edge');
+    await type(input('Distance from Top (mm)'), '5');
+    await click('Apply');
+    expect(save).toHaveBeenCalledWith({
+      enabled: true,
+      start: 25,
+      firstPage: 2,
+      fontFamily: 'Verdana, Geneva, sans-serif',
+      sizeMm: 3.5,
+      color: 'white',
+      outline: true,
+      edge: 'top',
+      place: 'inner',
+      marginXMm: 8,
+      marginYMm: 5,
+    });
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it('refuses values that do not work and says why', async () => {
+    const save = await open();
+    const attempts: Array<[string, string, string]> = [
+      ['Number of Page 1', '1.5', 'Enter a first number from 0 to 9999.'],
+      ['Show From Page', '5', 'Enter a page from 1 to 4.'],
+      ['Digit Height (mm)', '0', 'Enter a digit height from 1 to 20 mm.'],
+      ['Distance from Side (mm)', '', 'Enter distances from 0 to 500 mm.'],
+    ];
+    for (const [label, value, message] of attempts) {
+      const before = input(label).value;
+      await type(input(label), value);
+      expect(container.textContent).toContain(message);
+      await fire(win, 'keydown', { key: 'Enter' });
+      expect(save).not.toHaveBeenCalled();
+      await type(input(label), before);
+    }
+    // The side distance has no use for centered numbers.
+    await type(input('Distance from Side (mm)'), 'x');
+    await click('Center');
+    await click('Apply');
+    expect(save).toHaveBeenCalledWith({ ...DEFAULT_PAGE_NUMBERS, place: 'center' });
+  });
+
+  it('can be switched off even when the pages it started from are gone', async () => {
+    const pageNumbers = { ...DEFAULT_PAGE_NUMBERS, firstPage: 9 };
+    const save = await open({ pageNumbers });
+    expect(isDisabled('Apply')).toBe(true);
+    const box = checkbox();
+    box.checked = false;
+    await toggle(box);
+    await click('Apply');
+    expect(save).toHaveBeenCalledWith({ ...pageNumbers, enabled: false });
+  });
+
+  it('never carries settings over to a project opened meanwhile', async () => {
+    const save = await open({ pageNumbers: { ...DEFAULT_PAGE_NUMBERS, start: 25 } });
+    await type(input('Number of Page 1'), '30');
+    const other = { ...DEFAULT_PAGE_NUMBERS, start: 7 };
+    await act(async () =>
+      useProjectStore.setState({ project: project(4, { path: '/art/B/B.inkproj', pageNumbers: other }) })
+    );
+    expect(input('Number of Page 1').value).toBe('7');
+    await click('Apply');
+    expect(save).toHaveBeenCalledWith(other);
+  });
+
+  it('previews a real spread, or one page when there is none', async () => {
+    const previewed = async (patch: Partial<ComicProject>) => {
+      await render(null);
+      await open(patch);
+      return numberImages().map(([text]) => text);
+    };
+    const layout = { facing: true, binding: 'right', startSide: 'left' } as const;
+    expect(await previewed({ pageNumbers: DEFAULT_PAGE_NUMBERS })).toEqual(['data:2', 'data:1']);
+    // Page 1 stands alone here, so the first pair is 3 and 2.
+    expect(await previewed({ pageNumbers: DEFAULT_PAGE_NUMBERS, layout })).toEqual(['data:3', 'data:2']);
+    // The page before the first numbered one is shown without a number.
+    const from11 = { ...DEFAULT_PAGE_NUMBERS, firstPage: 2, start: 10 };
+    expect(await previewed({ pageNumbers: from11 })).toEqual(['data:11']);
+    expect(container.all((el) => el.nodeName === 'IMAGE' || el.nodeName === 'RECT')).toHaveLength(5);
+    expect(await previewed({ pageNumbers: DEFAULT_PAGE_NUMBERS, pages: project(1).pages })).toEqual(['data:1']);
+    const single = { ...layout, facing: false };
+    expect(await previewed({ pageNumbers: DEFAULT_PAGE_NUMBERS, layout: single })).toEqual(['data:1']);
   });
 });
 
@@ -501,6 +672,26 @@ describe('PrintGuidesOverlay', () => {
     expect(boxes()).toHaveLength(3);
     await act(async () => useProjectStore.setState({ showPrintGuides: false }));
     expect(boxes()).toEqual([]);
+  });
+
+  it('shows the page number at the outer trim edge, also without the guides', async () => {
+    const pageNumbers = { ...DEFAULT_PAGE_NUMBERS, sizeMm: 17.78, outline: false, marginXMm: 25.4, marginYMm: 12.7 };
+    useProjectStore.setState({ project: project(3, { pageNumbers }), showPrintGuides: false });
+    const show = async (pageId: string) => {
+      documentStoreActions.commitDocumentState({ documents: [tab(pageId)], activeDocumentId: `tab-${pageId}` });
+      await render(overlay);
+      return numberImages();
+    };
+    // Trim size 500 x 1000 px at (50, 100); the number is 50 x 70 px.
+    expect(await show('p1')).toEqual([['data:1', 400, 980]]);
+    expect(await show('p2')).toEqual([['data:2', 150, 980]]);
+    expect(await show('other')).toEqual([]);
+    // After a reorder the page has another number and side.
+    const { pages } = project(3);
+    await act(async () =>
+      useProjectStore.setState({ project: project(3, { pageNumbers, pages: [pages[1], pages[0], pages[2]] }) })
+    );
+    expect(await show('p2')).toEqual([['data:1', 400, 980]]);
   });
 
   it('stays away from documents outside the project', async () => {

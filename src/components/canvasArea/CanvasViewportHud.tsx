@@ -627,7 +627,7 @@ export const CanvasViewportHud: React.FC<CanvasViewportHudProps> = ({
         navigation={navigation}
       />
 
-      {/* Trim, bleed and inner frame of comic project pages */}
+      {/* Trim, bleed, inner frame and number of comic project pages */}
       <PrintGuidesOverlay
         dimensions={dimensions}
         livePan={livePan}

@@ -4,6 +4,7 @@ import type { ComicProject, NewProjectOptions, PageExportOptions } from '../../t
 import { documentStoreActions, uiStoreActions, useDocumentStore, useUiStore } from '../../stores';
 import { useProjectStore } from '../../stores/useProjectStore';
 import { _resetAppCloseFlowForTests, finalizeAppClose } from '../../utils/appCloseFlow';
+import { DEFAULT_PAGE_NUMBERS } from '../../utils/pageNumbers';
 import { projectManager } from '../projectManager';
 
 const invoke = vi.hoisted(() => vi.fn());
@@ -36,6 +37,7 @@ const project = (...ids: string[]): ComicProject => ({
   title: 'M',
   layout,
   page,
+  pageNumbers: null,
   pages: ids.map((id) => ({ id, path: `/art/M/pages/${id}.ink`, missing: false })),
 });
 const tab = (id: string, pageId: string, isDirty = false) =>
@@ -158,6 +160,17 @@ describe('projectManager', () => {
     );
   });
 
+  it('saves the page number settings', async () => {
+    useProjectStore.setState({ project: project('a') });
+    answers.project_set_page_numbers = { ...project('a'), pageNumbers: DEFAULT_PAGE_NUMBERS };
+    expect(await projectManager.setPageNumbers(DEFAULT_PAGE_NUMBERS)).toBe(true);
+    expect(invoke).toHaveBeenCalledWith('project_set_page_numbers', {
+      path: '/art/M/M.inkproj',
+      numbers: DEFAULT_PAGE_NUMBERS,
+    });
+    expect(useProjectStore.getState().project?.pageNumbers).toEqual(DEFAULT_PAGE_NUMBERS);
+  });
+
   describe('exportPages', () => {
     const pdf: PageExportOptions = { container: 'pdf', image: 'jpeg', quality: 0.9, crop: 'trim' };
     const progress = () => useProjectStore.getState().exportProgress;
@@ -178,11 +191,54 @@ describe('projectManager', () => {
         ids: ['a', 'b'],
         target: '/out/M.pdf',
         options: pdf,
+        stamps: [],
       });
       expect(useUiStore.getState().toastMessage).toContain('/out/M.pdf');
       expect(confirm).not.toHaveBeenCalled();
       expect(progress()).toBeNull();
       expect(sendProgress).toBeNull();
+    });
+
+    it('sends the drawn numbers of the exported pages', async () => {
+      const ctx = {
+        measureText: () => ({
+          actualBoundingBoxAscent: 70,
+          actualBoundingBoxDescent: 0,
+          actualBoundingBoxLeft: 0,
+          actualBoundingBoxRight: 9,
+        }),
+        strokeText: vi.fn(),
+        fillText: vi.fn(),
+      };
+      const createElement = () => ({ getContext: () => ctx, toDataURL: () => `data:image/png;base64,${btoa('abc')}` });
+      vi.stubGlobal('document', { createElement });
+      const numbers = { ...DEFAULT_PAGE_NUMBERS, start: 7, firstPage: 2 };
+      useProjectStore.setState({ project: { ...project('a', 'b', 'c'), pageNumbers: numbers } });
+      const stamps = () => invoke.mock.calls.filter(([name]) => name === 'project_export').pop()![1].stamps;
+      try {
+        await projectManager.exportPages(['a', 'b'], pdf);
+        // Page 1 shows none, page 3 is not exported. Page 2 of this book is a left page.
+        const place = { edge: 'bottom', marginXMm: 8, marginYMm: 8 };
+        expect(stamps()).toEqual([{ id: 'b', png: [97, 98, 99], dpi: 72, align: 'left', ...place }]);
+        expect(ctx.fillText.mock.calls.map(([text]) => text)).toEqual(['8']);
+
+        await projectManager.exportPages(['a', 'b'], pdf, false);
+        expect(stamps()).toEqual([]);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it('fails instead of leaving the numbers out', async () => {
+      vi.stubGlobal('document', { createElement: () => ({ getContext: () => null }) });
+      try {
+        useProjectStore.setState({ project: { ...project('a'), pageNumbers: DEFAULT_PAGE_NUMBERS } });
+        expect(await projectManager.exportPages(['a'], pdf)).toBe(false);
+        expect(commands()).not.toContain('project_export');
+        expect(progress()).toBeNull();
+      } finally {
+        vi.unstubAllGlobals();
+      }
     });
 
     it('suggests a name and file type for each format', async () => {

@@ -7,6 +7,7 @@ import {
   Download,
   FileWarning,
   FolderOpen,
+  Hash,
   Plus,
   Ruler,
   Trash2,
@@ -267,6 +268,15 @@ export const PagesPanel: React.FC<PagesPanelProps> = React.memo(({ onOpenFile })
               <Ruler className="w-3 h-3" />
             </button>
           )}
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={() => uiStoreActions.setPageNumbersModalOpen(true)}
+            title={t('Page Numbers...')}
+            className={`${ICON_BUTTON} ${project.pageNumbers?.enabled ? 'text-ui-accent' : ''}`}
+          >
+            <Hash className="w-3 h-3" />
+          </button>
           <button
             type="button"
             disabled={isBusy}

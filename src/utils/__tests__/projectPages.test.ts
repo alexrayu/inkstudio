@@ -99,7 +99,7 @@ describe('project presets', () => {
 describe('findPageIndexOfDocument', () => {
   const project = {
     path: 'C:\\Art\\M\\M.inkproj',
-    title: 'M',
+    pageNumbers: null, title: 'M',
     layout: { facing: true, binding: 'left', startSide: 'right' } as ProjectLayout,
     page: {} as never,
     pages: [{ id: 'a', path: 'C:\\Art\\M\\pages\\page_001.ink', missing: false }],

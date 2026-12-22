@@ -17,10 +17,12 @@ import type {
   NewProjectOptions,
   PageExportOptions,
   PageExportProgress,
+  PageNumbers,
   ProjectLayout,
 } from '../types/project';
 import { getRememberedSaveDir, rememberSaveDir } from '../utils/fileSaveDialog';
 import { findOpenDocumentBySourcePath, normalizePathForComparison } from '../utils/osFileOpen';
+import { createNumberStamps } from '../utils/pageNumbers';
 import { saveRecentDocument } from '../utils/recentDocumentsManager';
 import { listVisiblePanelIds } from '../utils/workspacePresets';
 
@@ -157,7 +159,8 @@ async function writeExport(
   project: ComicProject,
   ids: string[],
   target: string,
-  options: PageExportOptions
+  options: PageExportOptions,
+  withNumbers: boolean
 ): Promise<string | null> {
   isExportCanceled = false;
   projectStoreActions.setExportProgress({ done: 0, total: ids.length });
@@ -169,7 +172,14 @@ async function writeExport(
       // A cancel sent before the export had started was not seen by it.
       if (isExportCanceled) sendExportCancel();
     });
-    return await call<string | null>('project_export', { path: project.path, ids, target, options });
+    const stamps = withNumbers ? createNumberStamps(project, ids) : [];
+    return await call<string | null>('project_export', {
+      path: project.path,
+      ids,
+      target,
+      options,
+      stamps,
+    });
   } finally {
     unlisten?.();
     projectStoreActions.setExportProgress(null);
@@ -375,7 +385,11 @@ export const projectManager = {
   },
 
   /** Exports pages as image files, CBZ or PDF. Returns whether the export was written. */
-  async exportPages(ids: string[], options: PageExportOptions): Promise<boolean> {
+  async exportPages(
+    ids: string[],
+    options: PageExportOptions,
+    withNumbers = true
+  ): Promise<boolean> {
     let written: string | null = null;
     const ok = await run(
       t('Could Not Export Pages'),
@@ -393,7 +407,7 @@ export const projectManager = {
           if (!confirmed || !(await savePages(project, unsaved))) return;
         }
         const target = await pickExportTarget(project, options);
-        if (target) written = await writeExport(project, ids, target, options);
+        if (target) written = await writeExport(project, ids, target, options, withNumbers);
       },
       t('The pages could not be exported.')
     );
@@ -432,6 +446,13 @@ export const projectManager = {
     return run(t('Could Not Change Page Layout'), async () => {
       const { path } = requireProject();
       applySnapshot(await call<ComicProject>('project_set_layout', { path, layout }));
+    });
+  },
+
+  setPageNumbers(numbers: PageNumbers): Promise<boolean> {
+    return run(t('Could Not Change Page Numbers'), async () => {
+      const { path } = requireProject();
+      applySnapshot(await call<ComicProject>('project_set_page_numbers', { path, numbers }));
     });
   },
 };

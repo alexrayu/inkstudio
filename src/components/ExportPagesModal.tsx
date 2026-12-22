@@ -39,6 +39,7 @@ const ExportPagesDialog: React.FC<ExportPagesModalProps & { project: ComicProjec
   const [image, setImage] = useState<PageExportOptions['image']>('png');
   const [quality, setQuality] = useState(DEFAULT_JPEG_QUALITY);
   const [crop, setCrop] = useState<ExportCrop>('paper');
+  const [withNumbers, setWithNumbers] = useState(true);
   const [isExporting, setIsExporting] = useState(false);
   const [isCanceling, setIsCanceling] = useState(false);
 
@@ -66,7 +67,8 @@ const ExportPagesDialog: React.FC<ExportPagesModalProps & { project: ComicProjec
     setIsCanceling(false);
     const exported = await projectManager.exportPages(
       chosen.map((p) => p.id),
-      { container, image, quality: quality / 100, crop }
+      { container, image, quality: quality / 100, crop },
+      withNumbers
     );
     if (exported) onClose();
     else setIsExporting(false);
@@ -221,6 +223,18 @@ const ExportPagesDialog: React.FC<ExportPagesModalProps & { project: ComicProjec
               ],
               setCrop
             )}
+
+          {project.pageNumbers?.enabled && (
+            <label className="flex items-center gap-2 text-[11px] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={withNumbers}
+                disabled={isExporting}
+                onChange={(e) => setWithNumbers(e.target.checked)}
+              />
+              {t('Page Numbers')}
+            </label>
+          )}
 
           {progress && (
             <div className="space-y-1" aria-live="polite">

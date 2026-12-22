@@ -30,6 +30,9 @@ const NewProjectModal = React.lazy(() =>
 const ExportPagesModal = React.lazy(() =>
   import('./ExportPagesModal').then((m) => ({ default: m.ExportPagesModal }))
 );
+const PageNumbersModal = React.lazy(() =>
+  import('./PageNumbersModal').then((m) => ({ default: m.PageNumbersModal }))
+);
 const NewCanvasModal = React.lazy(() =>
   import('./NewCanvasModal').then((m) => ({ default: m.NewCanvasModal }))
 );
@@ -251,6 +254,7 @@ export const ModalHost: React.FC<ModalHostProps> = React.memo(
     const isNewCanvasModalOpen = useUiStore((s) => s.isNewCanvasModalOpen);
     const isNewProjectModalOpen = useUiStore((s) => s.isNewProjectModalOpen);
     const isExportPagesModalOpen = useUiStore((s) => s.isExportPagesModalOpen);
+    const isPageNumbersModalOpen = useUiStore((s) => s.isPageNumbersModalOpen);
     const isCanvasTextureModalOpen = useUiStore((s) => s.isCanvasTextureModalOpen);
     const isResizeCanvasModalOpen = useUiStore((s) => s.isResizeCanvasModalOpen);
     const isSettingsModalOpen = useUiStore((s) => s.isSettingsModalOpen);
@@ -319,6 +323,12 @@ export const ModalHost: React.FC<ModalHostProps> = React.memo(
         {isExportPagesModalOpen && (
           <React.Suspense fallback={null}>
             <ExportPagesModal onClose={() => uiStoreActions.setExportPagesModalOpen(false)} />
+          </React.Suspense>
+        )}
+
+        {isPageNumbersModalOpen && (
+          <React.Suspense fallback={null}>
+            <PageNumbersModal onClose={() => uiStoreActions.setPageNumbersModalOpen(false)} />
           </React.Suspense>
         )}
 
