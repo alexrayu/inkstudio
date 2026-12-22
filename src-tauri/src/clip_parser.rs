@@ -1126,8 +1126,6 @@ fn extract_solid_fill_color(
     None
 }
 
-/// Parses a `.clip` / `.csp` / `.lip` file buffer natively using bundled rusqlite + flate2 + rayon,
-/// returning raw assembled layers ready for direct zero-copy hydration into `ink-engine`.
 /// Closed comic frame panel outline in canvas pixels, read from a frame folder's vector data.
 #[derive(Debug, Clone)]
 struct FramePanel {
@@ -1362,6 +1360,112 @@ fn frame_panels_to_comic_frames(
         .collect()
 }
 
+/// Text of a CSP text layer, read from `TextLayerString` and `TextLayerAttributes`.
+#[derive(Debug, Clone)]
+struct CspText {
+    text: String,
+    font_name: Option<String>,
+    size_pt: Option<f64>,
+    /// Text box top-left in canvas pixels.
+    left: i32,
+    top: i32,
+    /// Offscreen holding CSP's own rendering of the text box.
+    image_offscreen: Option<i64>,
+}
+
+/// Reads a CSP text layer. `TextLayerAttributes` is a little-endian list of
+/// `[u32 id][u32 size][payload]` records. Ids used: 0x1f font name, 0x20 size (pt x 100),
+/// 0x2a text box (i32 left, top, right, bottom), 0x32 rendered image offscreen.
+fn parse_csp_text_layer(row: &SqlRow) -> Option<CspText> {
+    let text = get_str(row, &["TextLayerString"], "")
+        .replace("\r\n", "\n")
+        .replace('\r', "\n");
+    let attrs = get_bytes(row, &["TextLayerAttributes"])?;
+    if text.trim().is_empty() {
+        return None;
+    }
+    let le_u32 = |b: &[u8], o: usize| {
+        b.get(o..o + 4)
+            .map(|s| u32::from_le_bytes(s.try_into().unwrap()))
+    };
+
+    let mut font_name = None;
+    let mut size_pt = None;
+    let mut bounds = None;
+    let mut image_offscreen = None;
+    let mut off = 0usize;
+    while let (Some(id), Some(size)) = (le_u32(attrs, off), le_u32(attrs, off + 4)) {
+        let Some(data) = attrs.get(off + 8..off + 8 + size as usize) else {
+            break;
+        };
+        let i32_at = |o: usize| le_u32(data, o).map(|v| v as i32);
+        match id {
+            0x1f => {
+                let name = String::from_utf8_lossy(data)
+                    .trim_end_matches('\0')
+                    .trim()
+                    .to_string();
+                font_name = (!name.is_empty()).then_some(name);
+            }
+            0x20 => size_pt = i32_at(0).filter(|&v| v > 0).map(|v| v as f64 / 100.0),
+            0x2a => {
+                if let (Some(l), Some(t)) = (i32_at(0), i32_at(4)) {
+                    bounds = Some((l, t));
+                }
+            }
+            0x32 => image_offscreen = i32_at(0).filter(|&v| v > 0).map(i64::from),
+            _ => {}
+        }
+        off += 8 + size as usize;
+    }
+
+    let (left, top) = bounds?;
+    Some(CspText {
+        text,
+        font_name,
+        size_pt,
+        left,
+        top,
+        image_offscreen,
+    })
+}
+
+/// Builds the app's `TextLayerData` (src/types/editor.ts) for an imported CSP text. The CSP font
+/// leads the family list; the system default font takes over where it is not installed. The text
+/// color is not decoded yet: black, as CSP renders monochrome text.
+fn csp_text_to_text_data(t: &CspText, dpi: u32) -> serde_json::Value {
+    let family = t
+        .font_name
+        .as_deref()
+        .map(|n| {
+            n.strip_suffix(" Regular")
+                .unwrap_or(n)
+                .replace(['\'', '"'], "")
+        })
+        .filter(|n| !n.is_empty());
+    let font_family = match family {
+        Some(f) => format!("'{}', system-ui, sans-serif", f),
+        None => "system-ui, sans-serif".to_string(),
+    };
+    serde_json::json!({
+        "text": t.text,
+        "fontFamily": font_family,
+        "fontSize": t.size_pt.map_or(36.0, |pt| pt * dpi as f64 / 72.0),
+        "bold": false,
+        "italic": false,
+        "align": "left",
+        "outline": false,
+        "outlineColor": "#000000",
+        "outlineWidth": 3,
+        "color": "#000000",
+        "writingMode": "horizontal-tb",
+        "x": t.left,
+        "y": t.top,
+    })
+}
+
+/// Parses a `.clip` / `.csp` / `.lip` file buffer natively using bundled rusqlite + flate2 + rayon,
+/// returning raw assembled layers ready for direct zero-copy hydration into `ink-engine`.
 pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocumentAssembled, String> {
     let chunks = parse_csp_chunks(bytes);
     let sqlite_data = find_sqlite_data(&chunks, bytes).ok_or_else(|| {
@@ -1646,6 +1750,7 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
         native_frames: bool,
         /// The panel interiors replace a CSP mask without usable pixels.
         vector_mask: bool,
+        text: Option<CspText>,
     }
 
     let resolve_render_offscreen = |row: &SqlRow, main_id: i64| -> Option<OffscreenRecord> {
@@ -1716,6 +1821,7 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
         layer_row_by_id: &HashMap<i64, &'a SqlRow>,
         exta_chunks: &HashMap<String, &'a [u8]>,
         frame_vectors: &'a HashMap<i64, Vec<FramePanel>>,
+        offscreen_by_id: &HashMap<i64, OffscreenRecord>,
         resolve_render: &dyn Fn(&SqlRow, i64) -> Option<OffscreenRecord>,
         resolve_mipmap: &dyn Fn(i64) -> Option<OffscreenRecord>,
     ) {
@@ -1760,7 +1866,20 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
             + get_f64(row, &["LayerMaskOffscrOffsetY"], 0.0))
         .round() as i32;
 
-        let render_offscreen = resolve_render(row, main_id);
+        // Text layers take their initial pixels from CSP's own rendering of the text box
+        let text = parse_csp_text_layer(row).map(|mut t| {
+            t.left += base_ox.round() as i32;
+            t.top += base_oy.round() as i32;
+            t
+        });
+        let text_image = text
+            .as_ref()
+            .and_then(|t| offscreen_by_id.get(&t.image_offscreen?))
+            .filter(|o| exta_chunks.contains_key(&o.block_data_id));
+        let (render_offscreen, offset_x, offset_y) = match (&text, text_image) {
+            (Some(t), Some(img)) => (Some(img.clone()), t.left, t.top),
+            _ => (resolve_render(row, main_id), offset_x, offset_y),
+        };
         let comic_frame_mm = get_i64(row, &["ComicFrameLineMipmap"], 0);
         let comic_frame_offscreen = resolve_mipmap(comic_frame_mm).filter(|off| {
             !off.block_data_id.is_empty()
@@ -1773,7 +1892,8 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
 
         let blend_mode = map_csp_blend_mode(composite_val).to_string();
         let opacity = (raw_opacity / 256.0).clamp(0.0, 1.0) as f32;
-        let visible = (vis_val & 1) != 0;
+        // CSP does not draw the Story Information layer (type 800) on the page
+        let visible = (vis_val & 1) != 0 && layer_type != 800;
         let locked = (lock_val & 1) != 0;
         let alpha_locked = (lock_val & 16) != 0
             || get_i64(row, &["LayerLockTransparentPixel", "LayerAlphaLock"], 0) != 0;
@@ -1861,6 +1981,7 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
                     frame_origin: (base_ox, base_oy),
                     native_frames: false,
                     vector_mask: false,
+                    text: None,
                 });
             }
         }
@@ -1900,6 +2021,7 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
             frame_origin: (base_ox, base_oy),
             native_frames,
             vector_mask,
+            text,
         });
 
         if is_folder && first_child_id > 0 {
@@ -1918,6 +2040,7 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
                     layer_row_by_id,
                     exta_chunks,
                     frame_vectors,
+                    offscreen_by_id,
                     resolve_render,
                     resolve_mipmap,
                 );
@@ -1974,6 +2097,7 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
                     &layer_row_by_id,
                     &exta_chunks,
                     &frame_vectors,
+                    &offscreen_by_id,
                     &resolve_render_offscreen,
                     &resolve_mipmap_to_offscreen,
                 );
@@ -2001,6 +2125,7 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
                 &layer_row_by_id,
                 &exta_chunks,
                 &frame_vectors,
+                &offscreen_by_id,
                 &resolve_render_offscreen,
                 &resolve_mipmap_to_offscreen,
             );
@@ -2125,6 +2250,7 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
                     layer_sub_color: None,
                     tiles: Vec::new(),
                     mask,
+                    text_data: None,
                 };
             }
 
@@ -2254,7 +2380,10 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
                 .map(|((tx, ty), rgba)| RawTile { tx, ty, rgba })
                 .collect();
 
-            let solid_fill_hex = if tiles.is_empty() && !plan.is_frame_border_overlay {
+            let solid_fill_hex = if tiles.is_empty()
+                && !plan.is_frame_border_overlay
+                && plan.text.is_none()
+            {
                 extract_solid_fill_color(
                     plan.row,
                     attr.as_ref(),
@@ -2296,9 +2425,10 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
             };
 
             AssembledLayer {
+                layer_type: if plan.text.is_some() { "text" } else { "raster" }.to_string(),
+                text_data: plan.text.as_ref().map(|t| csp_text_to_text_data(t, dpi)),
                 id: plan.id,
                 name: plan.name,
-                layer_type: "raster".to_string(),
                 visible: plan.visible,
                 opacity: plan.opacity,
                 blend_mode: plan.blend_mode,
@@ -6729,6 +6859,113 @@ pub(crate) mod tests {
         let mask = doc.layers[1].mask.as_ref().unwrap();
         assert_eq!(mask.gray[120 * 512 + 200], 255);
         assert_eq!(mask.gray[20 * 512 + 50], 0);
+    }
+
+    /// CSP `TextLayerAttributes`: little-endian `[u32 id][u32 size][payload]` records.
+    fn build_text_attributes(
+        font: &str,
+        size_x100: i32,
+        bounds: [i32; 4],
+        image_offscreen: i32,
+    ) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut rec = |id: u32, data: &[u8]| {
+            out.extend_from_slice(&id.to_le_bytes());
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(data);
+        };
+        rec(0x0b, &[0u8; 34]);
+        rec(0x1f, font.as_bytes());
+        rec(0x20, &size_x100.to_le_bytes());
+        rec(
+            0x2a,
+            &bounds
+                .iter()
+                .flat_map(|v| v.to_le_bytes())
+                .collect::<Vec<_>>(),
+        );
+        rec(0x32, &image_offscreen.to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn test_text_layers_import_as_native_text_with_csp_rendering() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "
+            CREATE TABLE Canvas (
+                CanvasWidth REAL, CanvasHeight REAL, CanvasResolution REAL,
+                CanvasUnit INTEGER, CanvasRootFolder INTEGER
+            );
+            CREATE TABLE Layer (
+                MainId INTEGER, LayerName TEXT, LayerFolder INTEGER, LayerFirstChildIndex INTEGER,
+                LayerNextIndex INTEGER, LayerType INTEGER, LayerVisibility INTEGER,
+                LayerColorTypeIndex INTEGER, LayerColorTypeBlackChecked INTEGER,
+                LayerColorTypeWhiteChecked INTEGER, TextLayerString BLOB, TextLayerAttributes BLOB
+            );
+            CREATE TABLE Offscreen (MainId INTEGER, LayerId INTEGER, BlockData TEXT, Attribute BLOB);
+            INSERT INTO Canvas VALUES (512, 256, 600.0, 0, 1);
+            INSERT INTO Layer VALUES (1, '', 1, 3, 0, 256, 1, NULL, NULL, NULL, NULL, NULL);
+            ",
+        )
+        .unwrap();
+        let speech = build_text_attributes("Test Comic Regular", 1200, [100, 40, 164, 72], 2000);
+        let story = build_text_attributes("Tahoma Regular", 600, [10, 200, 74, 232], 3000);
+        conn.execute(
+            "INSERT INTO Layer VALUES (3, 'Speech', 0, 0, 4, 0, 1, 2, 1, 1, CAST('Hi\r\nthere' AS BLOB), ?1)",
+            rusqlite::params![speech.as_slice()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO Layer VALUES (4, 'Story', 0, 0, 0, 800, 1, 2, 1, 1, CAST('Page 1' AS BLOB), ?1)",
+            rusqlite::params![story.as_slice()],
+        )
+        .unwrap();
+        let attr = build_real_csp_offscreen_attribute(64, 32, 1, false, 0, &[]);
+        for (id, layer, ext) in [(2000, 3, "ext_speech"), (3000, 4, "ext_story")] {
+            conn.execute(
+                "INSERT INTO Offscreen VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![id, layer, ext, attr.as_slice()],
+            )
+            .unwrap();
+        }
+        let sqlite_bytes = conn.serialize(DatabaseName::Main).unwrap().to_vec();
+
+        // 1-plane 1-bit ink tile: pixel (0, 0) of the text box inked
+        let mut ink = vec![0u8; 8192];
+        ink[0] = 0x80;
+        let mut clip = Vec::new();
+        clip.extend_from_slice(b"CSFCHUNK");
+        clip.extend_from_slice(&[0u8; 16]);
+        clip.extend_from_slice(&build_exta("ext_speech", &build_block_payload(&ink)));
+        clip.extend_from_slice(&build_exta("ext_story", &build_block_payload(&ink)));
+        clip.extend_from_slice(&build_chunk(b"SQLi", &sqlite_bytes));
+        clip.extend_from_slice(&build_chunk(b"Foot", &[]));
+
+        let doc = parse_clip_assembled(&clip).expect("parse_clip_assembled failed");
+        let speech = doc.layers.iter().find(|l| l.name == "Speech").unwrap();
+        assert_eq!(speech.layer_type, "text");
+        assert!(speech.visible);
+        let td = speech.text_data.as_ref().unwrap();
+        assert_eq!(td["text"], "Hi\nthere");
+        assert_eq!(td["fontFamily"], "'Test Comic', system-ui, sans-serif");
+        assert_eq!(td["fontSize"], 100.0); // 12 pt at 600 dpi
+        assert_eq!((td["x"].clone(), td["y"].clone()), (100.into(), 40.into()));
+        assert_eq!(td["color"], "#000000");
+
+        // CSP's rendering lands at the text box origin
+        let tile = speech
+            .tiles
+            .iter()
+            .find(|t| (t.tx, t.ty) == (0, 0))
+            .unwrap();
+        let i = (40 * TILE_SIZE + 100) * 4;
+        assert_eq!(&tile.rgba[i..i + 4], &[0, 0, 0, 255]);
+
+        // Story Information text is kept but hidden, as CSP does not draw it on the page
+        let story = doc.layers.iter().find(|l| l.name == "Story").unwrap();
+        assert_eq!(story.layer_type, "text");
+        assert!(!story.visible);
     }
 
     #[test]

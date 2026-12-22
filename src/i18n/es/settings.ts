@@ -644,6 +644,8 @@ export const ES_SETTINGS: TranslationDictionary = {
   'Section titles': 'Títulos de sección',
   'Hints and captions': 'Sugerencias y leyendas',
   'Toolbar and panel icons': 'Iconos de la barra de herramientas y de los paneles',
+  'Dialog Icons': 'Iconos de diálogos',
+  'Icons in dialogs and prompts': 'Iconos en diálogos y avisos',
   'Selection and highlights': 'Selección y resaltados',
   'Panel and control outlines': 'Contornos de paneles y controles',
   'Keyboard focus outline': 'Contorno de enfoque del teclado',

@@ -10,8 +10,8 @@ import {
 } from '../../types/editor';
 import { divideFramesInFolder, Point2D } from '../../utils/frameEngine';
 import {
-  duplicateNativeLayer,
   syncNativeLayers,
+  updateNativeLayer,
 } from '../../utils/nativeEngineBridge';
 import { syncVectorObjectLayerToGrid } from '../../utils/vectorLayerRenderer';
 import {
@@ -34,6 +34,17 @@ export interface DivideFrameFolderActionResult {
   divided: boolean;
   layerTreeDelta?: LayerTreeDelta;
   tileDeltas?: TileDelta[];
+}
+
+export interface FrameFolderUpdate {
+  folderId: string;
+  frames: ComicFrame[];
+}
+
+export interface UpdateFrameFoldersOptions {
+  historyLabel: string;
+  /** Merges consecutive updates with the same key into one undo step. */
+  coalesceKey?: string;
 }
 
 export function useLayerSpecialLayers(
@@ -142,7 +153,8 @@ export function useLayerSpecialLayers(
     (
       frames: ComicFrame[],
       customName?: string,
-      addInitialChildLayer = true
+      addInitialChildLayer = true,
+      historyLabel?: string
     ): CreateFrameFolderResult => {
       const beforeLayers = layersRef.current;
       const beforeActiveLayerId = activeLayerIdRef.current;
@@ -245,7 +257,10 @@ export function useLayerSpecialLayers(
 
       const docId = activeSessionIdRef.current;
       if (docId) {
-        void syncNativeLayers(docId, syncNext, afterActiveLayerId);
+        void syncNativeLayers(docId, syncNext, afterActiveLayerId, {
+          recordHistory: Boolean(historyLabel),
+          historyLabel,
+        });
       }
 
       const layerTreeDelta: LayerTreeDelta = {
@@ -267,7 +282,8 @@ export function useLayerSpecialLayers(
       cutStart: Point2D,
       cutEnd: Point2D,
       dpi = 600,
-      mode: FrameDivideMode = 'same-folder'
+      mode: FrameDivideMode = 'same-folder',
+      historyLabel?: string
     ): DivideFrameFolderActionResult => {
       const current = layersRef.current;
       const folderIdx = current.findIndex((l) => l.id === folderId && l.type === 'frame-folder');
@@ -282,6 +298,7 @@ export function useLayerSpecialLayers(
       const beforeFrames = cloneComicFrames(frames);
       const currentActiveId = activeLayerIdRef.current;
       const docId = activeSessionIdRef.current;
+      const historyOptions = { recordHistory: Boolean(historyLabel), historyLabel };
 
       if (mode === 'same-folder' || result.folderGroups.length < 2) {
         const nextFrames = result.frames.map((f) => ({ ...f, layerId: folder.id }));
@@ -291,7 +308,7 @@ export function useLayerSpecialLayers(
         layersRef.current = syncNext;
         setLayers(syncNext);
         if (docId) {
-          void syncNativeLayers(docId, syncNext, currentActiveId);
+          void syncNativeLayers(docId, syncNext, currentActiveId, historyOptions);
         }
         return {
           divided: true,
@@ -325,10 +342,10 @@ export function useLayerSpecialLayers(
       };
 
       const directChildren = current.filter((l) => l.parentId === folder.id);
-      const dupPairs: Array<{ srcId: string; dstId: string }> = [];
+      const duplicates: Array<[string, string]> = [];
       const clonedChildren: LayerItem[] = directChildren.map((child) => {
         const cloneId = `${child.type}-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
-        dupPairs.push({ srcId: child.id, dstId: cloneId });
+        duplicates.push([child.id, cloneId]);
         return {
           ...child,
           id: cloneId,
@@ -347,12 +364,7 @@ export function useLayerSpecialLayers(
       setLayers(syncNext);
 
       if (docId) {
-        void (async () => {
-          for (const pair of dupPairs) {
-            await duplicateNativeLayer(docId, pair.srcId, pair.dstId, false);
-          }
-          await syncNativeLayers(docId, syncNext, currentActiveId);
-        })();
+        void syncNativeLayers(docId, syncNext, currentActiveId, { ...historyOptions, duplicates });
       }
 
       return {
@@ -372,6 +384,39 @@ export function useLayerSpecialLayers(
           afterActiveLayerId: currentActiveId,
         },
       };
+    },
+    [activeLayerIdRef, activeSessionIdRef, layersRef, setLayers]
+  );
+
+  // Replaces the panels of one or more frame folders as a single undo step
+  const updateFrameFolders = useCallback(
+    (updates: FrameFolderUpdate[], options: UpdateFrameFoldersOptions): boolean => {
+      const byId = new Map(updates.map((u) => [u.folderId, u.frames]));
+      const current = layersRef.current;
+      if (!current.some((l) => l.type === 'frame-folder' && byId.has(l.id))) return false;
+      const next = current.map((l) => {
+        const frames = l.type === 'frame-folder' ? byId.get(l.id) : undefined;
+        return frames ? { ...l, comicFrames: cloneComicFrames(frames) } : l;
+      });
+      layersRef.current = next;
+      setLayers(next);
+
+      const docId = activeSessionIdRef.current;
+      if (!docId) return true;
+      if (updates.length === 1) {
+        void updateNativeLayer(docId, updates[0].folderId, {
+          comicFrames: updates[0].frames,
+          recordHistory: true,
+          historyLabel: options.historyLabel,
+          coalesceKey: options.coalesceKey,
+        });
+      } else {
+        void syncNativeLayers(docId, next, activeLayerIdRef.current, {
+          recordHistory: true,
+          historyLabel: options.historyLabel,
+        });
+      }
+      return true;
     },
     [activeLayerIdRef, activeSessionIdRef, layersRef, setLayers]
   );
@@ -450,6 +495,7 @@ export function useLayerSpecialLayers(
     upsertTextLayer,
     createFrameFolder,
     divideFrameFolder,
+    updateFrameFolders,
     applyLayerTreeDelta,
     rasterizeLayer,
   };

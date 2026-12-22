@@ -341,6 +341,10 @@ pub fn hydrate_assembled_document(
                 meta.layer_type = LayerType::FrameFolder;
                 meta.comic_frames = al.comic_frames.clone();
             }
+            if al.layer_type == "text" {
+                meta.layer_type = LayerType::Text;
+                meta.text_data = al.text_data.clone();
+            }
             meta.visible = al.visible;
             meta.opacity = al.opacity.clamp(0.0, 1.0);
             meta.blend_mode = parse_blend_mode_str(&al.blend_mode);
@@ -803,12 +807,15 @@ pub fn update_layer(
     Ok(snap)
 }
 
+/// Replaces the layer tree. `duplicates` lists `(source, new id)` layers whose pixels are copied
+/// in the same undo step.
 pub fn sync_layers(
     doc_id: &str,
     layers: Vec<LayerNodeMeta>,
     active_layer_id: Option<String>,
     record_history: bool,
     history_label: Option<String>,
+    duplicates: &[(String, String)],
 ) -> Result<DocumentMetaSnapshot, String> {
     native_engine::barrier_flush_active_stroke(true);
     let docs = documents_handle();
@@ -817,6 +824,9 @@ pub fn sync_layers(
         let doc = mgr
             .get_document_mut(doc_id)
             .ok_or_else(|| format!("Document not found: {doc_id}"))?;
+        if let Some((src, _)) = duplicates.iter().find(|(src, _)| doc.layer(src).is_none()) {
+            return Err(format!("Source layer not found: {src}"));
+        }
         let before_layers = if record_history {
             Some(doc.layers.iter().map(|l| l.meta.clone()).collect::<Vec<_>>())
         } else {
@@ -838,8 +848,16 @@ pub fn sync_layers(
         } else {
             Vec::new()
         };
+        // Copied after the "before" snapshot, so undo removes the copies again
+        for (src, dst) in duplicates {
+            doc.duplicate_layer(src, dst.clone(), false)?;
+        }
         doc.sync_layers_metadata(layers, active_layer_id);
         if let Some(bl) = before_layers {
+            let after_grids = duplicates
+                .iter()
+                .filter_map(|(_, dst)| Some((dst.clone(), doc.layer(dst)?.grid.clone_cow())))
+                .collect();
             let target_id = doc.active_layer_id.clone();
             doc.record_tree_history(
                 "layer",
@@ -848,7 +866,7 @@ pub fn sync_layers(
                 bl,
                 before_active,
                 before_grids,
-                Vec::new(),
+                after_grids,
                 Vec::new(),
                 None,
             );
@@ -2032,6 +2050,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn test_sync_layers_with_duplicates_is_one_undo_step() {
+        let doc_id = "doc-sync-duplicates";
+        let mut art = LayerNode {
+            meta: LayerNodeMeta::new_raster("art", "Art"),
+            grid: SparseLayerGrid::new(TileFormat::Color32Bit),
+        };
+        art.grid.fill_solid_layer(64, 64, [255, 0, 0, 255]);
+        let dims = CanvasDimensions { width: 64, height: 64, dpi: 72 };
+        let doc = Document::from_layers(
+            doc_id,
+            "Split",
+            dims,
+            CanvasColorMode::Color,
+            vec![art],
+            Some("art".to_string()),
+            20,
+        );
+        let docs = documents_handle();
+        docs.write().insert_and_activate(doc);
+
+        let metas = vec![
+            LayerNodeMeta::new_raster("art-b", "Art"),
+            LayerNodeMeta::new_raster("art", "Art"),
+        ];
+        let pair = ("art".to_string(), "art-b".to_string());
+        sync_layers(doc_id, metas, Some("art".to_string()), true, Some("Split".to_string()), &[pair])
+            .expect("sync_layers failed");
+        let layers = || {
+            let mgr = docs.read();
+            let doc = mgr.get_document(doc_id).unwrap();
+            doc.layers.iter().map(|l| (l.meta.id.clone(), l.grid.tiles.len())).collect::<Vec<_>>()
+        };
+        let split = layers();
+        assert_eq!(split.len(), 2);
+        assert!(split[0].1 > 0, "the copy carries the source pixels");
+
+        undo(doc_id).expect("undo failed");
+        assert_eq!(layers(), vec![split[1].clone()]);
+        redo(doc_id).expect("redo failed");
+        assert_eq!(layers(), split);
+        close_document(doc_id);
+    }
+
+    #[test]
     fn test_tauri_scratch_disk_backend_in_process_roundtrip() {
         let backend = TauriScratchDiskBackend;
         let session = format!(
@@ -2445,6 +2507,7 @@ mod tests {
                 tiles: Vec::new(),
                 mask: None,
                 comic_frames: Some(vec![frame.clone()]),
+                text_data: None,
             }],
         };
 
@@ -2452,6 +2515,56 @@ mod tests {
         let layer = doc.layer("csp-frames").expect("frame folder");
         assert_eq!(layer.meta.layer_type, LayerType::FrameFolder);
         assert_eq!(layer.meta.comic_frames, Some(vec![frame]));
+    }
+
+    #[test]
+    fn test_hydrate_text_layer_keeps_type_text_data_and_pixels() {
+        use crate::doc_wire::{AssembledLayer, ParsedDocumentAssembled, RawTile, BYTES_32BIT};
+
+        let mut rgba = vec![0u8; BYTES_32BIT];
+        rgba[0..4].copy_from_slice(&[0, 0, 0, 255]);
+        let text_data = serde_json::json!({ "text": "Hi", "fontSize": 100.0, "x": 0, "y": 0 });
+        let parsed = ParsedDocumentAssembled {
+            width: 256,
+            height: 256,
+            dpi: 600,
+            color_mode: "color".to_string(),
+            preview: None,
+            layers: vec![AssembledLayer {
+                id: "csp-text".to_string(),
+                name: "Speech".to_string(),
+                layer_type: "text".to_string(),
+                visible: true,
+                opacity: 1.0,
+                blend_mode: "normal".to_string(),
+                locked: false,
+                alpha_locked: false,
+                clipped: false,
+                collapsed: false,
+                parent_id: None,
+                solid_fill_hex: None,
+                expression_color: None,
+                mono_express_black: None,
+                mono_express_white: None,
+                layer_color_enabled: None,
+                layer_color: None,
+                layer_sub_color: None,
+                tiles: vec![RawTile { tx: 0, ty: 0, rgba }],
+                mask: None,
+                comic_frames: None,
+                text_data: Some(text_data.clone()),
+            }],
+        };
+
+        let (doc, _) = hydrate_assembled_document(parsed, "doc-clip-text", "test.clip", 50);
+        let layer = doc.layer("csp-text").expect("text layer");
+        assert_eq!(layer.meta.layer_type, LayerType::Text);
+        assert_eq!(layer.meta.text_data, Some(text_data));
+        let px = layer
+            .grid
+            .read_rgba8_rect(RectI32::new(0, 0, 1, 1), false, None)
+            .unwrap();
+        assert_eq!(&px[0..4], &[0, 0, 0, 255]);
     }
 
     #[test]
@@ -2505,6 +2618,7 @@ mod tests {
                     }],
                     mask: None,
                     comic_frames: None,
+                    text_data: None,
                 },
                 AssembledLayer {
                     id: "csp-mono".to_string(),
@@ -2532,6 +2646,7 @@ mod tests {
                     }],
                     mask: None,
                     comic_frames: None,
+                    text_data: None,
                 },
             ],
         };

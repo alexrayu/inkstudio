@@ -179,6 +179,19 @@ export interface FrameDragPreview {
   end: Point2D;
 }
 
+/**
+ * The fill preview is drawn above every layer, so it takes the active layer's opacity to match
+ * what the commit will look like. The erase preview keeps the tool opacity.
+ */
+export function lassoPreviewOpacity(
+  toolOpacity: number | undefined,
+  layerOpacity: number | undefined,
+  isErase: boolean
+): number {
+  const tool = Math.max(0, Math.min(1, toolOpacity ?? 1));
+  return isErase ? tool : tool * Math.max(0, Math.min(1, layerOpacity ?? 1));
+}
+
 export interface LassoFillPreview {
   points: Point2D[];
   color: string;
@@ -206,14 +219,16 @@ export interface UseShapeAndFillToolsParams {
   createFrameFolder: (
     frames: ComicFrame[],
     customName?: string,
-    addInitialChildLayer?: boolean
+    addInitialChildLayer?: boolean,
+    historyLabel?: string
   ) => { folder: LayerItem; childLayer: LayerItem | null; layerTreeDelta: LayerTreeDelta };
   divideFrameFolder: (
     folderId: string,
     cutStart: Point2D,
     cutEnd: Point2D,
     dpi?: number,
-    mode?: FrameDivideMode
+    mode?: FrameDivideMode,
+    historyLabel?: string
   ) => { divided: boolean; layerTreeDelta?: LayerTreeDelta; tileDeltas?: TileDelta[] };
   deleteLayer?: (id: string) => void;
   updateLayerThumbnail: (layerId: string, immediate?: boolean) => void;
@@ -341,6 +356,7 @@ export function useShapeAndFillTools({
   const activeLayerIdRef = useRef<string>(activeLayerId);
   activeLayerIdRef.current = activeLayerId;
   const lassoFillPointsRef = useRef<Array<{ x: number; y: number }>>([]);
+  const lassoFillLayerOpacityRef = useRef(1);
   const activeSmartFillModeRef = useRef<
     'lasso' | 'lasso-erase' | 'enclose-and-fill' | 'paint-unfilled' | null
   >(null);
@@ -1098,10 +1114,11 @@ export function useShapeAndFillTools({
           }
           activeSmartFillModeRef.current = fillSettings.method;
           lassoFillPointsRef.current = [pt];
+          lassoFillLayerOpacityRef.current = activeLayer.opacity;
           setLassoFillPreview({
             points: [pt],
             color: primaryColor,
-            opacity: Math.max(0, Math.min(1, fillSettings.opacity ?? 1)),
+            opacity: lassoPreviewOpacity(fillSettings.opacity, activeLayer.opacity, isEraseMode),
             isTransparentInk: isEraseMode,
             mode: fillSettings.method,
             brushSize:
@@ -1156,6 +1173,8 @@ export function useShapeAndFillTools({
           // Ignore
         }
         const mode = useToolStore.getState().frameSettings.mode ?? 'create';
+        // Edit mode is handled by useFrameEditTool
+        if (mode === 'edit') return true;
         frameStartRef.current = pt;
         setFrameDragPreview({ mode, start: pt, end: pt });
         return true;
@@ -1289,6 +1308,7 @@ export function useShapeAndFillTools({
 
       if (tool === 'frame' && frameStartRef.current) {
         const mode = useToolStore.getState().frameSettings.mode ?? 'create';
+        if (mode === 'edit') return true;
         const endPt = getCanvasCoords(e);
         scheduleDragPreviewFlush(() => {
           if (!frameStartRef.current) return;
@@ -1335,11 +1355,16 @@ export function useShapeAndFillTools({
             const curPts = lassoFillPointsRef.current;
             if (curPts.length === 0) return;
             const ts = useToolStore.getState();
+            const isErase = method === 'lasso-erase' || ts.isTransparentColor;
             setLassoFillPreview({
               points: [...curPts],
               color: ts.primaryColor,
-              opacity: Math.max(0, Math.min(1, ts.fillSettings.opacity ?? 1)),
-              isTransparentInk: method === 'lasso-erase' || ts.isTransparentColor,
+              opacity: lassoPreviewOpacity(
+                ts.fillSettings.opacity,
+                lassoFillLayerOpacityRef.current,
+                isErase
+              ),
+              isTransparentInk: isErase,
               mode: method,
               brushSize:
                 method === 'paint-unfilled'
@@ -1640,12 +1665,14 @@ export function useShapeAndFillTools({
             return true;
           }
           const divideMode = frameSettings.divideMode ?? 'same-folder';
+          const divideLabel =
+            divideMode === 'split-folders' ? t('Divide Frame Folder') : t('Divide Frame Border');
           flushPendingHistoryTasks?.();
-          const res = divideFrameFolder(targetFolder.id, s, pt, dpi, divideMode);
+          const res = divideFrameFolder(targetFolder.id, s, pt, dpi, divideMode, divideLabel);
           if (res.divided) {
             pushHistoryStep(
               'frame',
-              divideMode === 'split-folders' ? t('Divide Frame Folder') : t('Divide Frame Border'),
+              divideLabel,
               null,
               null,
               targetFolder.id,
@@ -1694,7 +1721,12 @@ export function useShapeAndFillTools({
             fillColor: frameSettings.fillColor || '#ffffff',
             strokeColor: frameSettings.strokeColor || primaryColor || '#000000',
           });
-          const { folder, layerTreeDelta } = createFrameFolder([rectFrame], undefined, true);
+          const { folder, layerTreeDelta } = createFrameFolder(
+            [rectFrame],
+            undefined,
+            true,
+            t('Create Frame Folder')
+          );
           pushHistoryStep(
             'frame',
             t('Create Frame Folder'),

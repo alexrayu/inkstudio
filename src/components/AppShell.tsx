@@ -31,6 +31,7 @@ import {
 } from '../hooks/drawing/useShapeAndFillTools';
 import { extractPersistableTextStyle } from '../utils/textSettings';
 import type { GradientMeshMarqueeRect } from '../hooks/drawing/useGradientTool';
+import type { FrameEditOverlay } from '../utils/frameEditGeometry';
 import { AutoAction } from '../utils/autoActionEngine';
 import {
   ExternalFileDropPayloadKind,
@@ -199,6 +200,7 @@ interface CanvasAreaContainerProps {
   onDeleteText?: () => void;
   onInsertRasterLayer: (layer: LayerItem, canvas: HTMLCanvasElement) => void;
   frameDragPreview?: FrameDragPreview | null;
+  frameEditOverlay?: FrameEditOverlay | null;
   shapeDragPreview?: ShapeDragPreview | null;
   quickShapePreview?: QuickShapePreviewState | null;
   lassoFillPreview?: LassoFillPreview | null;
@@ -402,6 +404,7 @@ const CanvasAreaContainer: React.FC<CanvasAreaContainerProps> = React.memo((prop
       onClose3DLayer={handleClose3DLayer}
       onInsertRasterLayer={props.onInsertRasterLayer}
       frameDragPreview={props.frameDragPreview}
+      frameEditOverlay={props.frameEditOverlay}
       shapeDragPreview={props.shapeDragPreview}
       quickShapePreview={props.quickShapePreview}
       lassoFillPreview={props.lassoFillPreview}
