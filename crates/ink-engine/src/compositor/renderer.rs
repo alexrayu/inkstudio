@@ -7199,7 +7199,10 @@ fn render_frame_folder_node(
         );
     }
 
-    // 4. Crisp mitered comic frame borders ON TOP of clipped children
+    // 4. Crisp mitered comic frame borders ON TOP of clipped children. Polygons are rasterized
+    // without anti-aliasing, so a border thinner than one viewport pixel can miss every pixel
+    // center: draw it one pixel wide and carry its real coverage in the alpha instead.
+    let min_border_doc = 1.0 / (ctx.view.camera.zoom * ctx.view.dpr).max(1e-6);
     for frame in frames {
         if frame.border_width > 0.0 && frame.polygon.len() >= 3 {
             let stroke_rgb = frame
@@ -7207,8 +7210,10 @@ fn render_frame_folder_node(
                 .as_deref()
                 .map(|hex| hex_to_rgb_f32(hex, [0.0, 0.0, 0.0]))
                 .unwrap_or([0.0, 0.0, 0.0]);
+            let draw_width = frame.border_width.max(min_border_doc);
+            let coverage = frame.border_width / draw_width;
             let verts: Vec<FramePolyVertex> =
-                build_frame_border_triangles(&frame.polygon, frame.border_width, 4.0)
+                build_frame_border_triangles(&frame.polygon, draw_width, 4.0)
                     .into_iter()
                     .map(|doc_pos| FramePolyVertex { doc_pos })
                     .collect();
@@ -7218,7 +7223,7 @@ fn render_frame_folder_node(
                     encoder,
                     render_target,
                     &verts,
-                    [stroke_rgb[0], stroke_rgb[1], stroke_rgb[2], 1.0],
+                    [stroke_rgb[0], stroke_rgb[1], stroke_rgb[2], coverage],
                     scissor,
                 );
             }
