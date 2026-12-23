@@ -11,7 +11,9 @@
 - Line art brushes whose size follows pen pressure now start and end in a natural sharp point, with no blob where the pen touches down and no blunt cap where it lifts. Brushes with their own `Starting` / `Ending` taper keep using theirs
 - Collaborators' strokes now appear live while they are still drawing them, with their brush tip, size, opacity, eraser, and symmetry, on the correct layer, and turn into the final stroke without a flash
 - Added `Lasso Erase`: draw a freehand shape to erase everything inside it. Find it in the `Fill` tool methods, from the `Eraser` tool options, or give it your own shortcut
-- You can now use `Brush Studio` with the `Eraser`
+- Added everyday brushes: `Soft Airbrush`, `Hard Round`, `Soft Round`, and `Flat Color / Cel Shading` in the `Brush` section, `Maru Pen`, `Monoline Fineliner`, and `Fude Brush Pen` in the `Pen` section, and a texture-free `Simple Blender` in the `Blend` section
+- Added a new `Eraser` section with three erasers: `Hard Eraser`, `Soft Eraser`, and `Kneaded Eraser`, which lightens pencil a little with every pass. Each one keeps its own settings, and the `Eraser` tool remembers the last one you used
+- You can now use `Brush Studio` with the `Eraser`, and save your own eraser presets
 - Added `Alt + Space + Drag` as its own combination you can assign in `Preferences` -> `Modifier Keys`
 - Added `Fit` and `Fill` buttons to `Free Transform` to fit an image inside the canvas or cover it in one click, plus a live readout of its size in pixels
 - Added custom `Layer Tint` swatches: save your favorite `Main` / `Sub` color pairs and apply them in one click, with blue and red animation presets included

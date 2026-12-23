@@ -7,6 +7,7 @@ import {
   ToolType,
   TransformMode,
   TransformSession,
+  isBrushLikeTool,
 } from '../types/editor';
 import { ModifierAction } from '../types/settings';
 import { createDefaultAnimationTimeline } from '../utils/animationEngine';
@@ -53,6 +54,7 @@ import {
   uiStoreActions,
   useStudio3DStore,
   useSubToolGroupStore,
+  selectActiveSubToolPresetId,
   useToolStore,
   useUiStore,
   workspaceStoreActions,
@@ -742,7 +744,7 @@ export const GlobalShortcutListener: React.FC<GlobalShortcutListenerProps> = Rea
         restored: { tool: ToolType; presetId: string } | null
       ) => {
         if (!restored) return;
-        if (restored.tool === 'brush' || restored.tool === 'decoration') {
+        if (isBrushLikeTool(restored.tool)) {
           activateSubToolPreset(restored.presetId, getCachedCustomBrushes());
         } else {
           toolStoreActions.selectTool(restored.tool);
@@ -809,7 +811,7 @@ export const GlobalShortcutListener: React.FC<GlobalShortcutListenerProps> = Rea
             e.code || matched.id,
             matched.subToolPresetId,
             toolState.tool,
-            toolState.activePresetId
+            selectActiveSubToolPresetId(toolState)
           );
           if (activated) {
             const res = activateSubToolPreset(matched.subToolPresetId, getCachedCustomBrushes());
@@ -990,7 +992,7 @@ export const GlobalShortcutListener: React.FC<GlobalShortcutListenerProps> = Rea
         const restoredSub = subToolSpringControllerRef.current.handleKeyUp(
           e.code,
           curToolState.tool,
-          curToolState.activePresetId
+          selectActiveSubToolPresetId(curToolState)
         );
         restoreSubToolSnapshot(restoredSub);
 
@@ -1035,7 +1037,7 @@ export const GlobalShortcutListener: React.FC<GlobalShortcutListenerProps> = Rea
         }
         const restoredSub = subToolSpringControllerRef.current.cancel(
           curToolState.tool,
-          curToolState.activePresetId
+          selectActiveSubToolPresetId(curToolState)
         );
         restoreSubToolSnapshot(restoredSub);
         clearModHold();
@@ -1063,7 +1065,7 @@ export const GlobalShortcutListener: React.FC<GlobalShortcutListenerProps> = Rea
           const restoredSub = subToolSpringControllerRef.current.handleKeyUp(
             ev.code,
             curToolState.tool,
-            curToolState.activePresetId
+            selectActiveSubToolPresetId(curToolState)
           );
           restoreSubToolSnapshot(restoredSub);
           return;

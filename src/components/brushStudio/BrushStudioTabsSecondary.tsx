@@ -721,6 +721,7 @@ export const AboutPresetsTab: React.FC<AboutPresetsTabProps> = ({
           <select
             value={category}
             onChange={(e) => onCategoryChange(e.target.value as BrushCategory | 'custom')}
+            disabled={category === 'eraser'}
             className="w-full h-[var(--ui-control-height)] px-2 rounded-ui-sm bg-ui-input border border-ui-subtle hover:border-ui-default text-[11.5px] text-ui-primary transition-colors"
           >
             <option value="pen">{t('Pen')}</option>
@@ -728,6 +729,7 @@ export const AboutPresetsTab: React.FC<AboutPresetsTabProps> = ({
             <option value="brush">{t('Brush')}</option>
             <option value="blend">{t('Blend')}</option>
             <option value="natural-paint">{t('Natural Paint')}</option>
+            {category === 'eraser' && <option value="eraser">{t('Eraser')}</option>}
             <option value="custom">{t('Custom')}</option>
           </select>
         </div>

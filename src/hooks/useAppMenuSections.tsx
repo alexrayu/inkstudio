@@ -44,6 +44,7 @@ import {
   toolStoreActions,
   uiStoreActions,
   useDocumentStore,
+  selectActiveSubToolPresetId,
   useToolStore,
   useUiStore,
   useWorkspaceStore,
@@ -363,7 +364,7 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
             onClick: async () => {
               try {
                 const toolState = useToolStore.getState();
-                const presetId = toolState.activePresetId || DEFAULT_BRUSH_PRESET_ID;
+                const presetId = selectActiveSubToolPresetId(toolState) || DEFAULT_BRUSH_PRESET_ID;
                 const exportable = buildExportableBrush(
                   presetId,
                   getCachedCustomBrushes(),

@@ -75,7 +75,6 @@ import {
 import {
   getFactoryBrushDefaults,
   resetBrushSettingsToDefault,
-  ERASER_PRESET_ID,
   DEFAULT_BRUSH_PRESET_ID,
 } from '../utils/brushPresetManager';
 import { BRUSH_COMBINE_OPTIONS } from './brushCombineOptions';
@@ -460,7 +459,7 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
     const activePreset: BrushPresetId = brushSettings.preset || DEFAULT_BRUSH_PRESET_ID;
     const activeBuiltinBrush = ALL_BUILTIN_BRUSHES.find((b) => b.id === activePreset);
     const isCustomBrushActive =
-      isPaintTool(currentTool) &&
+      isBrushLikeTool(currentTool) &&
       (activePreset.startsWith('csp-') ||
         (Boolean(brushSettings.customTipDataUrl) && !activeBuiltinBrush));
     const activeCustomBrush = isCustomBrushActive
@@ -2707,10 +2706,7 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
     }
 
     const currentAntiAlias = brushSettings.antiAlias ?? 2;
-    const pressurePresetId =
-      currentTool === 'eraser'
-        ? ERASER_PRESET_ID
-        : brushSettings.preset || DEFAULT_BRUSH_PRESET_ID;
+    const pressurePresetId = brushSettings.preset || DEFAULT_BRUSH_PRESET_ID;
     const pressureFactoryDefaults = getFactoryBrushDefaults(pressurePresetId, customBrushes);
     const isPressureCustomized = hasCustomPenPressure(brushSettings, pressureFactoryDefaults);
     const pressureSensitivityPct = pressureGammaToSensitivity(brushSettings.pressureCurveGamma);
@@ -3148,9 +3144,7 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
               type="button"
               onClick={() => {
                 const def = resetBrushSettingsToDefault(
-                  currentTool === 'eraser'
-                    ? ERASER_PRESET_ID
-                    : brushSettings.preset || DEFAULT_BRUSH_PRESET_ID,
+                  brushSettings.preset || DEFAULT_BRUSH_PRESET_ID,
                   customBrushes
                 );
                 handleUpdateBrushSettings(def);

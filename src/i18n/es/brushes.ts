@@ -129,7 +129,6 @@ export const ES_BRUSHES: TranslationDictionary = {
   'Imported / Custom': 'Importados y personalizados',
   Favorites: 'Favoritos',
   Eraser: 'Borrador',
-  'Standard Eraser Tool': 'Herramienta borrador estándar',
 
   // Badges
   'brushBadge::Sketch': 'Boceto',
@@ -315,6 +314,53 @@ export const ES_BRUSHES: TranslationDictionary = {
   'Soft Oil Pastel': 'Pastel al óleo blando',
   'Creamy Oil Pastel with Broad Stylus Tilt Shading & Crisp Coverage Across Rough Paper Peaks':
     'Pastel al óleo cremoso con sombreado amplio al inclinar y cobertura nítida sobre las crestas del papel rugoso',
+
+  // ===========================================================================
+  // 3a. Everyday Brushes & Erasers (11 Presets)
+  // ===========================================================================
+  'Maru Pen': 'Plumilla Maru',
+  'Extra-Fine Round Nib — Hairline Strokes for Hair, Eyelashes & Hatching':
+    'Plumilla redonda extrafina: trazos finísimos para pelo, pestañas y tramas',
+
+  'Monoline Fineliner': 'Rotulador fino de línea uniforme',
+  'Constant-Width Technical Liner — Panel Frames, Backgrounds & Mechanical Drawing':
+    'Rotulador técnico de grosor constante: viñetas, fondos y dibujo mecánico',
+
+  'Fude Brush Pen': 'Rotulador pincel Fude',
+  'Flexible Japanese Brush Pen — Dramatic Thick-to-Thin Lines With a Dry, Streaky Tail':
+    'Rotulador pincel japonés flexible: gran contraste de grosor y final seco y estriado',
+
+  'Soft Airbrush': 'Aerógrafo suave',
+  'Smooth Airbrush — Gradual Buildup for Shadows, Glow & Gradients':
+    'Aerógrafo uniforme: acumulación gradual para sombras, brillos y degradados',
+
+  'Hard Round': 'Redondo duro',
+  'Crisp Round Brush — Pressure Controls Size':
+    'Pincel redondo nítido: la presión controla el tamaño',
+
+  'Soft Round': 'Redondo suave',
+  'Soft-Edged Round Brush — Pressure Controls Opacity':
+    'Pincel redondo de borde suave: la presión controla la opacidad',
+
+  'Flat Color / Cel Shading': 'Color plano / Cel shading',
+  'Even, Fully Opaque Color — Base Fills & Crisp Anime Shadows':
+    'Color uniforme y totalmente opaco: rellenos base y sombras nítidas de anime',
+
+  'Simple Blender': 'Mezclador simple',
+  'Clean Round Blender — Smooths Colors Together With No Texture & No Added Paint':
+    'Mezclador redondo limpio: funde los colores sin textura ni pintura añadida',
+
+  'Hard Eraser': 'Borrador duro',
+  'Crisp-Edged Eraser — Clean, Complete Removal':
+    'Borrador de borde nítido: borrado limpio y completo',
+
+  'Soft Eraser': 'Borrador suave',
+  'Feathered Eraser — Fades Edges & Shading, Pressure Controls Strength':
+    'Borrador difuminado: desvanece bordes y sombras, la presión controla la fuerza',
+
+  'Kneaded Eraser': 'Goma moldeable',
+  'Putty Eraser — Lifts Pencil Little by Little, Lighter With Every Pass':
+    'Goma maleable: levanta el lápiz poco a poco, más claro con cada pasada',
 
   // ===========================================================================
   // 3b. Pro & Blender Expanded Built-in Preset Brushes (28 New Presets)

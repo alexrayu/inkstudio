@@ -26,6 +26,7 @@ import {
   SurfaceTextureId,
 } from '../types/editor';
 import { getEffectiveBrushSettings } from './brushPresetManager';
+import { isBuiltinEraserPresetId } from './presetBrushes';
 import {
   deleteCustomBrush,
   getCachedCustomBrushes,
@@ -36,7 +37,7 @@ import {
 } from './brushStorage';
 import { saveFileWithDialog } from './fileSaveDialog';
 import { normalizeDualBrushCompositeMode } from './dualBrushConfig';
-import { toolStoreActions } from '../stores';
+import { subToolGroupStoreActions, toolStoreActions } from '../stores';
 import { t } from '../i18n';
 
 export const INKB_FORMAT = 'inkb';
@@ -120,6 +121,7 @@ const VALID_CATEGORIES = new Set<BrushCategory | 'custom'>([
   'brush',
   'blend',
   'natural-paint',
+  'eraser',
   'deco-background',
   'deco-clothing',
   'deco-effect',
@@ -534,7 +536,8 @@ export function buildExportableBrush(
   const exported: CspBrush = {
     id: existingCustom?.id || `inkb-${presetId}`,
     name,
-    category: existingCustom?.category,
+    category:
+      existingCustom?.category ?? (isBuiltinEraserPresetId(presetId) ? 'eraser' : undefined),
     badge: 'INKB',
     desc: existingCustom?.desc,
     tipDataUrl: exportTipDataUrl,
@@ -1032,6 +1035,11 @@ export async function importBrushFile(file: File): Promise<CspBrush> {
   }
 
   await saveCustomBrush(parsedBrush);
+  if (parsedBrush.category === 'eraser') {
+    subToolGroupStoreActions.moveBrushToGroup(parsedBrush.id, 'eraser');
+    toolStoreActions.selectEraserPreset(parsedBrush.id);
+    return parsedBrush;
+  }
   toolStoreActions.setToolRaw('brush');
   const fullSettings = await prepareBrushSettingsForCsp(parsedBrush);
   toolStoreActions.updateBrushSettings(fullSettings);

@@ -582,8 +582,8 @@ describe('Brush Studio Live Preview', () => {
     });
 
     expect(byTestId(container, 'brush-studio-tab-shape')).not.toBeNull();
-    expect(byTestId(container, 'brush-studio-tab-about')).toBeNull();
     expect(byTestId(container, 'brush-studio-tab-mixing')).toBeNull();
+    expect(container!.textContent).toContain('Hard Eraser');
 
     toolStoreActions.updateBrushSettings({ customTipDataUrl: 'data:image/png;base64,AAAA' });
     act(() => toolStoreActions.selectTool('brush'));

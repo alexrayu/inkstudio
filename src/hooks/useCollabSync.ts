@@ -1139,8 +1139,8 @@ export function useCollabSync({
     if (!activeGrabbedBrush) return;
     const targetPreset = activeGrabbedBrush.settings.preset;
     return useToolStore.subscribe(() => {
-      const curPreset = useToolStore.getState().brushSettings.preset;
-      if (curPreset !== targetPreset && curPreset !== 'tool-eraser') {
+      const { tool, brushSettings } = useToolStore.getState();
+      if (brushSettings.preset !== targetPreset && tool !== 'eraser') {
         setActiveGrabbedBrush(null);
       }
     });

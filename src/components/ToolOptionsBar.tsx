@@ -55,7 +55,6 @@ import {
 import { ALL_BUILTIN_BRUSHES } from '../utils/presetBrushes';
 import {
   DEFAULT_BRUSH_PRESET_ID,
-  ERASER_PRESET_ID,
   getFactoryBrushDefaults,
   migrateLegacyPresetId,
 } from '../utils/brushPresetManager';
@@ -64,6 +63,7 @@ import {
   getCachedCustomBrushes,
   loadCustomBrushes,
   saveCustomBrushDebounced,
+  isBuiltinBrushDeleted,
 } from '../utils/brushStorage';
 import { buildExportableBrush } from '../utils/inkbBrushFormat';
 import { buildPenPressureTogglePatch, hasCustomPenPressure } from '../utils/pressureCurve';
@@ -77,6 +77,7 @@ import {
   toolStoreActions,
   uiStoreActions,
   use3DStore,
+  selectActiveSubToolPresetId,
   useToolStore,
   useWorkspaceStore,
   workspaceStoreActions,
@@ -149,6 +150,7 @@ const BRUSH_FILTER_TABS: ReadonlyArray<{ id: 'all' | BrushCategory | 'custom'; l
   { id: 'brush', label: 'Brush' },
   { id: 'blend', label: 'Blend' },
   { id: 'natural-paint', label: 'Paint' },
+  { id: 'eraser', label: 'Eraser' },
   { id: 'custom', label: 'Custom' },
 ];
 
@@ -223,7 +225,7 @@ const compactSelectClass =
 const BrushOptionsSegment: React.FC<{ tool: ToolType }> = React.memo(({ tool }) => {
   const { t, tc, td } = useI18n();
   const brushSettings = useToolStore((s) => s.brushSettings);
-  const activePresetId = useToolStore((s) => s.activePresetId);
+  const activePresetId = useToolStore(selectActiveSubToolPresetId);
   const isTransparentColor = useToolStore((s) => s.isTransparentColor);
 
   const [customBrushes, setCustomBrushes] = useState<CspBrush[]>(() => getCachedCustomBrushes());
@@ -326,13 +328,12 @@ const BrushOptionsSegment: React.FC<{ tool: ToolType }> = React.memo(({ tool }) 
 
   const isEraser = tool === 'eraser';
   const normalizedPresetId = migrateLegacyPresetId(
-    isEraser ? ERASER_PRESET_ID : brushSettings.preset || activePresetId || DEFAULT_BRUSH_PRESET_ID
+    brushSettings.preset || activePresetId || DEFAULT_BRUSH_PRESET_ID
   );
 
   const handlePatchBrushSettings = useCallback(
     (patch: Partial<BrushSettings>) => {
       toolStoreActions.updateBrushSettings(patch);
-      if (isEraser) return;
       const custom = customBrushes.find((b) => b.id === normalizedPresetId);
       if (custom) {
         const merged = { ...useToolStore.getState().brushSettings, ...patch };
@@ -347,7 +348,7 @@ const BrushOptionsSegment: React.FC<{ tool: ToolType }> = React.memo(({ tool }) 
         saveCustomBrushDebounced(updated);
       }
     },
-    [customBrushes, isEraser, normalizedPresetId]
+    [customBrushes, normalizedPresetId]
   );
 
   const isPressureCustomized = useMemo(
@@ -360,19 +361,19 @@ const BrushOptionsSegment: React.FC<{ tool: ToolType }> = React.memo(({ tool }) 
   );
 
   const activeBrushName = useMemo(() => {
-    if (isEraser) return t('Eraser');
     if (brushSettings.brushName?.trim()) return td(brushSettings.brushName.trim(), 'brushName');
     const builtin = ALL_BUILTIN_BRUSHES.find((b) => b.id === normalizedPresetId);
     if (builtin) return td(builtin.name, 'brushName');
     const custom = customBrushes.find((b) => b.id === normalizedPresetId);
     if (custom) return custom.name;
     return td(String(normalizedPresetId || 'Brush'));
-  }, [brushSettings.brushName, customBrushes, isEraser, normalizedPresetId, t, td]);
+  }, [brushSettings.brushName, customBrushes, normalizedPresetId, td]);
 
   const filteredBrushes = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const items: Array<{ id: string; name: string; category: string; isCustom?: boolean }> = [];
     for (const b of ALL_BUILTIN_BRUSHES) {
+      if (isBuiltinBrushDeleted(b.id)) continue;
       if (filterCat !== 'all' && filterCat !== b.category) continue;
       if (
         q &&
@@ -385,8 +386,9 @@ const BrushOptionsSegment: React.FC<{ tool: ToolType }> = React.memo(({ tool }) 
       }
       items.push({ id: b.id, name: b.name, category: b.category });
     }
-    if (filterCat === 'all' || filterCat === 'custom') {
+    if (filterCat === 'all' || filterCat === 'custom' || filterCat === 'eraser') {
       for (const cb of customBrushes) {
+        if (filterCat === 'eraser' && cb.category !== 'eraser') continue;
         if (q && !cb.name.toLowerCase().includes(q)) continue;
         items.push({ id: cb.id, name: cb.name, category: cb.category || 'custom', isCustom: true });
       }
@@ -426,6 +428,7 @@ const BrushOptionsSegment: React.FC<{ tool: ToolType }> = React.memo(({ tool }) 
               setPickerPos(computePopoverPosition());
               setPressureOpen(false);
               setSearchQuery('');
+              setFilterCat((cat) => (isEraser ? 'eraser' : cat === 'eraser' ? 'all' : cat));
               return true;
             }
             return false;
@@ -501,7 +504,7 @@ const BrushOptionsSegment: React.FC<{ tool: ToolType }> = React.memo(({ tool }) 
                 </div>
               ) : (
                 filteredBrushes.map((item) => {
-                  const isCurrent = !isEraser && item.id === normalizedPresetId;
+                  const isCurrent = item.id === normalizedPresetId;
                   return (
                     <button
                       key={item.id}

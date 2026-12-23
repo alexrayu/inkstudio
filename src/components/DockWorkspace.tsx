@@ -62,7 +62,6 @@ import {
 } from '../utils/brushStorage';
 import {
   DEFAULT_BRUSH_PRESET_ID,
-  ERASER_PRESET_ID,
   getEffectiveBrushSettings,
   resetBrushSettingsToDefault,
 } from '../utils/brushPresetManager';
@@ -172,8 +171,7 @@ const BrushSizeDockedContent: React.FC<{ themePreset: ThemePreset }> = React.mem
     const preset = useToolStore((s) => s.brushSettings.preset);
     const tool = useToolStore((s) => s.tool);
 
-    const activePresetId =
-      tool === 'eraser' ? ERASER_PRESET_ID : preset || DEFAULT_BRUSH_PRESET_ID;
+    const activePresetId = preset || DEFAULT_BRUSH_PRESET_ID;
 
     const handleSelectSize = useCallback((nextSize: number) => {
       toolStoreActions.updateBrushSettings({ size: nextSize });

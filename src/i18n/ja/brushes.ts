@@ -129,7 +129,6 @@ export const JA_BRUSHES: TranslationDictionary = {
   'Imported / Custom': '読み込み・カスタム',
   Favorites: 'お気に入り',
   Eraser: '消しゴム',
-  'Standard Eraser Tool': '標準の消しゴムツール',
 
   // Badges
   'brushBadge::Sketch': 'スケッチ',
@@ -315,6 +314,53 @@ export const JA_BRUSHES: TranslationDictionary = {
   'Soft Oil Pastel': 'ソフトオイルパステル',
   'Creamy Oil Pastel with Broad Stylus Tilt Shading & Crisp Coverage Across Rough Paper Peaks':
     'クリーミーなオイルパステル。傾きによる広い面塗りと粗い紙の凹凸への鮮やかな乗りが特徴です。',
+
+  // ===========================================================================
+  // 3a. Everyday Brushes & Erasers (11 Presets)
+  // ===========================================================================
+  'Maru Pen': '丸ペン',
+  'Extra-Fine Round Nib — Hairline Strokes for Hair, Eyelashes & Hatching':
+    '極細の丸ペン。髪の毛、まつ毛、カケアミなどの繊細な線に向いています。',
+
+  'Monoline Fineliner': '均一線ミリペン',
+  'Constant-Width Technical Liner — Panel Frames, Backgrounds & Mechanical Drawing':
+    '太さが変わらない製図用ペン。コマ枠、背景、メカの作画に向いています。',
+
+  'Fude Brush Pen': '筆ペン',
+  'Flexible Japanese Brush Pen — Dramatic Thick-to-Thin Lines With a Dry, Streaky Tail':
+    'しなやかな筆ペン。大きな太細の強弱と、かすれた払いを表現できます。',
+
+  'Soft Airbrush': 'ソフトエアブラシ',
+  'Smooth Airbrush — Gradual Buildup for Shadows, Glow & Gradients':
+    'なめらかなエアブラシ。影、発光、グラデーションを少しずつ重ねられます。',
+
+  'Hard Round': 'ハード円ブラシ',
+  'Crisp Round Brush — Pressure Controls Size':
+    '輪郭のはっきりした丸ブラシ。筆圧で太さが変わります。',
+
+  'Soft Round': 'ソフト円ブラシ',
+  'Soft-Edged Round Brush — Pressure Controls Opacity':
+    '輪郭の柔らかい丸ブラシ。筆圧で不透明度が変わります。',
+
+  'Flat Color / Cel Shading': 'ベタ塗り・アニメ塗り',
+  'Even, Fully Opaque Color — Base Fills & Crisp Anime Shadows':
+    'ムラのない完全不透明の塗り。下塗りやくっきりしたアニメ影に向いています。',
+
+  'Simple Blender': 'シンプルブレンダー',
+  'Clean Round Blender — Smooths Colors Together With No Texture & No Added Paint':
+    'クセのない丸いぼかしブラシ。質感も絵の具も加えずに色をなじませます。',
+
+  'Hard Eraser': 'ハード消しゴム',
+  'Crisp-Edged Eraser — Clean, Complete Removal':
+    '輪郭のはっきりした消しゴム。きれいに完全に消せます。',
+
+  'Soft Eraser': 'ソフト消しゴム',
+  'Feathered Eraser — Fades Edges & Shading, Pressure Controls Strength':
+    '輪郭の柔らかい消しゴム。端や陰影をぼかすように消し、筆圧で強さが変わります。',
+
+  'Kneaded Eraser': '練り消しゴム',
+  'Putty Eraser — Lifts Pencil Little by Little, Lighter With Every Pass':
+    '練り消し。なぞるたびに鉛筆の線を少しずつ薄くします。',
 
   // ===========================================================================
   // 3b. Pro & Blender Expanded Built-in Preset Brushes (28 New Presets)

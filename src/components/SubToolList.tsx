@@ -40,6 +40,7 @@ import {
   Undo2,
   RotateCcw,
   GripVertical,
+  Eraser,
 } from 'lucide-react';
 import {
   BrushCategory,
@@ -47,7 +48,7 @@ import {
   BrushSettings,
   CspBrush,
   DecorationCategory,
-  isPaintTool,
+  isBrushLikeTool,
 } from '../types/editor';
 import type { BrushListStyle, DensityPreset } from '../types/appearance';
 import {
@@ -81,6 +82,8 @@ import {
 } from '../utils/presetBrushes';
 import {
   DEFAULT_BRUSH_PRESET_ID,
+  ERASER_PRESET_ID,
+  getFallbackEraserPresetId,
   deleteSavedBrushSettings,
   getFallbackBrushPresetId,
   migrateLegacyPresetId,
@@ -88,6 +91,7 @@ import {
   saveActivePresetId,
 } from '../utils/brushPresetManager';
 import {
+  selectActiveSubToolPresetId,
   useToolStore,
   useUiStore,
   uiStoreActions,
@@ -384,6 +388,7 @@ function renderBuiltinIcon(icon: BuiltinBrushDefinition['icon']) {
   if (icon === 'pencil') return <Pencil className="w-3 h-3 shrink-0 opacity-80" />;
   if (icon === 'droplets') return <Droplets className="w-3 h-3 shrink-0 text-sky-500" />;
   if (icon === 'palette') return <Palette className="w-3 h-3 shrink-0 text-rose-500" />;
+  if (icon === 'eraser') return <Eraser className="w-3 h-3 shrink-0 text-ui-muted" />;
   if (icon === 'sparkles') return <Sparkles className="w-3 h-3 shrink-0 text-violet-500" />;
   return <Paintbrush className="w-3 h-3 shrink-0 opacity-80" />;
 }
@@ -667,7 +672,7 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
   ({ customBrushes, setCustomBrushes }) => {
     const { t, td } = useI18n();
     const currentTool = useToolStore((s) => s.tool);
-    const activePreset = useToolStore((s) => s.activePresetId);
+    const activePreset = useToolStore(selectActiveSubToolPresetId);
     const quickBrushIds = useWorkspaceStore((s) => s.quickBrushPanel.brushIds);
     const quickBrushVisible = useWorkspaceStore((s) => s.quickBrushPanel.visible);
     const customGroups = useSubToolGroupStore((s) => s.groups);
@@ -844,6 +849,7 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
         brush: [],
         blend: [],
         'natural-paint': [],
+        eraser: [],
         'deco-background': [],
         'deco-clothing': [],
         'deco-effect': [],
@@ -971,7 +977,11 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
           saveActiveDecorationPresetId(parsedBrush.id);
         } else if (isBuiltinGroupTab(effectiveActiveTab)) {
           subToolGroupStoreActions.moveBrushToGroup(parsedBrush.id, effectiveActiveTab);
-          saveActivePresetId(parsedBrush.id);
+          if (effectiveActiveTab === 'eraser') {
+            activateSubToolPreset(parsedBrush.id);
+          } else {
+            saveActivePresetId(parsedBrush.id);
+          }
         } else {
           saveActivePresetId(parsedBrush.id);
         }
@@ -1090,7 +1100,9 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
       const normalizedActive = migrateLegacyPresetId(activePreset);
       const normalizedDeleted = migrateLegacyPresetId(presetId);
       if (activePreset === presetId || normalizedActive === normalizedDeleted) {
-        const fallbackId = isDecorationMode
+        const fallbackId = currentTool === 'eraser'
+          ? getFallbackEraserPresetId(remainingCustom, normalizedDeleted)
+          : isDecorationMode
           ? DECORATION_BRUSHES.find(
               (b) => b.id !== normalizedDeleted && !deletedBuiltinSet.has(b.id)
             )?.id ||
@@ -1122,7 +1134,12 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
 
     const handleCreateNewBrush = async () => {
       const id = `inkb-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-      const base = buildExportableBrush(DEFAULT_BRUSH_PRESET_ID, customBrushes);
+      const base = buildExportableBrush(
+        !isDecorationMode && effectiveActiveTab === 'eraser'
+          ? ERASER_PRESET_ID
+          : DEFAULT_BRUSH_PRESET_ID,
+        customBrushes
+      );
       const targetCategory: BrushCategory = isDecorationMode
         ? isDecorationCategory(effectiveActiveDecorationTab)
           ? effectiveActiveDecorationTab
@@ -1666,7 +1683,7 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
       const name = custom ? custom.name : builtin ? builtin.name : presetId;
       const displayName = custom ? custom.name : builtin ? td(builtin.name, 'brushName') : td(presetId, 'brushName');
       const isSelected =
-        isPaintTool(currentTool) &&
+        isBrushLikeTool(currentTool) &&
         (activePreset === presetId ||
           (!activePreset &&
             presetId ===

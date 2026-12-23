@@ -74,6 +74,7 @@ export type BrushCategory =
   | 'brush'
   | 'blend'
   | 'natural-paint'
+  | 'eraser'
   | DecorationCategory;
 
 export type BrushRenderMode = 'stamp' | 'bristle-ribbon' | 'bristle-hybrid';
