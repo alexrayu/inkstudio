@@ -64,6 +64,7 @@ export const JA_SETTINGS: TranslationDictionary = {
   'UI Scale': 'UIスケール',
   'Viewport Overlays': 'ビューポート表示',
   'Transparency Checkerboard': '透明部分の市松模様',
+  'Canvas Drop Shadow': 'キャンバスの影',
   'Cursor Coordinates': 'カーソル座標',
   'Stylus Pressure Readout': '筆圧インジケーター',
   'Application': 'アプリケーション',

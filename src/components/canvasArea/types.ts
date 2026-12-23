@@ -112,6 +112,7 @@ export interface CanvasAreaProps {
   isLayerEffectivelyVisible: (layer: LayerItem) => boolean;
   interactionRef: React.RefObject<HTMLDivElement | null>;
   showCheckerboard?: boolean;
+  showCanvasShadow?: boolean;
   hasOpenDocument?: boolean;
   peers?: import('../../types/multiplayer').CollabPeer[];
   peerCursorStore?: import('../../utils/peerCursorStore').PeerCursorStore;

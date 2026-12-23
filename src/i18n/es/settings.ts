@@ -64,6 +64,7 @@ export const ES_SETTINGS: TranslationDictionary = {
   'UI Scale': 'Escala de la interfaz',
   'Viewport Overlays': 'Superposiciones de la vista',
   'Transparency Checkerboard': 'Damero de transparencia',
+  'Canvas Drop Shadow': 'Sombra del lienzo',
   'Cursor Coordinates': 'Coordenadas del cursor',
   'Stylus Pressure Readout': 'Indicador de presión del lápiz',
   'Application': 'Aplicación',

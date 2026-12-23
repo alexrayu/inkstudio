@@ -286,6 +286,7 @@ export interface AppSettings {
   appearance: AppearanceConfig;
   interfaceScale: number;
   showCheckerboard: boolean;
+  showCanvasShadow: boolean;
   showCursorCoordinates: boolean;
   showPressureInStatusBar: boolean;
   confirmBeforeCloseApp: boolean;
@@ -359,6 +360,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   appearance: { ...DEFAULT_APPEARANCE_CONFIG },
   interfaceScale: DEFAULT_INTERFACE_SCALE,
   showCheckerboard: true,
+  showCanvasShadow: false,
   showCursorCoordinates: true,
   showPressureInStatusBar: true,
   confirmBeforeCloseApp: true,

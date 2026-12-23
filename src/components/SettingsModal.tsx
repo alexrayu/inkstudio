@@ -1129,6 +1129,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       />
                     </label>
                     <label className="flex items-center justify-between py-1 cursor-pointer">
+                      <span className="text-xs text-ui-primary">{t('Canvas Drop Shadow')}</span>
+                      <input
+                        type="checkbox"
+                        data-testid="settings-canvas-shadow"
+                        checked={localSettings.showCanvasShadow}
+                        onChange={(e) => handleChange('showCanvasShadow', e.target.checked)}
+                      />
+                    </label>
+                    <label className="flex items-center justify-between py-1 cursor-pointer">
                       <span className="text-xs text-ui-primary">{t('Cursor Coordinates')}</span>
                       <input
                         type="checkbox"

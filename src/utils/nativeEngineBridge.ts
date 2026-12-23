@@ -230,6 +230,7 @@ export interface NativeCompositorDisplayConfig {
   softProof: NativeSoftProofConfig;
   valueCheckEnabled: boolean;
   showPixelGrid: boolean;
+  showCanvasShadow: boolean;
   onionSkinFrames: NativeOnionSkinFrame[];
   celVisibilityOverrides: Record<string, boolean>;
   autoCreateCelForFrame?: number | null;
