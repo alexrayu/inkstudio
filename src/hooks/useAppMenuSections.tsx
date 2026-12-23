@@ -30,7 +30,10 @@ import {
 import {
   buildExportableBrush,
   exportBrushToInkbFile,
+  describeBrushPackImport,
   importBrushFile,
+  importBrushPack,
+  isBrushPackFileName,
 } from '../utils/inkbBrushFormat';
 import { getCachedCustomBrushes } from '../utils/brushStorage';
 import { DEFAULT_BRUSH_PRESET_ID } from '../utils/brushPresetManager';
@@ -38,7 +41,6 @@ import { Bug } from 'lucide-react';
 import { COMMUNITY_LINKS } from '../components/SocialIcons';
 import { GITHUB_ISSUES_URL, openExternalUrl } from '../utils/externalLinks';
 import { TonalCorrectionType } from '../utils/toolConfigs';
-import { AnyFilterParams } from './useTonalAndFilterActions';
 import {
   documentStoreActions,
   toolStoreActions,
@@ -146,7 +148,7 @@ export interface UseAppMenuSectionsParams {
   toggleLayerColor: (layerId: string) => void;
   handleConvertLayer: (layerId: string, mode: ExpressionColor) => void;
   deleteLayer: (layerId: string) => void;
-  handleApplyFilter: (type: FilterType, params?: AnyFilterParams) => void;
+  handleOpenFilter: (type: FilterType) => void;
   zoomIn: () => void;
   zoomOut: () => void;
   resetZoomAndCenter: () => void;
@@ -235,7 +237,7 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
     toggleLayerColor,
     handleConvertLayer,
     deleteLayer,
-    handleApplyFilter: _handleApplyFilter,
+    handleOpenFilter,
     zoomIn,
     zoomOut,
     resetZoomAndCenter,
@@ -254,7 +256,9 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
     showToast,
   } = params;
 
-  const { t, td } = useI18n();
+  const { t, tc, td } = useI18n();
+  const isFilterDisabled =
+    !hasOpenDocument || !activeLayer || activeLayer.type !== 'raster' || activeLayer.locked;
   const activePreset = useWorkspaceStore((s) => s.activePreset);
   const activeSavedWorkspaceId = useWorkspaceStore((s) => s.activeSavedWorkspaceId);
   const savedWorkspaces = useWorkspaceStore((s) => s.savedWorkspaces);
@@ -334,16 +338,20 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
           },
           {
             id: 'file-import-brush',
-            label: t('Import Brush (.inkb, .sut)...'),
+            label: t('Import Brush (.inkb, .sut, .sutg)...'),
             onClick: () => {
               const input = document.createElement('input');
               input.type = 'file';
-              input.accept = '.inkb,.sut';
+              input.accept = '.inkb,.sut,.sutg';
               input.onchange = async () => {
                 const file = input.files?.[0];
                 if (file) {
                   try {
                     uiStoreActions.setLoading(true, t('Importing Brush: {name}...', { name: file.name }));
+                    if (isBrushPackFileName(file.name)) {
+                      showToast(describeBrushPackImport(await importBrushPack(file)));
+                      return;
+                    }
                     const parsedBrush = await importBrushFile(file);
                     showToast(t('Imported brush "{name}"', { name: parsedBrush.name }));
                   } catch (err: unknown) {
@@ -1171,32 +1179,153 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
         label: t('Filter'),
         items: [
           {
-            id: 'filter-gaussian-blur',
-            label: t('Gaussian Blur...'),
-            disabled:
-              !hasOpenDocument || !activeLayer || activeLayer.type !== 'raster' || activeLayer.locked,
-            onClick: () => uiStoreActions.openFilterModal('gaussian-blur'),
+            id: 'filter-color-group',
+            label: t('Color Adjustments'),
+            disabled: isFilterDisabled,
+            submenu: [
+              {
+                id: 'filter-levels',
+                label: t('Levels...'),
+                disabled: isFilterDisabled,
+                onClick: () => handleOpenTonalModal('level-correction'),
+              },
+              {
+                id: 'filter-tone-curve',
+                label: t('Tone Curves...'),
+                disabled: isFilterDisabled,
+                onClick: () => handleOpenFilter('tone-curve'),
+              },
+              {
+                id: 'filter-gradient-map',
+                label: t('Gradient Map...'),
+                disabled: isFilterDisabled,
+                onClick: () => handleOpenFilter('gradient-map'),
+              },
+              {
+                id: 'filter-color-balance',
+                label: t('Color Balance...'),
+                disabled: isFilterDisabled,
+                onClick: () => handleOpenFilter('color-balance'),
+              },
+              {
+                id: 'filter-hsl-adjust',
+                label: t('HSV/HSL Adjustment...'),
+                disabled: isFilterDisabled,
+                onClick: () => handleOpenFilter('hsl-adjust'),
+              },
+              {
+                id: 'filter-auto-contrast',
+                label: t('Auto Contrast...'),
+                disabled: isFilterDisabled,
+                onClick: () => handleOpenFilter('auto-contrast'),
+              },
+              {
+                id: 'filter-desaturate',
+                label: t('Desaturate...'),
+                disabled: isFilterDisabled,
+                onClick: () => handleOpenFilter('desaturate'),
+              },
+              {
+                id: 'filter-color-to-alpha',
+                label: t('Color to Alpha...'),
+                disabled: isFilterDisabled,
+                onClick: () => handleOpenFilter('color-to-alpha'),
+              },
+            ],
           },
           {
-            id: 'filter-motion-blur',
-            label: t('Motion Blur...'),
-            disabled:
-              !hasOpenDocument || !activeLayer || activeLayer.type !== 'raster' || activeLayer.locked,
-            onClick: () => uiStoreActions.openFilterModal('motion-blur'),
+            id: 'filter-blur-group',
+            label: tc('filterGroup', 'Blur'),
+            disabled: isFilterDisabled,
+            submenu: [
+              {
+                id: 'filter-gaussian-blur',
+                label: t('Gaussian Blur...'),
+                disabled: isFilterDisabled,
+                onClick: () => handleOpenFilter('gaussian-blur'),
+              },
+              {
+                id: 'filter-motion-blur',
+                label: t('Motion Blur...'),
+                disabled: isFilterDisabled,
+                onClick: () => handleOpenFilter('motion-blur'),
+              },
+            ],
           },
           {
-            id: 'filter-unsharp-mask',
-            label: t('Unsharp Mask...'),
-            disabled:
-              !hasOpenDocument || !activeLayer || activeLayer.type !== 'raster' || activeLayer.locked,
-            onClick: () => uiStoreActions.openFilterModal('unsharp-mask'),
+            id: 'filter-sharpen-group',
+            label: t('Sharpen'),
+            disabled: isFilterDisabled,
+            submenu: [
+              {
+                id: 'filter-sharpen',
+                label: t('Sharpen...'),
+                disabled: isFilterDisabled,
+                onClick: () => handleOpenFilter('sharpen'),
+              },
+              {
+                id: 'filter-unsharp-mask',
+                label: t('Unsharp Mask...'),
+                disabled: isFilterDisabled,
+                onClick: () => handleOpenFilter('unsharp-mask'),
+              },
+            ],
           },
           {
-            id: 'filter-film-grain',
-            label: t('Film Grain...'),
-            disabled:
-              !hasOpenDocument || !activeLayer || activeLayer.type !== 'raster' || activeLayer.locked,
-            onClick: () => uiStoreActions.openFilterModal('film-grain'),
+            id: 'filter-artistic-group',
+            label: t('Artistic'),
+            disabled: isFilterDisabled,
+            submenu: [
+              {
+                id: 'filter-halftone',
+                label: t('Halftone...'),
+                disabled: isFilterDisabled,
+                onClick: () => handleOpenFilter('halftone'),
+              },
+              {
+                id: 'filter-oil-paint',
+                label: t('Oil Paint...'),
+                disabled: isFilterDisabled,
+                onClick: () => handleOpenFilter('oil-paint'),
+              },
+              {
+                id: 'filter-pixelize',
+                label: t('Pixelize...'),
+                disabled: isFilterDisabled,
+                onClick: () => handleOpenFilter('pixelize'),
+              },
+              {
+                id: 'filter-reduce-colors',
+                label: t('Reduce Colors...'),
+                disabled: isFilterDisabled,
+                onClick: () => handleOpenFilter('reduce-colors'),
+              },
+              {
+                id: 'filter-film-grain',
+                label: t('Film Grain...'),
+                disabled: isFilterDisabled,
+                onClick: () => handleOpenFilter('film-grain'),
+              },
+            ],
+          },
+          {
+            id: 'filter-edges-group',
+            label: t('Edges & Relief'),
+            disabled: isFilterDisabled,
+            submenu: [
+              {
+                id: 'filter-edge-detect',
+                label: t('Edge Detection...'),
+                disabled: isFilterDisabled,
+                onClick: () => handleOpenFilter('edge-detect'),
+              },
+              {
+                id: 'filter-emboss',
+                label: t('Emboss...'),
+                disabled: isFilterDisabled,
+                onClick: () => handleOpenFilter('emboss'),
+              },
+            ],
           },
         ],
       },
@@ -2080,6 +2209,7 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
       handleMergeFolder,
       handleMoveSelectionToNewLayer,
       handleOpenAdjustmentModal,
+      handleOpenFilter,
       handleOpenLayerStylesModal,
       handleOpenTonalModal,
       handlePasteSelectedLayer,
@@ -2097,6 +2227,7 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
       handleUpdateAnimationTimeline,
       hasOpenDocument,
       isAppearanceStudioOpen,
+      isFilterDisabled,
       onOpenCollabModal,
       isSymmetryActive,
       isTimelapseRecording,

@@ -273,9 +273,9 @@ export interface DockWorkspaceProps {
   onCopySelection?: () => void;
   onPasteSelection?: () => void;
   onMoveSelectionToNewLayer?: () => void;
-  onExpandSelection?: (pixels: number) => void;
-  onContractSelection?: (pixels: number) => void;
-  onFeatherSelection?: (radius: number) => void;
+  onExpandSelection?: () => void;
+  onContractSelection?: () => void;
+  onFeatherSelection?: () => void;
   onInvertSelection?: () => void;
   onToggleTransparentColor?: () => void;
   // Layer & history props forwarded cleanly to RightSidebar docked panels

@@ -67,6 +67,7 @@ import {
 } from './hooks/layerManager/layerTreeOps';
 import { useCollabSync } from './hooks/useCollabSync';
 import { useTonalAndFilterActions } from './hooks/useTonalAndFilterActions';
+import { FILTER_LABELS } from './utils/filterDefinitions';
 import { useAppMenuSections } from './hooks/useAppMenuSections';
 import { useExternalFileDrop } from './hooks/useExternalFileDrop';
 import {
@@ -90,7 +91,7 @@ import { GlobalShortcutListener } from './components/GlobalShortcutListener';
 import { ModalHost } from './components/ModalHost';
 import { AppShell } from './components/AppShell';
 import { notifySplashAppReady, reportSplashProgress } from './utils/splashBridge';
-import { t, tc } from './i18n';
+import { t, tc, td } from './i18n';
 import { localizeCollabMessage } from './utils/collabPermissions';
 
 function cloneAnimationTimelineForHistory(
@@ -1644,8 +1645,9 @@ export function App() {
     showToast,
   ]);
 
-  // --- Selection helpers with amount dialogs (menu items used to apply a fixed 5px) ---
+  // --- Selection helpers with amount dialogs (menu items and toolbar buttons) ---
   const selectionAmountMemoryRef = useRef({ expand: 5, contract: 5, feather: 5 });
+  const { handleExpandSelection, handleContractSelection, handleFeatherSelection } = selectionTools;
   const handlePromptSelectionAmount = useCallback(
     async (kind: 'expand' | 'contract' | 'feather') => {
       const titles = {
@@ -1673,11 +1675,23 @@ export function App() {
       if (value === null) return;
       const amount = Math.round(value);
       selectionAmountMemoryRef.current[kind] = amount;
-      if (kind === 'expand') selectionTools.handleExpandSelection(amount);
-      else if (kind === 'contract') selectionTools.handleContractSelection(amount);
-      else selectionTools.handleFeatherSelection(amount);
+      if (kind === 'expand') handleExpandSelection(amount);
+      else if (kind === 'contract') handleContractSelection(amount);
+      else handleFeatherSelection(amount);
     },
-    [selectionTools]
+    [handleExpandSelection, handleContractSelection, handleFeatherSelection]
+  );
+  const handlePromptExpandSelection = useCallback(
+    () => void handlePromptSelectionAmount('expand'),
+    [handlePromptSelectionAmount]
+  );
+  const handlePromptContractSelection = useCallback(
+    () => void handlePromptSelectionAmount('contract'),
+    [handlePromptSelectionAmount]
+  );
+  const handlePromptFeatherSelection = useCallback(
+    () => void handlePromptSelectionAmount('feather'),
+    [handlePromptSelectionAmount]
   );
 
   const handleCropToSelection = useCallback(() => {
@@ -1805,7 +1819,7 @@ export function App() {
       tonalActions.handleApplyFilter(type, params);
       autoActionStoreActions.recordStep(
         'apply-filter',
-        t('Filter: {type}', { type: tc('filterId', type) }),
+        t('Filter: {type}', { type: td(FILTER_LABELS[type]) }),
         {
           filterType: type,
           ...(params || {}),
@@ -2271,8 +2285,11 @@ export function App() {
         return;
       }
       if (tool === 'frame' && frameEditTools.handleFrameEditPointerMove(e)) return;
-      if (shapeFillTools.handleShapeFillPointerMove(e)) return;
-      selectionTools.handleSelectionPointerMove(getCanvasCoords(e));
+      if (shapeFillTools.handleShapeFillPointerMove(e, coalescedEvents)) return;
+      selectionTools.handleSelectionPointerMove(
+        getCanvasCoords(e),
+        tool === 'select-lasso' ? coalescedEvents?.map((ev) => getCanvasCoords(ev)) : undefined
+      );
     },
     [
       drawing,
@@ -2406,7 +2423,7 @@ export function App() {
     toggleLayerColor: layerMgr.toggleLayerColor,
     handleConvertLayer: tonalActions.handleConvertLayer,
     deleteLayer: collab.handleDeleteLayer,
-    handleApplyFilter: handleRecordedApplyFilter,
+    handleOpenFilter: tonalActions.handleOpenFilter,
     zoomIn: nav.zoomIn,
     zoomOut: nav.zoomOut,
     resetZoomAndCenter: nav.resetZoomAndCenter,
@@ -2535,9 +2552,9 @@ export function App() {
       onPasteSelection: docLifecycle.handlePasteSelectedLayer,
       onMoveSelectionToNewLayer: selectionTools.handleMoveSelectionToNewLayer,
       onInvertSelection: selectionTools.handleInvertSelection,
-      onExpandSelection: selectionTools.handleExpandSelection,
-      onContractSelection: selectionTools.handleContractSelection,
-      onFeatherSelection: selectionTools.handleFeatherSelection,
+      onExpandSelection: handlePromptExpandSelection,
+      onContractSelection: handlePromptContractSelection,
+      onFeatherSelection: handlePromptFeatherSelection,
       transformSession: selectionTools.transformSession,
       setTransformSession: selectionTools.setTransformSession,
       onApplyTransform: selectionTools.handleApplyTransform,
@@ -2855,6 +2872,8 @@ export function App() {
         handleTonalApply={tonalActions.handleTonalApply}
         handleTonalPreviewChange={tonalActions.handleTonalPreviewChange}
         handleApplyFilter={handleRecordedApplyFilter}
+        handleFilterPreviewChange={tonalActions.handleFilterPreviewChange}
+        handleFilterClose={tonalActions.handleFilterClose}
         handleApplyAdjustment={tonalActions.handleApplyAdjustment}
         handleApplyLayerStyles={tonalActions.handleApplyLayerStyles}
         handleConfirmTone={tonalActions.handleConfirmTone}

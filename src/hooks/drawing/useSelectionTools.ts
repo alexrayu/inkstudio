@@ -15,6 +15,7 @@ import {
 import { documentStore } from '../../utils/documentStore';
 import type { TileFormat } from '../../utils/tauriEnv';
 import {
+  LASSO_MIN_SPACING_PX,
   computePolygonBounds,
   isPointInSelection,
   selectionMetaToCanvasSelection,
@@ -276,7 +277,11 @@ export interface UseSelectionToolsResult {
     e: React.PointerEvent<HTMLElement>,
     pt: { x: number; y: number }
   ) => boolean;
-  handleSelectionPointerMove: (pt: { x: number; y: number }) => boolean;
+  /** `samples`: every pen position since the last event (ending at `pt`), for a smooth lasso. */
+  handleSelectionPointerMove: (
+    pt: { x: number; y: number },
+    samples?: Array<{ x: number; y: number }>
+  ) => boolean;
   handleSelectionPointerUp: (
     pt: { x: number; y: number },
     e?: React.PointerEvent<HTMLElement>
@@ -334,6 +339,30 @@ export function useSelectionTools({
   );
   const lassoPointsRef = useRef<Array<{ x: number; y: number }>>([]);
   const lassoModeRef = useRef<NativeSelectionCombineMode>('replace');
+  const lassoPreviewRafRef = useRef<number | null>(null);
+
+  // The outline is redrawn at most once per frame, however fast the pen reports.
+  const scheduleLassoPreview = useCallback(() => {
+    const flush = () => {
+      const pts = lassoPointsRef.current;
+      if (pts.length === 0) return;
+      setSelection({
+        type: 'lasso',
+        bounds: computePolygonBounds(pts),
+        polygon: [...pts],
+        isDraftPreview: true,
+      });
+    };
+    if (typeof requestAnimationFrame === 'undefined') {
+      flush();
+      return;
+    }
+    if (lassoPreviewRafRef.current !== null) return;
+    lassoPreviewRafRef.current = requestAnimationFrame(() => {
+      lassoPreviewRafRef.current = null;
+      if (isMountedRef.current) flush();
+    });
+  }, []);
 
   const isMountedRef = useRef<boolean>(true);
 
@@ -985,7 +1014,7 @@ export function useSelectionTools({
   );
 
   const handleSelectionPointerMove = useCallback(
-    (pt: { x: number; y: number }): boolean => {
+    (pt: { x: number; y: number }, samples?: Array<{ x: number; y: number }>): boolean => {
       const { tool } = useToolStore.getState();
 
       if (selectionDragRef.current?.isDragging) {
@@ -1031,22 +1060,18 @@ export function useSelectionTools({
           return false;
         }
         const pts = lassoPointsRef.current;
-        const last = pts[pts.length - 1];
-        if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= 2) {
-          pts.push(pt);
-          setSelection({
-            type: 'lasso',
-            bounds: computePolygonBounds(pts),
-            polygon: [...pts],
-            isDraftPreview: true,
-          });
+        const before = pts.length;
+        for (const p of samples && samples.length > 0 ? samples : [pt]) {
+          const last = pts[pts.length - 1];
+          if (Math.hypot(p.x - last.x, p.y - last.y) >= LASSO_MIN_SPACING_PX) pts.push(p);
         }
+        if (pts.length !== before) scheduleLassoPreview();
         return true;
       }
 
       return false;
     },
-    [dimensions.height, dimensions.width]
+    [dimensions.height, dimensions.width, scheduleLassoPreview]
   );
 
   const handleSelectionPointerUp = useCallback(

@@ -283,6 +283,19 @@ function loadInitialGradientSettings(): GradientSettings {
           return {
             ...DEFAULT_GRADIENT_SETTINGS,
             ...rec,
+            // Older options bars saved values the engine rejects ('none', 'mirror', 'darken', 'lighten').
+            repeat:
+              (rec.repeat as string) === 'mirror'
+                ? 'reflect'
+                : rec.repeat === 'repeat' || rec.repeat === 'reflect'
+                  ? rec.repeat
+                  : 'clamp',
+            blendMode:
+              rec.blendMode === 'multiply' ||
+              rec.blendMode === 'screen' ||
+              rec.blendMode === 'overlay'
+                ? rec.blendMode
+                : 'normal',
             stops:
               validStops.length >= 2
                 ? validStops

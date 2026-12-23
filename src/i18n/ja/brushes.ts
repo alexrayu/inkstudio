@@ -1043,8 +1043,8 @@ export const JA_BRUSHES: TranslationDictionary = {
     'ライブラリから完全に削除されます。この操作は元に戻せません。',
   'Import Brush': 'ブラシを読み込み',
   'Import Brush...': 'ブラシを読み込み...',
-  'Import Brush (.inkb, .sut)': 'ブラシを読み込み (.inkb, .sut)',
-  'Drop .inkb / .sut': '.inkb / .sut をドロップ',
+  'Import Brush (.inkb, .sut, .sutg)': 'ブラシを読み込み (.inkb, .sut, .sutg)',
+  'Drop .inkb / .sut / .sutg': '.inkb / .sut / .sutg をドロップ',
   'Importing...': '読み込み中...',
   'Import failed': '読み込みに失敗しました',
   'Brush Import Failed': 'ブラシの読み込みに失敗しました',
@@ -1053,6 +1053,10 @@ export const JA_BRUSHES: TranslationDictionary = {
   'Imported custom brush': 'カスタムブラシを読み込みました',
   'Imported "{name}"': '「{name}」を読み込みました',
   'Imported brush "{name}"': 'ブラシ「{name}」を読み込みました',
+  'No brushes were found in this file.': 'このファイルにブラシが見つかりませんでした。',
+  'Imported {count} brushes into "{group}"': '{count} 個のブラシを「{group}」に読み込みました',
+  'Imported {count} brushes into "{group}" ({skipped} other tools skipped)':
+    '{count} 個のブラシを「{group}」に読み込みました（他のツール {skipped} 個はスキップ）',
   'Imported "{name}" into "{group}"': '「{name}」を「{group}」に読み込みました',
   'Imported "{name}" (Notice: {notice})': '「{name}」を読み込みました（注意: {notice}）',
   'Imported "{name}" with {count} CSP import notices':
@@ -1592,12 +1596,6 @@ export const JA_BRUSHES: TranslationDictionary = {
   'Refer: All': '参照: すべて',
   'Refer: Active': '参照: 編集層',
   Ref: '参照',
-  'Expand +5px': '拡張 +5px',
-  'Expand 5px': '5px 拡張',
-  'Expand Selection by 5px': '選択範囲を 5px 拡張',
-  'Contract 5px': '5px 縮小',
-  'Feather 5px': '5px ぼかし',
-  'Feather Selection (5px)': '選択範囲の境界をぼかす (5px)',
   'Cut Selection (Ctrl+X)': '選択範囲を切り取り (Ctrl+X)',
   'Copy Selection (Ctrl+C)': '選択範囲をコピー (Ctrl+C)',
   'Paste to New Layer (Ctrl+V)': '新規レイヤーに貼り付け (Ctrl+V)',
@@ -1945,8 +1943,8 @@ export const JA_BRUSHES: TranslationDictionary = {
   'Your custom brushes and groups will not be affected.':
     'カスタムブラシやグループには影響しません。',
   'Restored default brushes': 'デフォルトブラシを復元しました',
-  'No brushes available. Import (.inkb / .sut), click New, or restore default brushes.':
-    '利用可能なブラシがありません。インポート（.inkb / .sut）、新規作成、またはデフォルトブラシを復元してください。',
+  'No brushes available. Import (.inkb / .sut / .sutg), click New, or restore default brushes.':
+    '利用可能なブラシがありません。インポート（.inkb / .sut / .sutg）、新規作成、またはデフォルトブラシを復元してください。',
   // Liquify targets & Brush Studio tip library
   'Liquify Target Layers': 'ゆがみの対象レイヤー',
   'Which layers Liquify warps': 'ゆがみをかけるレイヤー',
@@ -1964,6 +1962,8 @@ export const JA_BRUSHES: TranslationDictionary = {
   'Dots': 'ドット',
   'Sampled': 'サンプル',
   'Delete tip {name}': '先端「{name}」を削除',
+  'Rename tip {name}': '先端「{name}」の名前を変更',
+  'selection::Expand': '拡張',
   'Import an image as a tip': '画像を先端として読み込む',
   'Capture from Canvas': 'キャンバスから取り込む',
   'Drag a box over your canvas and use it as the tip': 'キャンバス上を矩形で囲み、その部分を先端にします',
@@ -1986,7 +1986,7 @@ export const JA_BRUSHES: TranslationDictionary = {
   'Live': 'ライブ',
   'Show Sample S-Curve Stroke': 'S字のサンプルストロークを表示',
   'New Brush': '新規ブラシ',
-  'No decoration brushes. Import (.inkb / .sut) or click New to add one.': 'デコレーションブラシがありません。読み込む（.inkb / .sut）か、「新規」をクリックして追加してください。',
+  'No decoration brushes. Import (.inkb / .sut / .sutg) or click New to add one.': 'デコレーションブラシがありません。読み込む（.inkb / .sut / .sutg）か、「新規」をクリックして追加してください。',
   'Stabilizer Presets & Pull-String Mode': '手ブレ補正のプリセットと糸引きモード',
   'Pull': '糸引き',
   'Stabilizer Presets & Mode': '手ブレ補正のプリセットとモード',

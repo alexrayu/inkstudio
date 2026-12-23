@@ -1252,7 +1252,25 @@ export interface HistoryItem extends HistoryItemMeta {
 
 export type ExpressionColor = 'color' | 'gray' | 'monochrome';
 
-export type FilterType = 'gaussian-blur' | 'motion-blur' | 'unsharp-mask' | 'film-grain';
+export type FilterType =
+  | 'gaussian-blur'
+  | 'motion-blur'
+  | 'unsharp-mask'
+  | 'film-grain'
+  | 'sharpen'
+  | 'hsl-adjust'
+  | 'desaturate'
+  | 'auto-contrast'
+  | 'color-to-alpha'
+  | 'halftone'
+  | 'oil-paint'
+  | 'pixelize'
+  | 'reduce-colors'
+  | 'edge-detect'
+  | 'emboss'
+  | 'tone-curve'
+  | 'gradient-map'
+  | 'color-balance';
 
 export interface ToneCurvePoints {
   rgb: [number, number][];

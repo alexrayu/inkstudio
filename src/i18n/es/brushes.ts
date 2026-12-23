@@ -1043,8 +1043,8 @@ export const ES_BRUSHES: TranslationDictionary = {
     'El pincel se quitará de forma permanente de la biblioteca y no se podrá deshacer.',
   'Import Brush': 'Importar pincel',
   'Import Brush...': 'Importar pincel...',
-  'Import Brush (.inkb, .sut)': 'Importar pincel (.inkb, .sut)',
-  'Drop .inkb / .sut': 'Suelta un .inkb / .sut',
+  'Import Brush (.inkb, .sut, .sutg)': 'Importar pincel (.inkb, .sut, .sutg)',
+  'Drop .inkb / .sut / .sutg': 'Suelta un .inkb / .sut / .sutg',
   'Importing...': 'Importando...',
   'Import failed': 'Error de importación',
   'Brush Import Failed': 'Error al importar el pincel',
@@ -1053,6 +1053,10 @@ export const ES_BRUSHES: TranslationDictionary = {
   'Imported custom brush': 'Pincel personalizado importado',
   'Imported "{name}"': 'Se importó “{name}”',
   'Imported brush "{name}"': 'Pincel "{name}" importado',
+  'No brushes were found in this file.': 'No se encontraron pinceles en este archivo.',
+  'Imported {count} brushes into "{group}"': '{count} pinceles importados en "{group}"',
+  'Imported {count} brushes into "{group}" ({skipped} other tools skipped)':
+    '{count} pinceles importados en "{group}" (se omitieron {skipped} herramientas de otro tipo)',
   'Imported "{name}" into "{group}"': 'Se importó “{name}” en “{group}”',
   'Imported "{name}" (Notice: {notice})': 'Se importó «{name}» (aviso: {notice})',
   'Imported "{name}" with {count} CSP import notices':
@@ -1592,12 +1596,6 @@ export const ES_BRUSHES: TranslationDictionary = {
   'Refer: All': 'Referir: todo',
   'Refer: Active': 'Referir: capa activa',
   Ref: 'Ref',
-  'Expand +5px': 'Expandir +5 px',
-  'Expand 5px': 'Expandir 5 px',
-  'Expand Selection by 5px': 'Expandir la selección 5 px',
-  'Contract 5px': 'Contraer 5 px',
-  'Feather 5px': 'Difuminar 5 px',
-  'Feather Selection (5px)': 'Difuminar el borde de la selección (5 px)',
   'Cut Selection (Ctrl+X)': 'Cortar la selección (Ctrl+X)',
   'Copy Selection (Ctrl+C)': 'Copiar la selección (Ctrl+C)',
   'Paste to New Layer (Ctrl+V)': 'Pegar en una capa nueva (Ctrl+V)',
@@ -1945,8 +1943,8 @@ export const ES_BRUSHES: TranslationDictionary = {
   'Your custom brushes and groups will not be affected.':
     'Tus pinceles y grupos personalizados no se verán afectados.',
   'Restored default brushes': 'Pinceles predeterminados restaurados',
-  'No brushes available. Import (.inkb / .sut), click New, or restore default brushes.':
-    'No hay pinceles disponibles. Importa uno (.inkb / .sut), pulsa Nuevo o restaura los pinceles predeterminados.',
+  'No brushes available. Import (.inkb / .sut / .sutg), click New, or restore default brushes.':
+    'No hay pinceles disponibles. Importa uno (.inkb / .sut / .sutg), pulsa Nuevo o restaura los pinceles predeterminados.',
   // Liquify targets & Brush Studio tip library
   'Liquify Target Layers': 'Capas afectadas por Licuar',
   'Which layers Liquify warps': 'Qué capas deforma Licuar',
@@ -1964,6 +1962,8 @@ export const ES_BRUSHES: TranslationDictionary = {
   'Dots': 'Puntos',
   'Sampled': 'Muestreada',
   'Delete tip {name}': 'Eliminar la punta {name}',
+  'Rename tip {name}': 'Cambiar el nombre de la punta {name}',
+  'selection::Expand': 'Expandir',
   'Import an image as a tip': 'Importar una imagen como punta',
   'Capture from Canvas': 'Capturar del lienzo',
   'Drag a box over your canvas and use it as the tip': 'Arrastra un recuadro sobre el lienzo y úsalo como punta',
@@ -1986,7 +1986,7 @@ export const ES_BRUSHES: TranslationDictionary = {
   'Live': 'En vivo',
   'Show Sample S-Curve Stroke': 'Mostrar trazo de muestra en S',
   'New Brush': 'Pincel nuevo',
-  'No decoration brushes. Import (.inkb / .sut) or click New to add one.': 'No hay pinceles de decoración. Importa uno (.inkb / .sut) o haz clic en Nuevo para añadirlo.',
+  'No decoration brushes. Import (.inkb / .sut / .sutg) or click New to add one.': 'No hay pinceles de decoración. Importa uno (.inkb / .sut / .sutg) o haz clic en Nuevo para añadirlo.',
   'Stabilizer Presets & Pull-String Mode': 'Preajustes del estabilizador y modo de cuerda',
   'Pull': 'Cuerda',
   'Stabilizer Presets & Mode': 'Preajustes y modo del estabilizador',

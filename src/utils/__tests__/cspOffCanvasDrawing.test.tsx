@@ -642,6 +642,16 @@ describe('CSP-Style Off-Canvas Drawing & Manga Bleed Frames', () => {
     expect(selApi!.selection?.type).toBe('lasso');
     expect(selApi!.selection?.polygon?.length).toBeGreaterThanOrEqual(3);
 
+    // 2b. Every pen position between two events is kept, down to sub-pixel steps (zoomed-in curves)
+    const curve = Array.from({ length: 20 }, (_, i) => ({ x: 100 + i, y: 300 + i * i * 0.1 }));
+    act(() => {
+      selApi!.handleDeselect();
+      selApi!.handleSelectionPointerDown(makeEvt(14), { x: 99, y: 300 });
+      selApi!.handleSelectionPointerMove(curve[curve.length - 1], curve);
+      selApi!.handleSelectionPointerUp(curve[curve.length - 1], makeEvt(14));
+    });
+    expect(selApi!.selection?.polygon).toEqual([{ x: 99, y: 300 }, ...curve]);
+
     // 3. Lasso drawn completely off-canvas in empty pasteboard -> clears selection cleanly
     act(() => {
       selApi!.handleSelectionPointerDown(makeEvt(13), { x: -300, y: -300 });

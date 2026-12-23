@@ -28,7 +28,7 @@ use ink_engine::tools::{
     compute_layer_histogram, enclose_and_fill_document, flood_fill_document, lasso_fill_document,
     paint_unfilled_document, pick_color_document_for_layer_with_radius, rasterize_bezier_path,
     rasterize_vector_layer,
-    recognize_quick_shape, render_gradient_rgba8, render_image_op_preview_rgba, render_shape_rgba8,
+    recognize_quick_shape, render_gradient_rgba8, render_image_op_layer_preview_rgba, render_shape_rgba8,
     shape_bounds, BezierPathParams, EncloseFillParams, FillOutcome, FilterApplyResult,
     FloodFillParams, GradientCommitResult, GradientParams, ImageOpSpec, LassoFillParams,
     LayerHistogram, LiquifyStepParams, PaintUnfilledParams, PickedColorDto, QuickShapeResult,
@@ -1740,7 +1740,7 @@ pub async fn native_image_op_preview(
                 (doc.clone_cow_snapshot_for_tool(), scratch)
             };
             let (lid, rect, rgba) = crate::system_perf::run_on_worker_pool(|| {
-                render_image_op_preview_rgba(
+                render_image_op_layer_preview_rgba(
                     &doc_snap,
                     layer_id.as_deref(),
                     &op,

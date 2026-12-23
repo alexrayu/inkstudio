@@ -179,8 +179,8 @@ fn legacy_sanitize_id(raw: &str) -> String {
 }
 
 const ALLOWED_DOCUMENT_EXTS: &[&str] = &[
-    "ink", "inkb", "psd", "psb", "clip", "csp", "lip", "sut", "png", "jpg", "jpeg", "webp", "bmp",
-    "gif", "svg", "avif", "ico", "tif", "tiff", "glb", "gltf", "obj", "cls", "json", "sora", // .sora: read-only legacy migrator
+    "ink", "inkb", "psd", "psb", "clip", "csp", "lip", "sut", "sutg", "png", "jpg", "jpeg", "webp",
+    "bmp", "gif", "svg", "avif", "ico", "tif", "tiff", "glb", "gltf", "obj", "cls", "json", "sora", // .sora: read-only legacy migrator
 ];
 
 const DIRECT_SAVE_ALLOWED_EXTS: &[&str] = &["ink", "psd", "psb", "png", "jpg", "jpeg", "webp"];
@@ -1224,6 +1224,21 @@ async fn parse_sut_sqlite(
     let wire = tokio::task::spawn_blocking(move || clip_parser::extract_sut_sqlite_binary(&owned))
         .await
         .map_err(|e| format!("SUT parser worker failed: {}", e))??;
+    Ok(tauri::ipc::Response::new(wire))
+}
+
+#[tauri::command]
+async fn parse_sutg_sqlite(
+    request: tauri::ipc::Request<'_>,
+) -> Result<tauri::ipc::Response, String> {
+    let body = raw_body(&request)?;
+    if body.len() as u64 > MAX_READ_FILE_BYTES {
+        return Err("SUTG file exceeds 512 MB safety limit".to_string());
+    }
+    let owned = body.to_vec();
+    let wire = tokio::task::spawn_blocking(move || clip_parser::extract_sutg_sqlite_binary(&owned))
+        .await
+        .map_err(|e| format!("SUTG parser worker failed: {}", e))??;
     Ok(tauri::ipc::Response::new(wire))
 }
 
@@ -3433,6 +3448,7 @@ pub fn run() {
             native_pick_save_path,
             native_save_file_with_dialog,
             parse_sut_sqlite,
+            parse_sutg_sqlite,
             native_flate_compress,
             native_flate_decompress,
             tablet_start_input,

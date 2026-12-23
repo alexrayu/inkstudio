@@ -26,11 +26,11 @@ If your graphics card can't run the canvas, the app draws on the processor inste
 
 ## What's in it
 
-**Brushes.** 50 built-in brushes, cleaned up in 2.0 so there are fewer near-duplicates. Brush Studio lets you tweak everything with a live scratchpad: pressure curves per brush, dual tips, ribbon brushes, tilt and twist. In the `Tip` tab you can pick a tip from the gallery, import a picture as a tip, or just box-select part of your canvas and turn it into one. Brushes save as `.inkb`, and Clip Studio `.sut` brushes import directly. Line art brushes that follow pen pressure start and end in a sharp point, and Brush Studio works with the eraser too.
+**Brushes.** 50 built-in brushes, cleaned up in 2.0 so there are fewer near-duplicates. Brush Studio lets you tweak everything with a live scratchpad: pressure curves per brush, dual tips, ribbon brushes, tilt and twist. In the `Tip` tab you can pick a tip from the gallery, import a picture as a tip, or just box-select part of your canvas and turn it into one. Brushes save as `.inkb`, and Clip Studio `.sut` brushes and `.sutg` brush packs import directly. Line art brushes that follow pen pressure start and end in a sharp point, and Brush Studio works with the eraser too.
 
 **Color that mixes like paint.** Blue and yellow give you green, not gray. This works in brushes, smudge, blur and gradients. Impasto adds actual relief to thick strokes. For picking colors there's a wheel, sliders, a 3D color sphere, color sets (`.cls` from Clip Studio works too), and a history of everything you've used. `Shift+Y` flips the canvas to grayscale to check values.
 
-**Editing.** Selections, Lasso Fill and Lasso Erase, Liquify (current layer, selected layers or everything visible), Puppet Warp, Mesh and Cage transforms, retouch tools, vector layers, curves, levels, gradient maps and filters. Fill handles gaps in lineart and can paint whatever area you missed. Rotate and flip layers, merge visible into a new layer, crop to selection, and there's a canvas grid that never ends up in your exports. Images you drop or paste in open in Free Transform, with `Fit` and `Fill` buttons. You can save your own layer tint color pairs.
+**Editing.** Selections, Lasso Fill and Lasso Erase, Liquify (current layer, selected layers or everything visible), Puppet Warp, Mesh and Cage transforms, retouch tools, vector layers, curves, levels, gradient maps and filters with live preview (HSV/HSL by color range, color balance, sharpen, color to alpha, halftone, oil paint and more). Fill handles gaps in lineart and can paint whatever area you missed. Rotate and flip layers, merge visible into a new layer, crop to selection, and there's a canvas grid that never ends up in your exports. Images you drop or paste in open in Free Transform, with `Fit` and `Fill` buttons. You can save your own layer tint color pairs.
 
 **Comics.** Frame border folders, horizontal and vertical text (with tate-chu-yoko, 縦中横), screentones, perspective rulers (1, 2 or 3 points) with brush snapping, symmetry ruler.
 
@@ -74,7 +74,7 @@ Languages: English, Japanese, Spanish.
 | --- | --- |
 | Opens | `.ink`, `.psd`, `.psb`, `.clip`, `.csp`, `.lip`, `.png`, `.jpg`, `.webp`, `.gif`, `.bmp`, `.svg` |
 | Saves | `.ink`, `.psd`, `.psb`, `.png`, `.jpg`, `.webp` |
-| Brushes | `.inkb` (import and export), `.sut` (import) |
+| Brushes | `.inkb` (import and export), `.sut` and `.sutg` (import) |
 | Palettes | `.cls`, `.png` |
 | 3D models | `.glb`, `.gltf`, `.obj` |
 | Animation | `.gif`, `.apng`, `.webm`, `.mp4`, PNG sequence |

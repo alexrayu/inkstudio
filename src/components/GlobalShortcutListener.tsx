@@ -16,7 +16,13 @@ import {
   flushPendingBrushSettingsSave,
   stepBrushSizePreset,
 } from '../utils/brushPresetManager';
-import { importBrushFile, isSupportedBrushFileName } from '../utils/inkbBrushFormat';
+import {
+  describeBrushPackImport,
+  importBrushFile,
+  importBrushPack,
+  isBrushPackFileName,
+  isSupportedBrushFileName,
+} from '../utils/inkbBrushFormat';
 import { TonalCorrectionType } from '../utils/toolConfigs';
 import { toggleCanvasGrid } from '../utils/canvasGrid';
 import {
@@ -1108,6 +1114,10 @@ export const GlobalShortcutListener: React.FC<GlobalShortcutListenerProps> = Rea
                 true,
                 t('Importing Brush: {fileName}...', { fileName: file.name })
               );
+              if (isBrushPackFileName(file.name)) {
+                p.showToast(describeBrushPackImport(await importBrushPack(file)));
+                return;
+              }
               const parsedBrush = await importBrushFile(file);
               p.showToast(t('Imported brush "{name}"', { name: parsedBrush.name }));
             } catch (err: unknown) {

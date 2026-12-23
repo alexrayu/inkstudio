@@ -26,14 +26,14 @@ use crate::selection::{SelectionCombineMode, WandReferMode};
 use crate::stroke::{centripetal_catmull_rom_to_bezier, StrokePoint};
 use crate::tiles::{RectI32, TileCoord, TILE_SIZE};
 use crate::tools::{
-    apply_image_op_to_document, commit_gradient_to_document, commit_shape_to_document,
+    apply_image_op_to_document, apply_tonal_rgba8, commit_gradient_to_document, commit_shape_to_document,
     compute_layer_histogram, enclose_and_fill_document, flood_fill_document, lasso_fill_document,
     paint_unfilled_document, pick_color_document, rasterize_bezier_path, rasterize_vector_layer,
-    recognize_quick_shape, render_image_op_preview_rgba, AffineState, BezierAnchor,
+    recognize_quick_shape, render_image_op_layer_preview_rgba, render_image_op_preview_rgba, AffineState, BezierAnchor,
     BezierPathParams, CageState, CurvePoint, EncloseFillParams, EncloseTarget, FillReferMode,
     FilterSpec, FloodFillParams, GradientBlendMode, GradientMapStop, GradientMeshNode,
     GradientMeshParams, GradientParams, GradientRepeatMode, GradientStop, GradientType,
-    ImageOpSpec, LassoFillParams, LiquifyMode, LiquifySettings, LiquifyStepParams,
+    ImageOpSpec, LassoFillParams, LevelChannel, LiquifyMode, LiquifySettings, LiquifyStepParams,
     PaintUnfilledParams, Point2D, PuppetPin, QuickShapeKind, RetouchKind, RetouchSession,
     RetouchSettings, RetouchStepParams, ShapeKind, ShapeMode, ShapeParams, SpongeMode, TonalRange,
     TonalSpec, TransformMode, TransformUpdatePayload, VectorStrokePath, VectorStrokePoint,
@@ -1193,6 +1193,7 @@ fn test_phase6_filters_tonal_corrections_and_histogram() {
                 gamma: 1.1,
                 out_black: 0,
                 out_white: 255,
+                channel: LevelChannel::Rgb,
             },
         },
         ImageOpSpec::Tonal {
@@ -1221,6 +1222,7 @@ fn test_phase6_filters_tonal_corrections_and_histogram() {
                     GradientMapStop { position: 0.0, color: "#112244".into() },
                     GradientMapStop { position: 1.0, color: "#ffeecc".into() },
                 ],
+                smooth: false,
             },
         },
         ImageOpSpec::Tonal {
@@ -1243,6 +1245,84 @@ fn test_phase6_filters_tonal_corrections_and_histogram() {
     let hist = compute_layer_histogram(&doc, Some(&lid), None).unwrap();
     assert_eq!(hist.rgb.len(), 256);
     assert_eq!(hist.total_opaque_pixels, (96 * 96) as u64);
+}
+
+/// Every filter the UI can send, in the exact JSON it sends, applies and undoes cleanly.
+#[test]
+fn test_color_artistic_and_edge_filters_apply_and_undo() {
+    let mut doc = make_doc("fx-doc", 128, 128);
+    let lid = active_id(&doc);
+    fill_layer_rect(&mut doc, &lid, 16, 16, 48, 96, [200, 80, 40, 255]);
+    fill_layer_rect(&mut doc, &lid, 64, 16, 48, 96, [40, 120, 220, 255]);
+    let probes = [(63, 60), (64, 60), (32, 32), (90, 90), (15, 60)];
+    let read_all = |doc: &Document| probes.map(|(x, y)| read_pixel(doc, &lid, x, y));
+    let original = read_all(&doc);
+
+    for json in [
+        r#"{"kind":"sharpen","strength":60}"#,
+        r#"{"kind":"hsl-adjust","model":"hsv","colorize":false,
+            "master":{"hue":20,"saturation":0,"lightness":0},
+            "ranges":[{"hue":0,"saturation":-40,"lightness":10}]}"#,
+        r#"{"kind":"desaturate","method":"luminosity"}"#,
+        r#"{"kind":"auto-contrast","clip":0.5,"perChannel":true}"#,
+        r##"{"kind":"color-to-alpha","color":"#ffffff","tolerance":0}"##,
+        r##"{"kind":"halftone","mode":"mono","pattern":"dot","size":8,"angle":45,
+            "inkColor":"#000000","transparent":false}"##,
+        r#"{"kind":"oil-paint","radius":4,"detail":16}"#,
+        r#"{"kind":"pixelize","size":9}"#,
+        r#"{"kind":"reduce-colors","colors":2,"dither":true}"#,
+        r#"{"kind":"edge-detect","strength":100,"output":"transparent-lines"}"#,
+        r#"{"kind":"emboss","angle":135,"height":2,"amount":100,"keepColor":false}"#,
+    ] {
+        let filter: FilterSpec = serde_json::from_str(json).unwrap_or_else(|e| panic!("{json}: {e}"));
+        let op = ImageOpSpec::Filter { filter };
+        let res = apply_image_op_to_document(&mut doc, Some(&lid), &op, None).unwrap();
+        assert!(res.modified, "{json} should modify the layer");
+        doc.undo();
+        assert_eq!(read_all(&doc), original, "{json} must undo cleanly");
+    }
+}
+
+/// The preview overlay replaces the layer, so it must still show what lies outside the selection.
+#[test]
+fn test_image_op_preview_with_selection_keeps_the_rest_of_the_layer() {
+    let mut doc = make_doc("fx-preview", 128, 128);
+    let lid = active_id(&doc);
+    fill_layer_rect(&mut doc, &lid, 0, 0, 128, 128, [200, 80, 40, 255]);
+    let _ = select_rect(&mut doc, RectI32::new(32, 32, 16, 16), SelectionCombineMode::Replace);
+    let op = ImageOpSpec::Tonal { tonal: TonalSpec::ReverseGradient };
+    let (_, rect, rgba) =
+        render_image_op_layer_preview_rgba(&doc, Some(&lid), &op, None).unwrap();
+    assert_eq!(rect, RectI32::new(0, 0, 128, 128));
+    let at = |x: usize, y: usize| &rgba[(y * 128 + x) * 4..][..4];
+    assert_eq!(at(4, 4), [200, 80, 40, 255]);
+    assert_eq!(at(40, 40), [55, 175, 215, 255]);
+    assert_eq!(at(48, 40), [200, 80, 40, 255]);
+}
+
+#[test]
+fn test_levels_channel_gray_saturation_and_smooth_gradient_map() {
+    let gray = [128u8, 128, 128, 255];
+    let levels: TonalSpec = serde_json::from_str(
+        r#"{"kind":"level-correction","inBlack":0,"inWhite":255,"gamma":1,"outBlack":0,
+            "outWhite":100,"channel":"g"}"#,
+    )
+    .unwrap();
+    assert_eq!(apply_tonal_rgba8(&gray, 1, 1, &levels), [128, 50, 128, 255]);
+
+    let saturate = TonalSpec::HueSaturation { hue: 0.0, saturation: 80.0, luminosity: 0.0 };
+    assert_eq!(apply_tonal_rgba8(&gray, 1, 1, &saturate), gray);
+
+    let map = |smooth| TonalSpec::GradientMap {
+        stops: vec![
+            GradientMapStop { position: 0.0, color: "#000000".into() },
+            GradientMapStop { position: 1.0, color: "#ffffff".into() },
+        ],
+        smooth,
+    };
+    let dark = [64u8, 64, 64, 255];
+    assert_eq!(apply_tonal_rgba8(&dark, 1, 1, &map(false))[0], 64);
+    assert_eq!(apply_tonal_rgba8(&dark, 1, 1, &map(true))[0], 40);
 }
 
 // ============================================================================

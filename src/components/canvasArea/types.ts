@@ -130,9 +130,9 @@ export interface CanvasAreaProps {
   onPasteSelection?: () => void;
   onMoveSelectionToNewLayer?: () => void;
   onInvertSelection?: () => void;
-  onExpandSelection?: (pixels: number) => void;
-  onContractSelection?: (pixels: number) => void;
-  onFeatherSelection?: (radius: number) => void;
+  onExpandSelection?: () => void;
+  onContractSelection?: () => void;
+  onFeatherSelection?: () => void;
   transformSession?: TransformSession | null;
   onUpdateTransformSession?: (updater: (prev: TransformSession) => TransformSession) => void;
   onApplyTransform?: () => void;

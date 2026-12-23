@@ -9,7 +9,7 @@ export const JA_MENU: TranslationDictionary = {
 
   // File menu
   'New...': '新規...',
-  'Import Brush (.inkb, .sut)...': 'ブラシを読み込み (.inkb, .sut)...',
+  'Import Brush (.inkb, .sut, .sutg)...': 'ブラシを読み込み (.inkb, .sut, .sutg)...',
   'Importing Brush: {name}...': 'ブラシ「{name}」を読み込み中...',
   'Imported brush "{name}"': 'ブラシ「{name}」を読み込みました',
   'Failed to import brush file.': 'ブラシファイルの読み込みに失敗しました。',
@@ -97,6 +97,21 @@ export const JA_MENU: TranslationDictionary = {
   'Motion Blur...': '移動ぼかし...',
   'Unsharp Mask...': 'アンシャープマスク...',
   'Film Grain...': 'フィルム粒子...',
+  'Color Adjustments': '色調補正',
+  'filterGroup::Blur': 'ぼかし',
+  'Artistic': 'アーティスティック',
+  'Edges & Relief': '輪郭と立体',
+  'Sharpen...': 'シャープ...',
+  'HSV/HSL Adjustment...': 'HSV/HSL調整...',
+  'Desaturate...': '彩度を下げる...',
+  'Auto Contrast...': '自動コントラスト...',
+  'Color to Alpha...': '色を透明化...',
+  'Halftone...': 'ハーフトーン...',
+  'Oil Paint...': '油彩...',
+  'Pixelize...': 'モザイク...',
+  'Reduce Colors...': '減色...',
+  'Edge Detection...': '輪郭検出...',
+  'Emboss...': 'エンボス...',
 
   // Ruler menu & perspective toasts
   'Perspective Ruler': 'パース定規',
@@ -502,12 +517,6 @@ export const JA_MENU: TranslationDictionary = {
   'blendModeId::saturation': '彩度',
   'blendModeId::color': 'カラー',
   'blendModeId::luminosity': '輝度',
-
-  // Contextual filter IDs (App.tsx auto-action recording)
-  'filterId::gaussian-blur': 'ガウスぼかし',
-  'filterId::motion-blur': '移動ぼかし',
-  'filterId::unsharp-mask': 'アンシャープマスク',
-  'filterId::film-grain': 'フィルム粒子',
 
   // Contextual expression color IDs (App.tsx auto-action recording)
   'expressionColorId::color': 'カラー',

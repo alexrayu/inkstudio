@@ -185,9 +185,9 @@ interface CanvasAreaContainerProps {
   onPasteSelection: () => void;
   onMoveSelectionToNewLayer: () => void;
   onInvertSelection: () => void;
-  onExpandSelection: (pixels?: number) => void;
-  onContractSelection: (pixels?: number) => void;
-  onFeatherSelection: (radius?: number) => void;
+  onExpandSelection: () => void;
+  onContractSelection: () => void;
+  onFeatherSelection: () => void;
   transformSession: TransformSession | null;
   setTransformSession: React.Dispatch<React.SetStateAction<TransformSession | null>>;
   onApplyTransform: () => void;
@@ -1175,7 +1175,7 @@ export const AppShell: React.FC<AppShellProps> = React.memo(
         <input
           ref={fileInputRef}
           type="file"
-          accept=".ink,.psd,.psb,.clip,.csp,.lip,.png,.jpg,.jpeg,.webp,.bmp,.gif,.svg,.inkb,.sut,.sora"
+          accept=".ink,.psd,.psb,.clip,.csp,.lip,.png,.jpg,.jpeg,.webp,.bmp,.gif,.svg,.inkb,.sut,.sutg,.sora"
           onChange={handleFileInputChange}
           className="hidden"
         />

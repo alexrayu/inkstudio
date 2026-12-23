@@ -785,7 +785,7 @@ export const AboutPresetsTab: React.FC<AboutPresetsTabProps> = ({
           <input
             ref={importRef}
             type="file"
-            accept=".inkb,.sut"
+            accept=".inkb,.sut,.sutg"
             className="hidden"
             onChange={(e) => {
               const f = e.target.files?.[0];

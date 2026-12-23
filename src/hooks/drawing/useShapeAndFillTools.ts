@@ -18,6 +18,7 @@ import {
   resolveLiquifyTargetLayers,
 } from '../layerManager/layerTreeOps';
 import { documentStore } from '../../utils/documentStore';
+import { LASSO_MIN_SPACING_PX } from '../../utils/selectionUtils';
 import { computeShapeGeometry, resolveShapeFillColor } from '../../utils/shapeEngine';
 import {
   EYEDROPPER_LOUPE_EVENT,
@@ -264,7 +265,10 @@ export interface UseShapeAndFillToolsResult {
     e: React.PointerEvent<HTMLElement>,
     pt: { x: number; y: number }
   ) => boolean;
-  handleShapeFillPointerMove: (e: React.PointerEvent<HTMLElement>) => boolean;
+  handleShapeFillPointerMove: (
+    e: React.PointerEvent<HTMLElement>,
+    coalescedEvents?: PointerEvent[]
+  ) => boolean;
   handleShapeFillPointerUp: (
     e: React.PointerEvent<HTMLElement>,
     pt: { x: number; y: number }
@@ -1270,7 +1274,7 @@ export function useShapeAndFillTools({
   );
 
   const handleShapeFillPointerMove = useCallback(
-    (e: React.PointerEvent<HTMLElement>): boolean => {
+    (e: React.PointerEvent<HTMLElement>, coalescedEvents?: PointerEvent[]): boolean => {
       const { tool, fillSettings } = useToolStore.getState();
 
       if (tool === 'pipette') {
@@ -1381,12 +1385,15 @@ export function useShapeAndFillTools({
           fillSettings.method === 'paint-unfilled') &&
         lassoFillPointsRef.current.length > 0
       ) {
-        const pt = getCanvasCoords(e);
         const pts = lassoFillPointsRef.current;
-        const last = pts[pts.length - 1];
-        const minSpacing = fillSettings.method === 'paint-unfilled' ? 1.0 : 1.5;
-        if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= minSpacing) {
-          pts.push(pt);
+        const minSpacing = fillSettings.method === 'paint-unfilled' ? 1.0 : LASSO_MIN_SPACING_PX;
+        const before = pts.length;
+        for (const ev of coalescedEvents && coalescedEvents.length > 0 ? coalescedEvents : [e]) {
+          const pt = getCanvasCoords(ev);
+          const last = pts[pts.length - 1];
+          if (Math.hypot(pt.x - last.x, pt.y - last.y) >= minSpacing) pts.push(pt);
+        }
+        if (pts.length !== before) {
           const method = fillSettings.method;
           scheduleDragPreviewFlush(() => {
             const curPts = lassoFillPointsRef.current;

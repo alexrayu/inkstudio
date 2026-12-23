@@ -9,7 +9,7 @@ export const ES_MENU: TranslationDictionary = {
 
   // File menu
   'New...': 'Nuevo...',
-  'Import Brush (.inkb, .sut)...': 'Importar pincel (.inkb, .sut)...',
+  'Import Brush (.inkb, .sut, .sutg)...': 'Importar pincel (.inkb, .sut, .sutg)...',
   'Importing Brush: {name}...': 'Importando pincel: {name}...',
   'Imported brush "{name}"': 'Pincel "{name}" importado',
   'Failed to import brush file.': 'No se pudo importar el archivo de pincel.',
@@ -97,6 +97,21 @@ export const ES_MENU: TranslationDictionary = {
   'Motion Blur...': 'Desenfoque de movimiento...',
   'Unsharp Mask...': 'Máscara de enfoque...',
   'Film Grain...': 'Grano de película...',
+  'Color Adjustments': 'Ajustes de color',
+  'filterGroup::Blur': 'Desenfoque',
+  'Artistic': 'Artísticos',
+  'Edges & Relief': 'Bordes y relieve',
+  'Sharpen...': 'Enfocar...',
+  'HSV/HSL Adjustment...': 'Ajuste HSV/HSL...',
+  'Desaturate...': 'Desaturar...',
+  'Auto Contrast...': 'Contraste automático...',
+  'Color to Alpha...': 'Color a transparencia...',
+  'Halftone...': 'Semitono...',
+  'Oil Paint...': 'Pintura al óleo...',
+  'Pixelize...': 'Pixelar...',
+  'Reduce Colors...': 'Reducir colores...',
+  'Edge Detection...': 'Detección de bordes...',
+  'Emboss...': 'Relieve...',
 
   // Ruler menu & perspective toasts
   'Perspective Ruler': 'Regla de perspectiva',
@@ -502,12 +517,6 @@ export const ES_MENU: TranslationDictionary = {
   'blendModeId::saturation': 'Saturación',
   'blendModeId::color': 'Color',
   'blendModeId::luminosity': 'Luminosidad',
-
-  // Contextual filter IDs (App.tsx auto-action recording)
-  'filterId::gaussian-blur': 'Desenfoque gaussiano',
-  'filterId::motion-blur': 'Desenfoque de movimiento',
-  'filterId::unsharp-mask': 'Máscara de enfoque',
-  'filterId::film-grain': 'Grano de película',
 
   // Contextual expression color IDs (App.tsx auto-action recording)
   'expressionColorId::color': 'Color',
