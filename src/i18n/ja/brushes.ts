@@ -1818,6 +1818,8 @@ export const JA_BRUSHES: TranslationDictionary = {
   'Divide Method': '分割方法',
   'Divide Frame Border (Same Folder)': 'コマ枠を分割（同一フォルダー）',
   'Divide Frame Folder (2 Folders)': 'コマ枠フォルダーを分割（2フォルダー）',
+  'Hold Shift to keep the dividing line straight (15° steps).':
+    'Shiftキーを押すと、分割線の角度を15°単位で固定できます。',
   'Border Width': '枠線の幅',
   'Vert Gutter': '縦の間隔',
   'Horiz Gutter': '横の間隔',

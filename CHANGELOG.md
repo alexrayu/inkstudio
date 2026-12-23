@@ -20,6 +20,7 @@
 - The button bar in the `Layer` panel can now be moved to the top or back to the bottom (with its new button, or by right-clicking the bar)
 - `Quick Access` can now hold panels and menu commands as well as tools, commands, and brushes, and has a new search box
 - Added more tools to `Quick Access` (`Gradient`, `Retouch / Blend`, `Pen / Vector`, `Selection Eraser`, `Object`, and `3D`)
+- Hold `Shift` while dividing a comic frame to keep the dividing line straight, in 15° steps
 - Added a `Symmetry Ruler` button that you can put on the top command bar or in `Quick Access` to turn symmetry on and off
 - If a broken graphics driver crashes Ink Studio while it is starting, the next launch now opens in CPU mode with a notice that explains what doesn't work there, and a `Try Graphics Card Again & Restart` button
 
@@ -34,6 +35,7 @@
 - The selection outline is easier to see while you are drawing it
 - The eraser now has `Brush Studio` and pressure settings within reach from the tool options and `Tool Property`
 - Brush blend mode can now be changed right from `Tool Property`
+- Dividing a comic frame now gives each half its own frame folder by default. To keep both panels in one folder, pick `Divide Frame Border (Same Folder)` in `Tool Property`
 - Added an `Anti-Alias` toggle for `Lasso Fill` and `Lasso Erase`
 - Exporting and saving PNG, JPEG, and WebP images now uses much less memory, because files are written straight to disk
 - The top bar now fits better in narrow windows
@@ -47,6 +49,9 @@
 - Fixed pixels copied or cut from the selection toolbar not being pasted by `Ctrl+V`
 - Fixed pasting a copied layer into another document not bringing its pixels along
 - Fixed selections being invisible in CPU mode: the moving outline and the preview of floating pixels now show
+- Fixed dividing a comic frame only working on the selected frame folder, even when the line was drawn across another one
+- Fixed the `Vert Gutter` and `Horiz Gutter` sliders doing nothing when dividing a comic frame
+- Fixed layers inside nested folders missing from the second panel after dividing a frame into 2 folders
 - Fixed custom brushes not remembering their blend mode
 - Fixed the eraser losing its custom tip or texture after switching tools
 - Fixed the layer right-click menu being hidden behind the next panel column or running off the window

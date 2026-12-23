@@ -1818,6 +1818,8 @@ export const ES_BRUSHES: TranslationDictionary = {
   'Divide Method': 'Método de división',
   'Divide Frame Border (Same Folder)': 'Dividir el marco de viñeta (misma carpeta)',
   'Divide Frame Folder (2 Folders)': 'Dividir la carpeta de marcos (2 carpetas)',
+  'Hold Shift to keep the dividing line straight (15° steps).':
+    'Mantén Mayús para mantener recta la línea de división (pasos de 15°).',
   'Border Width': 'Ancho del borde',
   'Vert Gutter': 'Margen vertical',
   'Horiz Gutter': 'Margen horizontal',

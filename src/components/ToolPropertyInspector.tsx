@@ -2508,7 +2508,7 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
 
       if (currentTool === 'frame') {
         const frameMode = frameSettings.mode ?? 'create';
-        const divideMode = frameSettings.divideMode ?? 'same-folder';
+        const divideMode = frameSettings.divideMode ?? 'split-folders';
         return (
           <div className="p-2.5 space-y-3 overflow-y-auto flex-1">
             <div className="text-[11px] font-medium text-ui-primary">
@@ -2629,6 +2629,9 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
                     {t('Divide Frame Folder (2 Folders)')}
                   </button>
                 </div>
+                <p className="text-[10px] text-ui-muted leading-relaxed">
+                  {t('Hold Shift to keep the dividing line straight (15° steps).')}
+                </p>
                 <CompactSlider
                   label={t('Vert Gutter')}
                   valueLabel={`${(frameSettings.gutterVerticalMm ?? 3.0).toFixed(1)}mm`}

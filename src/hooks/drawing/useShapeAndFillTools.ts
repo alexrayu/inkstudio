@@ -40,7 +40,9 @@ import {
   type NativeShapeParams,
 } from '../../utils/nativeEngineBridge';
 import {
+  constrainCutLineEnd,
   createRectFrame,
+  CutGutters,
   doesCutSegmentCrossFrame,
   MANGA_GUTTER_HORIZONTAL_MM,
   MANGA_GUTTER_VERTICAL_MM,
@@ -232,7 +234,8 @@ export interface UseShapeAndFillToolsParams {
     cutEnd: Point2D,
     dpi?: number,
     mode?: FrameDivideMode,
-    historyLabel?: string
+    historyLabel?: string,
+    gutters?: CutGutters
   ) => { divided: boolean; layerTreeDelta?: LayerTreeDelta; tileDeltas?: TileDelta[] };
   deleteLayer?: (id: string) => void;
   updateLayerThumbnail: (layerId: string, immediate?: boolean) => void;
@@ -365,6 +368,9 @@ export function useShapeAndFillTools({
     'lasso' | 'lasso-erase' | 'enclose-and-fill' | 'paint-unfilled' | null
   >(null);
   const frameStartRef = useRef<{ x: number; y: number } | null>(null);
+  // Unconstrained pointer position of the frame drag, so Shift can toggle without a pointer move
+  const frameRawEndRef = useRef<{ x: number; y: number } | null>(null);
+  const frameShiftRef = useRef(false);
   const shapeDragRef = useRef<{
     start: { x: number; y: number };
     end: { x: number; y: number };
@@ -491,7 +497,20 @@ export function useShapeAndFillTools({
         cancelFrameDrag();
       }
     });
+    const onShiftChange = (ev: KeyboardEvent) => {
+      const start = frameStartRef.current;
+      const rawEnd = frameRawEndRef.current;
+      if (ev.key !== 'Shift' || !start || !rawEnd) return;
+      frameShiftRef.current = ev.type === 'keydown';
+      if (useToolStore.getState().frameSettings.mode !== 'divide') return;
+      setFrameDragPreview({
+        mode: 'divide',
+        start,
+        end: frameShiftRef.current ? constrainCutLineEnd(start, rawEnd) : rawEnd,
+      });
+    };
     const onKeyDown = (ev: KeyboardEvent) => {
+      onShiftChange(ev);
       if (ev.key === 'Escape') {
         if (lassoFillPointsRef.current.length > 0) {
           ev.preventDefault();
@@ -504,9 +523,11 @@ export function useShapeAndFillTools({
       }
     };
     window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onShiftChange);
     return () => {
       unsub();
       window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onShiftChange);
     };
   }, []);
 
@@ -1183,6 +1204,8 @@ export function useShapeAndFillTools({
         // Edit mode is handled by useFrameEditTool
         if (mode === 'edit') return true;
         frameStartRef.current = pt;
+        frameRawEndRef.current = pt;
+        frameShiftRef.current = e.shiftKey;
         setFrameDragPreview({ mode, start: pt, end: pt });
         return true;
       }
@@ -1316,10 +1339,17 @@ export function useShapeAndFillTools({
       if (tool === 'frame' && frameStartRef.current) {
         const mode = useToolStore.getState().frameSettings.mode ?? 'create';
         if (mode === 'edit') return true;
-        const endPt = getCanvasCoords(e);
+        const rawEnd = getCanvasCoords(e);
+        frameRawEndRef.current = rawEnd;
+        frameShiftRef.current = e.shiftKey;
         scheduleDragPreviewFlush(() => {
-          if (!frameStartRef.current) return;
-          setFrameDragPreview({ mode, start: frameStartRef.current, end: endPt });
+          const start = frameStartRef.current;
+          if (!start) return;
+          const end =
+            mode === 'divide' && frameShiftRef.current
+              ? constrainCutLineEnd(start, rawEnd)
+              : rawEnd;
+          setFrameDragPreview({ mode, start, end });
         });
         return true;
       }
@@ -1652,6 +1682,9 @@ export function useShapeAndFillTools({
 
         if (mode === 'divide') {
           if (Math.hypot(pt.x - s.x, pt.y - s.y) < 8) return true;
+          const cutEnd = e.shiftKey ? constrainCutLineEnd(s, pt) : pt;
+          const isCrossed = (l: LayerItem) =>
+            (l.comicFrames || []).some((f) => doesCutSegmentCrossFrame(f, s, cutEnd));
           let targetFolder: LayerItem | undefined;
           if (activeLayer?.type === 'frame-folder') {
             targetFolder = activeLayer;
@@ -1659,23 +1692,39 @@ export function useShapeAndFillTools({
             const parent = layers.find((l) => l.id === activeLayer.parentId);
             if (parent?.type === 'frame-folder') targetFolder = parent;
           }
-          if (!targetFolder) {
-            targetFolder = layers.find(
-              (l) =>
-                l.type === 'frame-folder' &&
-                isLayerEffectivelyVisible(l) &&
-                (l.comicFrames || []).some((f) => doesCutSegmentCrossFrame(f, s, pt))
-            );
+          // The active folder wins, unless the line was drawn across another one
+          if (!targetFolder || !isCrossed(targetFolder)) {
+            targetFolder =
+              layers.find(
+                (l) => l.type === 'frame-folder' && isLayerEffectivelyVisible(l) && isCrossed(l)
+              ) ?? targetFolder;
           }
           if (!targetFolder) {
             showToast?.(t('No Frame Border Folder intersected by cut line'));
             return true;
           }
-          const divideMode = frameSettings.divideMode ?? 'same-folder';
+          const divideMode = frameSettings.divideMode ?? 'split-folders';
           const divideLabel =
             divideMode === 'split-folders' ? t('Divide Frame Folder') : t('Divide Frame Border');
           flushPendingHistoryTasks?.();
-          const res = divideFrameFolder(targetFolder.id, s, pt, dpi, divideMode, divideLabel);
+          const res = divideFrameFolder(
+            targetFolder.id,
+            s,
+            cutEnd,
+            dpi,
+            divideMode,
+            divideLabel,
+            {
+              verticalPx: mmToPixels(
+                frameSettings.gutterVerticalMm ?? MANGA_GUTTER_VERTICAL_MM,
+                dpi
+              ),
+              horizontalPx: mmToPixels(
+                frameSettings.gutterHorizontalMm ?? MANGA_GUTTER_HORIZONTAL_MM,
+                dpi
+              ),
+            }
+          );
           if (res.divided) {
             pushHistoryStep(
               'frame',

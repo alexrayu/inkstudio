@@ -377,7 +377,7 @@ const createInitialToolState = (): ToolStoreState => {
     textSettings: loadInitialTextSettings(),
     frameSettings: {
       mode: 'create',
-      divideMode: 'same-folder',
+      divideMode: 'split-folders',
       thickness: 4,
       fillBackground: true,
       fillColor: '#ffffff',
