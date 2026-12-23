@@ -67,6 +67,7 @@
 - Fixed the `Vert Gutter` and `Horiz Gutter` sliders doing nothing when dividing a comic frame
 - Fixed layers inside nested folders missing from the second panel after dividing a frame into 2 folders
 - Fixed custom brushes not remembering their blend mode
+- Fixed the `Brush Name` field in Brush Studio resetting while you type or paste, so only the first letter could be entered
 - Fixed the eraser losing its custom tip or texture after switching tools
 - Fixed the layer right-click menu being hidden behind the next panel column or running off the window
 - Fixed the layer color label popup getting cut off at the panel edge
