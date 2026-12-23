@@ -146,6 +146,14 @@ pub(crate) fn lock_dx12_test() -> std::sync::MutexGuard<'static, ()> {
     DX12_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// How long GPU tests wait for a result that may have to compile its shaders first. Test binaries
+/// usually run without the bundled DXC, and FXC needs over 3 s for the live-stroke pipelines alone
+/// on Iris Xe (~11 s for Natural Paint). Headless engines skip the background prewarm, so the
+/// first test in a process pays for that. Waits end as soon as the result arrives: only a real
+/// failure takes this long.
+#[cfg(test)]
+pub(crate) const COLD_SHADER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
 #[cfg(test)]
 mod tests {
     use super::*;
