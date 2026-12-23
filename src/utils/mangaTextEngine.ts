@@ -69,10 +69,18 @@ const ROTATED_PUNCTUATION = new Set([
   '=', '＝', '_', '＿',
 ]);
 
-// Japanese punctuation that needs shifting to the upper right corner in vertical mode
-const SHIFTED_PUNCTUATION = new Set([
-  '。', '、', '，', '．', '・',
+// Commas and full stops sit in the upper right corner of the cell in vertical mode.
+// The middle dot (・) is not one of them: it stays centered.
+const CORNER_PUNCTUATION = new Set([
+  '。', '、', '，', '．',
 ]);
+
+/** Gap between a corner mark and the cell edges, in em, as in the vertical glyphs of Japanese fonts. */
+const CORNER_MARK_MARGIN = 0.03;
+/** Corner shift in em when the mark cannot be measured; fits full-width Japanese fonts. */
+const CORNER_MARK_FALLBACK_SHIFT = 0.65;
+/** Marks closer than this to the cell center, in em, belong to a font that centers them. */
+const CENTERED_MARK_TOLERANCE = 0.12;
 
 // Japanese small kana (拗音・促音) shift subtly toward top-right in traditional vertical lettering
 const SMALL_KANA = new Set([
@@ -264,6 +272,66 @@ function measureFontVerticalMetrics(
   };
 }
 
+/** Ink bounds around the drawing point, for the current alignment and baseline of the context. */
+function measureInkBox(
+  ctx: CanvasRenderingContext2D,
+  char: string
+): { left: number; right: number; top: number; bottom: number } | null {
+  const m = ctx.measureText(char);
+  const box = {
+    left: -m.actualBoundingBoxLeft,
+    right: m.actualBoundingBoxRight,
+    top: -m.actualBoundingBoxAscent,
+    bottom: m.actualBoundingBoxDescent,
+  };
+  return Object.values(box).every(Number.isFinite) && box.right > box.left && box.bottom > box.top
+    ? box
+    : null;
+}
+
+/**
+ * Offset that moves a comma or full stop from its horizontal place to the upper right corner of
+ * a vertical cell. Canvas cannot use the font's own vertical glyphs, and the horizontal place
+ * differs between full-width and proportional fonts, so the mark itself is measured.
+ */
+function getCornerMarkShift(
+  ctx: CanvasRenderingContext2D | null,
+  char: string,
+  fontSize: number
+): { dx: number; dy: number } {
+  const fallback = {
+    dx: fontSize * CORNER_MARK_FALLBACK_SHIFT,
+    dy: -fontSize * CORNER_MARK_FALLBACK_SHIFT,
+  };
+  if (!ctx) return fallback;
+
+  const { textAlign, textBaseline } = ctx;
+  // Same anchor as the vertical drawing pass
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  setContextLetterSpacing(ctx, 0);
+  const mark = measureInkBox(ctx, char);
+  // A square kanji shows where the cell really is: fonts place it differently around "middle"
+  const kanji = measureInkBox(ctx, '国');
+  ctx.textAlign = textAlign;
+  ctx.textBaseline = textBaseline;
+  if (!mark || !kanji) return fallback;
+
+  const cellX = (kanji.left + kanji.right) * 0.5;
+  const cellY = (kanji.top + kanji.bottom) * 0.5;
+  const tolerance = fontSize * CENTERED_MARK_TOLERANCE;
+  // Traditional Chinese fonts center these marks in both writing directions
+  if (
+    Math.abs((mark.left + mark.right) * 0.5 - cellX) < tolerance &&
+    Math.abs((mark.top + mark.bottom) * 0.5 - cellY) < tolerance
+  ) {
+    return { dx: 0, dy: 0 };
+  }
+
+  const edge = fontSize * (0.5 - CORNER_MARK_MARGIN);
+  return { dx: cellX + edge - mark.right, dy: cellY - edge - mark.top };
+}
+
 function wrapParagraph(
   paragraph: string,
   maxWidth: number,
@@ -430,6 +498,7 @@ export function computeMangaTextLayout(
   let maxColHeight = 0;
   const glyphs: PositionedGlyph[] = [];
   const lines: PositionedLine[] = [];
+  const cornerShifts = new Map<string, { dx: number; dy: number }>();
 
   rawParagraphs.forEach((line, colIndex) => {
     const cells = splitVerticalCells(line, options.tateChuYoko ?? 0);
@@ -449,9 +518,13 @@ export function computeMangaTextLayout(
         if (runWidth > fontSize) scaleX = fontSize / runWidth;
       } else if (ROTATED_PUNCTUATION.has(char)) {
         rotateDeg = 90;
-      } else if (SHIFTED_PUNCTUATION.has(char)) {
-        dx = fontSize * 0.28;
-        dy = -fontSize * 0.28;
+      } else if (CORNER_PUNCTUATION.has(char)) {
+        let shift = cornerShifts.get(char);
+        if (!shift) {
+          shift = getCornerMarkShift(measureCtx, char, fontSize);
+          cornerShifts.set(char, shift);
+        }
+        ({ dx, dy } = shift);
       } else if (SMALL_KANA.has(char)) {
         dx = fontSize * 0.1;
         dy = -fontSize * 0.08;
