@@ -11,23 +11,15 @@
 - Line art brushes whose size follows pen pressure now start and end in a natural sharp point, with no blob where the pen touches down and no blunt cap where it lifts. Brushes with their own `Starting` / `Ending` taper keep using theirs
 - Collaborators' strokes now appear live while they are still drawing them, with their brush tip, size, opacity, eraser, and symmetry, on the correct layer, and turn into the final stroke without a flash
 - Added `Lasso Erase`: draw a freehand shape to erase everything inside it. Find it in the `Fill` tool methods, from the `Eraser` tool options, or give it your own shortcut
-- Added everyday brushes: `Soft Airbrush`, `Hard Round`, `Soft Round`, and `Flat Color / Cel Shading` in the `Brush` section, `Maru Pen`, `Monoline Fineliner`, and `Fude Brush Pen` in the `Pen` section, and a texture-free `Simple Blender` in the `Blend` section
-- Added a new `Eraser` section with three erasers: `Hard Eraser`, `Soft Eraser`, and `Kneaded Eraser`, which lightens pencil a little with every pass. Each one keeps its own settings, and the `Eraser` tool remembers the last one you used
-- You can now use `Brush Studio` with the `Eraser`, and save your own eraser presets
+- You can now use `Brush Studio` with the `Eraser`
 - Added `Alt + Space + Drag` as its own combination you can assign in `Preferences` -> `Modifier Keys`
 - Added `Fit` and `Fill` buttons to `Free Transform` to fit an image inside the canvas or cover it in one click, plus a live readout of its size in pixels
 - Added custom `Layer Tint` swatches: save your favorite `Main` / `Sub` color pairs and apply them in one click, with blue and red animation presets included
 - The button bar in the `Layer` panel can now be moved to the top or back to the bottom (with its new button, or by right-clicking the bar)
 - `Quick Access` can now hold panels and menu commands as well as tools, commands, and brushes, and has a new search box
 - Added more tools to `Quick Access` (`Gradient`, `Retouch / Blend`, `Pen / Vector`, `Selection Eraser`, `Object`, and `3D`)
-- Added 11 new filters to the `Filter` menu: `Sharpen`, `HSV/HSL Adjustment` (with separate settings for reds, yellows, greens, cyans, blues, and magentas, plus `Colorize`), `Auto Contrast`, `Desaturate`, `Color to Alpha`, `Halftone` (one color, artwork colors, or CMYK print), `Oil Paint`, `Pixelize`, `Reduce Colors`, `Edge Detection`, and `Emboss`
-- `Tone Curves`, `Gradient Map`, and `Color Balance` can now be applied straight to a layer from `Filter` -> `Color Adjustments`, without creating an adjustment layer
-- Filters now show a live preview on the canvas while you change their settings, and their window can be dragged out of the way
-- Hold `Shift` while dividing a comic frame to keep the dividing line straight, in 15° steps
 - Added a `Symmetry Ruler` button that you can put on the top command bar or in `Quick Access` to turn symmetry on and off
 - If a broken graphics driver crashes Ink Studio while it is starting, the next launch now opens in CPU mode with a notice that explains what doesn't work there, and a `Try Graphics Card Again & Restart` button
-- You can now import Clip Studio tool groups (`.sutg`): every brush in the pack lands in its own sub tool group
-- Saved brush tips can now be renamed: hover a tip in the `Tip` tab of Brush Studio and click the pencil
 
 ### Improvements
 - Stroke ends now follow the way you actually release the pen, including with stabilization on, so lines no longer stop blunt with a hair-thin tail behind them
@@ -40,16 +32,11 @@
 - The selection outline is easier to see while you are drawing it
 - The eraser now has `Brush Studio` and pressure settings within reach from the tool options and `Tool Property`
 - Brush blend mode can now be changed right from `Tool Property`
-- `Tool Property` now has the settings that were only in the tool options bar, so you can keep the bar hidden: `Source` and `Area` for the `Eyedropper`, `Opacity` for bucket fill, `Erase Ink` for brushes, `Lasso Erase` for the `Eraser`, `Free Transform`, brush sizes up to 1000 px, and your installed system fonts for `Text`
-- Dividing a comic frame now gives each half its own frame folder by default. To keep both panels in one folder, pick `Divide Frame Border (Same Folder)` in `Tool Property`
 - Added an `Anti-Alias` toggle for `Lasso Fill` and `Lasso Erase`
 - Exporting and saving PNG, JPEG, and WebP images now uses much less memory, because files are written straight to disk
-- The `Filter` menu is now grouped into `Color Adjustments`, `Blur`, `Sharpen`, `Artistic`, and `Edges & Relief`
 - The top bar now fits better in narrow windows
 - `Copy Diagnostics` now also includes the log from the previous launch, so a crash can still be tracked down after restarting
 - Spanish and Japanese translations for the new features, plus many older buttons and messages that were still in English
-- The expand, contract, and feather selection buttons now ask how many pixels to use instead of always applying 5 px
-- `Lasso` selection, `Lasso Fill`, and `Lasso Erase` now follow fast pen strokes smoothly instead of cutting corners, also when zoomed in, and the `Lasso` selection no longer drags a straight line back to its starting point while you draw
 
 ### Bug Fixes
 - Fixed fast curved lines (like a quickly drawn `3`) sometimes getting little ink bumps or hooks, while real sharp corners still stay sharp
@@ -58,16 +45,7 @@
 - Fixed pixels copied or cut from the selection toolbar not being pasted by `Ctrl+V`
 - Fixed pasting a copied layer into another document not bringing its pixels along
 - Fixed selections being invisible in CPU mode: the moving outline and the preview of floating pixels now show
-- Fixed `Unsharp Mask` having almost no visible effect
-- Fixed gradients not drawing after picking some `Repeat` or blend mode options in the tool options bar
-- Fixed the `R`, `G`, and `B` channel buttons in `Level Correction` being ignored
-- Fixed raising the saturation in `Hue/Saturation/Luminosity` tinting grays red
-- Fixed the rest of the layer disappearing while previewing a tonal correction inside a selection
-- Fixed dividing a comic frame only working on the selected frame folder, even when the line was drawn across another one
-- Fixed the `Vert Gutter` and `Horiz Gutter` sliders doing nothing when dividing a comic frame
-- Fixed layers inside nested folders missing from the second panel after dividing a frame into 2 folders
 - Fixed custom brushes not remembering their blend mode
-- Fixed the `Brush Name` field in Brush Studio resetting while you type or paste, so only the first letter could be entered
 - Fixed the eraser losing its custom tip or texture after switching tools
 - Fixed the layer right-click menu being hidden behind the next panel column or running off the window
 - Fixed the layer color label popup getting cut off at the panel edge
