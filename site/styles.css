@@ -615,6 +615,15 @@ main {
   font: 15px/1.6 Consolas, "Cascadia Mono", Menlo, monospace;
 }
 
+.mac-notes {
+  max-width: 44em;
+  margin-top: 18px;
+}
+
+.mac-notes h3 + p {
+  margin-top: 6px;
+}
+
 .ref {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
