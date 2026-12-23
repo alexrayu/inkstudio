@@ -96,6 +96,7 @@ import {
 } from '../stores';
 import { PigmentBlendControl } from './PigmentBlendControl';
 import { PenPressurePanel } from './PenPressurePanel';
+import { TATE_CHU_YOKO_HINT, TateChuYokoControl } from './TateChuYokoControl';
 
 const LazyTool3DPropertyInspector = React.lazy(() =>
   import('./Tool3DPropertyInspector').then((m) => ({ default: m.Tool3DPropertyInspector }))
@@ -112,6 +113,7 @@ import {
   type ScrubSliderVariant,
 } from './ui';
 import { useI18n } from '../i18n';
+import { localizeCspImportWarning } from '../utils/cspImportWarnings';
 
 interface CompactSliderProps {
   label: string;
@@ -2209,10 +2211,23 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
               value={textSettings.writingMode === 'vertical-rl' ? 'vertical-rl' : 'horizontal-tb'}
               onChange={(mode) => toolStoreActions.updateTextSettings({ writingMode: mode })}
               options={[
-                { value: 'horizontal-tb', label: t('Horizontal') },
-                { value: 'vertical-rl', label: t('Vertical') },
+                { value: 'horizontal-tb', label: tc('writingMode', 'Horizontal') },
+                { value: 'vertical-rl', label: tc('writingMode', 'Vertical') },
               ]}
             />
+
+            {textSettings.writingMode === 'vertical-rl' && (
+              <div className="space-y-1">
+                <span className="block text-[10px] text-ui-muted" title={t(TATE_CHU_YOKO_HINT)}>
+                  {t('Tate-chu-yoko')}
+                </span>
+                <TateChuYokoControl
+                  fullWidth
+                  value={textSettings.tateChuYoko}
+                  onChange={(tateChuYoko) => toolStoreActions.updateTextSettings({ tateChuYoko })}
+                />
+              </div>
+            )}
 
             {/* Formatting & Alignment */}
             <div className="flex items-center justify-between gap-1.5">
@@ -2720,14 +2735,15 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
       : pressureSensitivityPct !== 0
         ? `${pressureSensitivityPct > 0 ? '+' : ''}${pressureSensitivityPct}%`
         : pressurePresetDisplayLabel;
-    const activeImportWarnings =
+    const activeImportWarnings = (
       isPaintTool(currentTool)
         ? activeCustomBrush?.importWarnings?.length
           ? activeCustomBrush.importWarnings
           : brushSettings.importWarnings?.length
             ? brushSettings.importWarnings
             : []
-        : [];
+        : []
+    ).map(localizeCspImportWarning);
 
     return (
       <>

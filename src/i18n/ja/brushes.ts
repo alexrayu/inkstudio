@@ -84,6 +84,7 @@ export const JA_BRUSHES: TranslationDictionary = {
   'tool::eraser': '消しゴム',
   'tool::decoration': 'デコレーション',
   'tool::eyedropper': 'スポイト',
+  'tool::pipette': 'スポイト',
   'tool::hand': '手のひら',
   'tool::zoom': 'ズーム',
   'tool::rotate': '回転',

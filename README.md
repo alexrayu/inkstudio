@@ -32,7 +32,7 @@ If your graphics card can't run the canvas, the app draws on the processor inste
 
 **Editing.** Selections, Lasso Fill and Lasso Erase, Liquify (current layer, selected layers or everything visible), Puppet Warp, Mesh and Cage transforms, retouch tools, vector layers, curves, levels, gradient maps and filters. Fill handles gaps in lineart and can paint whatever area you missed. Rotate and flip layers, merge visible into a new layer, crop to selection, and there's a canvas grid that never ends up in your exports. Images you drop or paste in open in Free Transform, with `Fit` and `Fill` buttons. You can save your own layer tint color pairs.
 
-**Comics.** Frame border folders, horizontal and vertical text, screentones, perspective rulers (1, 2 or 3 points) with brush snapping, symmetry ruler.
+**Comics.** Frame border folders, horizontal and vertical text (with tate-chu-yoko, 縦中横), screentones, perspective rulers (1, 2 or 3 points) with brush snapping, symmetry ruler.
 
 **3D Studio.** A separate panel for lighting and figure study. There are four built-in Asaro heads and bodies, or you can drop in your own `.glb`, `.gltf` or `.obj`. Up to 8 lights, PBR / ink / B&W shading, and the result goes straight onto a layer or into References. There's also a poseable mannequin and basic shapes for blocking out perspective.
 

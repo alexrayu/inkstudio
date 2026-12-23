@@ -58,6 +58,7 @@ import {
   useCanvasTipCaptureActive,
 } from '../utils/canvasTipCapture';
 import { isImeComposing, useI18n } from '../i18n';
+import { localizeCspImportWarning } from '../utils/cspImportWarnings';
 
 type StudioTabId =
   | 'tip'
@@ -142,7 +143,7 @@ export const BrushStudioModal: React.FC<BrushStudioModalProps> = ({
     setBrushName(custom?.name || builtin?.name || brushSettings.brushName || 'Custom Brush');
     const resolvedCategory = custom?.category || builtin?.category || 'custom';
     setCategory((resolvedCategory as string) === 'texture-fx' ? 'brush' : resolvedCategory);
-    setDescription(custom?.desc || builtin?.desc || '');
+    setDescription(custom?.desc || (builtin ? td(builtin.desc) : ''));
   }, [isOpen, activePreset, brushSettings.brushName]);
 
   useEffect(() => {
@@ -242,7 +243,7 @@ export const BrushStudioModal: React.FC<BrushStudioModalProps> = ({
           count === 1
             ? t('Imported "{name}" (Notice: {notice})', {
                 name: parsed.name,
-                notice: parsed.importWarnings[0],
+                notice: localizeCspImportWarning(parsed.importWarnings[0]),
               })
             : t('Imported "{name}" with {count} CSP import notices', {
                 name: parsed.name,

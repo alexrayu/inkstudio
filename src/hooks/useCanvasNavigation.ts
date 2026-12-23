@@ -1571,7 +1571,7 @@ export function useCanvasNavigation({
       centerCanvas(targetZoom);
       const isSilent = options?.silent ?? Boolean(isValidCustom);
       if (!isSilent) {
-        dispatchActionToast(`View Fit (${formatZoomPercent(targetZoom)})`, 'nav');
+        dispatchActionToast(t('View Fit ({percent})', { percent: formatZoomPercent(targetZoom) }), 'nav');
       }
     },
     [cancelSmoothWheelZoom, centerCanvas]
@@ -1585,7 +1585,7 @@ export function useCanvasNavigation({
       rotationRef.current = 0.0;
       setRotationState(0.0);
       broadcastCameraImmediate();
-      if (hadRot) dispatchActionToast('Rotation 0°', 'nav');
+      if (hadRot) dispatchActionToast(t('Rotation {deg}°', { deg: 0 }), 'nav');
       return;
     }
 
@@ -1614,7 +1614,7 @@ export function useCanvasNavigation({
     setRotationState(0.0);
     setPanState(clampedPan);
     broadcastCameraImmediate();
-    dispatchActionToast('Rotation 0°', 'nav');
+    dispatchActionToast(t('Rotation {deg}°', { deg: 0 }), 'nav');
   }, [broadcastCameraImmediate, cancelSmoothWheelZoom, clampPan]);
 
   /**
@@ -1785,7 +1785,7 @@ export function useCanvasNavigation({
 
   const resetZoomTo100 = useCallback(() => {
     setZoomLive(1.0, true);
-    dispatchActionToast('Zoom 100%', 'nav');
+    dispatchActionToast(t('Zoom 100%'), 'nav');
   }, [setZoomLive]);
 
   const startPan = useCallback(
@@ -2095,7 +2095,7 @@ export function useCanvasNavigation({
         const detent = applyRotationDetent(rawTarget, snappedCardinal, stepSnapActive);
         snappedCardinal = detent.snappedCardinal;
         if (detent.newlySnapped && detent.displayCardinalDeg !== null) {
-          dispatchActionToast(`Rotation ${detent.displayCardinalDeg}°`, 'nav');
+          dispatchActionToast(t('Rotation {deg}°', { deg: detent.displayCardinalDeg }), 'nav');
         }
 
         rotateStartRef.current.targetRotation = detent.angleDeg;
@@ -2554,7 +2554,7 @@ export function useCanvasNavigation({
 
       if (detent.snappedTo100 && nowMs - lastZoomDetentToastMs > 450) {
         lastZoomDetentToastMs = nowMs;
-        dispatchActionToast('Zoom 100%', 'nav');
+        dispatchActionToast(t('Zoom 100%'), 'nav');
       }
 
       if (Math.abs(targetZoom - zoomRef.current) > 0.00001) {

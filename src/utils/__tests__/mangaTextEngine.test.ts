@@ -66,6 +66,66 @@ describe('Manga Text Engine (Tate-gaki & Yokogaki)', () => {
     expect(kanji!.rotateDeg).toBe(0);
   });
 
+  describe('tate-chu-yoko (縦中横)', () => {
+    const cells = (text: string, tateChuYoko?: 0 | 2 | 3 | 4) =>
+      computeMangaTextLayout(text, {
+        fontSize: 20,
+        fontFamily: 'sans-serif',
+        writingMode: 'vertical-rl',
+        tateChuYoko,
+      }).glyphs;
+
+    it('sets a short half-width run upright in one cell, on the column axis', () => {
+      const glyphs = cells('第12話', 2);
+      expect(glyphs.map((g) => g.char)).toEqual(['第', '12', '話']);
+      expect(glyphs[1].rotateDeg).toBe(0);
+      expect(glyphs[1].x).toBe(glyphs[0].x);
+      // The run advances the column by exactly one character
+      expect(glyphs[2].y - glyphs[1].y).toBeCloseTo(glyphs[1].y - glyphs[0].y);
+    });
+
+    it('combines letters, digits and !? but never mixes the two groups', () => {
+      expect(cells('え!?', 2).map((g) => g.char)).toEqual(['え', '!?']);
+      expect(cells('3D版', 2).map((g) => g.char)).toEqual(['3D', '版']);
+      expect(cells('OK!!', 4).map((g) => g.char)).toEqual(['OK', '!!']);
+      expect(cells('10:30', 2).map((g) => g.char)).toEqual(['10', ':', '30']);
+    });
+
+    it('keeps runs longer than the limit stacked and leaves single characters alone', () => {
+      expect(cells('2026年', 2).map((g) => g.char)).toEqual(['2', '0', '2', '6', '年']);
+      expect(cells('2026年', 4).map((g) => g.char)).toEqual(['2026', '年']);
+      expect(cells('5月', 4).map((g) => g.char)).toEqual(['5', '月']);
+    });
+
+    it('does not touch full-width characters or emoji', () => {
+      expect(cells('１２！？😀', 4).map((g) => g.char)).toEqual(['１', '２', '！', '？', '😀']);
+      expect(cells('😀', 4)[0].scaleX).toBeUndefined();
+    });
+
+    it('is off without a value, so text saved by older versions keeps its look', () => {
+      expect(cells('第12話').map((g) => g.char)).toEqual(['第', '1', '2', '話']);
+      expect(cells('第12話', 0)).toEqual(cells('第12話'));
+    });
+
+    it('squeezes a wide run to one character and never stretches a narrow one', () => {
+      const [wide] = cells('2026', 4);
+      expect(wide.scaleX).toBeGreaterThan(0);
+      expect(wide.scaleX).toBeLessThan(1);
+      const [narrow] = cells('!!', 2);
+      expect(narrow.scaleX).toBeUndefined();
+    });
+
+    it('has no effect on horizontal text', () => {
+      const horizontal = computeMangaTextLayout('第12話', {
+        fontSize: 20,
+        fontFamily: 'sans-serif',
+        writingMode: 'horizontal-tb',
+        tateChuYoko: 2,
+      });
+      expect(horizontal.glyphs.map((g) => g.char)).toEqual(['第', '1', '2', '話']);
+    });
+  });
+
   it('uses proportional character widths rather than fixed monospace spacing in horizontal mode', () => {
     const narrow = computeMangaTextLayout('iiiii', {
       fontSize: 36,

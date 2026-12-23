@@ -873,6 +873,8 @@ export interface FillSettings {
   brushSize?: number;
 }
 
+export type TateChuYokoMax = 0 | 2 | 3 | 4;
+
 export interface TextSettings {
   text: string;
   fontFamily: string;
@@ -888,6 +890,12 @@ export interface TextSettings {
   outlineWidth: number;
   color: string;
   writingMode?: 'horizontal-tb' | 'vertical-rl';
+  /**
+   * Tate-chu-yoko (縦中横): the longest run of half-width letters, digits or "!?" that vertical
+   * text sets side by side in one character cell. 0 turns it off. Layers saved before this
+   * setting existed have no value and keep their stacked look.
+   */
+  tateChuYoko?: TateChuYokoMax;
   opacity?: number; // 0.05..1, default 1
   maxWidth?: number | null; // optional word-wrap box width in canvas px
 }

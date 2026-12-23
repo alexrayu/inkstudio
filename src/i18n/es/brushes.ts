@@ -84,6 +84,7 @@ export const ES_BRUSHES: TranslationDictionary = {
   'tool::eraser': 'Borrador',
   'tool::decoration': 'Decoración',
   'tool::eyedropper': 'Cuentagotas',
+  'tool::pipette': 'Cuentagotas',
   'tool::hand': 'Mano',
   'tool::zoom': 'Zoom',
   'tool::rotate': 'Rotar',

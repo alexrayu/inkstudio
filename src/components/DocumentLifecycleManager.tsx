@@ -114,6 +114,7 @@ import {
   vramBudgetMbFromPreset,
 } from '../utils/nativeEngineBridge';
 import { t } from '../i18n';
+import { localizeCspImportWarning } from '../utils/cspImportWarnings';
 import { guardCollabEdit } from '../utils/collabEditGuard';
 
 function hasMeaningfulLayerEdit(prev: LayerItem[], next: LayerItem[]): boolean {
@@ -986,7 +987,7 @@ export function useDocumentLifecycle({
               count === 1
                 ? t('Imported "{name}" (Notice: {notice})', {
                     name: parsedBrush.name,
-                    notice: parsedBrush.importWarnings[0],
+                    notice: localizeCspImportWarning(parsedBrush.importWarnings[0]),
                   })
                 : t('Imported "{name}" with {count} CSP import notices — check inspector', {
                     name: parsedBrush.name,

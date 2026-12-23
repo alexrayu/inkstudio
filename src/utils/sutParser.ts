@@ -24,6 +24,8 @@ import {
   NativeSutExtract,
   parseSutSqliteNative,
 } from './nativeBackend';
+import { interpolate } from '../i18n';
+import { CSP_IMPORT_WARNINGS } from './cspImportWarnings';
 
 const MAX_DECOMPRESSED_BLOB_BYTES = 64 * 1024 * 1024;
 const MAX_COMPRESSED_BLOB_BYTES = 16 * 1024 * 1024;
@@ -1762,7 +1764,7 @@ export async function parseSutExtractedData(
       });
       if (matched && (cat.label === 'Liquify' || !hasCoreBrushParam)) {
         importWarnings.push(
-          `Unsupported CSP non-brush sub-tool detected (${cat.label}): imported with fallback brush parameters.`
+          interpolate(CSP_IMPORT_WARNINGS.unsupportedCategory, { category: cat.label })
         );
         break;
       }
@@ -2603,7 +2605,7 @@ export async function parseSutExtractedData(
     }
     if (!paperTexture && texIds.length > 0) {
       importWarnings.push(
-        `Missing external paper texture material (${texIds[0]}): not embedded in MaterialFile; paper grain disabled.`
+        interpolate(CSP_IMPORT_WARNINGS.missingPaperTexture, { materials: texIds[0] })
       );
     }
   }
@@ -2632,7 +2634,7 @@ export async function parseSutExtractedData(
       }
       if (missingTipRefs.length > 0) {
         importWarnings.push(
-          `Missing external brush tip material (${missingTipRefs.join(', ')}): not embedded in MaterialFile; using procedural tip fallback.`
+          interpolate(CSP_IMPORT_WARNINGS.missingBrushTip, { materials: missingTipRefs.join(', ') })
         );
       }
     }
@@ -2730,7 +2732,7 @@ export async function parseSutExtractedData(
     }
     if (missingDualRefs.length > 0) {
       importWarnings.push(
-        `Missing external dual brush tip material (${missingDualRefs.join(', ')}): not embedded in MaterialFile; using procedural fallback.`
+        interpolate(CSP_IMPORT_WARNINGS.missingDualTip, { materials: missingDualRefs.join(', ') })
       );
     }
   }

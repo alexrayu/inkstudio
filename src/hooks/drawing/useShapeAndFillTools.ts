@@ -48,7 +48,11 @@ import {
   Point2D,
 } from '../../utils/frameEngine';
 import { hitTestEditableVectorLayer } from '../../utils/vectorLayerRenderer';
-import { extractPersistableTextStyle, normalizeTextSettings } from '../../utils/textSettings';
+import {
+  extractPersistableTextStyle,
+  normalizeTextLayerForEditing,
+  normalizeTextSettings,
+} from '../../utils/textSettings';
 import { useToolStore, toolStoreActions } from '../../stores';
 import { t } from '../../i18n';
 import { liquifyNeedsGpuMessage } from '../../utils/nativeGpuApi';
@@ -515,7 +519,10 @@ export function useShapeAndFillTools({
       if (layer.type === 'text' && layer.textData) {
         setActiveLayerId(layer.id);
         const td = layer.textData;
-        const normalized = normalizeTextSettings(td);
+        const normalized = normalizeTextLayerForEditing(
+          td,
+          useToolStore.getState().textSettings.tateChuYoko
+        );
         toolStoreActions.updateTextSettings(extractPersistableTextStyle(normalized));
         setTextSession({
           x: td.x,

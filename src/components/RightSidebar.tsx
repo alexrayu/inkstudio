@@ -93,6 +93,7 @@ import {
   ToggleSwitch,
 } from './ui';
 import { isImeComposing, useI18n } from '../i18n';
+import { displayLayerName } from '../hooks/layerManager/layerTreeOps';
 import { BackgroundColorPopover } from './BackgroundColorPopover';
 
 interface RightSidebarColorSectionProps {
@@ -2578,12 +2579,12 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                                   e.stopPropagation();
                                   startRename(layer);
                                 }}
-                                title={layer.name}
+                                title={displayLayerName(layer.name)}
                                 className={`text-[11px] leading-tight truncate ${
                                   isActive ? 'text-ui-primary font-medium' : ''
                                 } ${!layer.visible ? 'opacity-55' : ''}`}
                               >
-                                {layer.name}
+                                {displayLayerName(layer.name)}
                               </span>
                               {showSubMeta && (
                                 <span className="text-[9.5px] font-ui-mono tabular-nums text-ui-muted truncate leading-tight mt-0.5">

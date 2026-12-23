@@ -123,6 +123,7 @@ import { IconButton } from './ui';
 import { resolveAppearanceTokens } from '../utils/themeEngine';
 import { NEUTRAL_BRUSH_DEFAULTS } from '../utils/brushPresetManager';
 import { isImeComposing, useI18n } from '../i18n';
+import { localizeCspImportWarning } from '../utils/cspImportWarnings';
 
 export interface SubToolListProps {
   customBrushes: CspBrush[];
@@ -976,7 +977,7 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
         }
         if (parsedBrush.importWarnings && parsedBrush.importWarnings.length > 0) {
           const count = parsedBrush.importWarnings.length;
-          const first = parsedBrush.importWarnings[0];
+          const first = localizeCspImportWarning(parsedBrush.importWarnings[0]);
           uiStoreActions.showToast(
             count === 1
               ? t('Imported "{name}" (Notice: {notice})', {
@@ -1759,7 +1760,7 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
 
             {custom?.importWarnings && custom.importWarnings.length > 0 && (
               <span
-                title={custom.importWarnings.join('\n')}
+                title={custom.importWarnings.map(localizeCspImportWarning).join('\n')}
                 className="pointer-events-none absolute top-0.5 left-1 text-ui-warning"
                 aria-label={t('Import warning')}
               >
@@ -1930,7 +1931,7 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
                 </span>
                 {custom?.importWarnings && custom.importWarnings.length > 0 && (
                   <span
-                    title={custom.importWarnings.join('\n')}
+                    title={custom.importWarnings.map(localizeCspImportWarning).join('\n')}
                     className="text-ui-warning shrink-0"
                     aria-label={t('Import warning')}
                   >
@@ -2010,7 +2011,7 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
 
             {custom?.importWarnings && custom.importWarnings.length > 0 && (
               <span
-                title={custom.importWarnings.join('\n')}
+                title={custom.importWarnings.map(localizeCspImportWarning).join('\n')}
                 className="text-ui-warning shrink-0"
                 aria-label={t('Import warning')}
               >
@@ -2163,7 +2164,7 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
 
               {custom?.importWarnings && custom.importWarnings.length > 0 && (
                 <span
-                  title={custom.importWarnings.join('\n')}
+                  title={custom.importWarnings.map(localizeCspImportWarning).join('\n')}
                   className="text-ui-warning shrink-0"
                   aria-label={t('Import warning')}
                 >

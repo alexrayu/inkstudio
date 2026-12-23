@@ -83,6 +83,7 @@ import {
 } from '../stores';
 import { ScrubSlider } from './ui';
 import { BRUSH_COMBINE_OPTIONS } from './brushCombineOptions';
+import { TATE_CHU_YOKO_HINT } from './TateChuYokoControl';
 import { isImeComposing, useI18n } from '../i18n';
 
 export interface ToolOptionsBarProps {
@@ -1334,6 +1335,16 @@ const TextOptionsSegment: React.FC = React.memo(() => {
           })
         }
       />
+      {ts.writingMode === 'vertical-rl' && (
+        <ToggleChip
+          active={Boolean(ts.tateChuYoko)}
+          label={t('Tate-chu-yoko')}
+          title={t(TATE_CHU_YOKO_HINT)}
+          onClick={() =>
+            toolStoreActions.updateTextSettings({ tateChuYoko: ts.tateChuYoko ? 0 : 2 })
+          }
+        />
+      )}
 
       <BarDivider />
 

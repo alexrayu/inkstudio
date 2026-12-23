@@ -84,7 +84,7 @@ import {
   renderCommandIcon,
 } from './CommandBar';
 import { LiquifyIcon } from './LiquifyIcon';
-import { useI18n } from '../i18n';
+import { t as translate, useI18n } from '../i18n';
 import { SHOW_DECORATION_TOOL } from '../utils/decorationBrushes';
 
 const QUICK_TOOL_CATALOG: Array<{ id: ToolType; label: string }> = [
@@ -168,9 +168,9 @@ function flattenMenuSections(sections: MenuSection[] | undefined): FlattenedMenu
       const cleanLabel = stripTrailingEllipsis(item.label);
       const pinnedLabel =
         item.id === 'ruler-symmetry-toggle'
-          ? 'Symmetry Ruler'
+          ? translate('Symmetry Ruler')
           : item.id.startsWith('ruler-symmetry-mode-')
-          ? `Symmetry: ${cleanLabel}`
+          ? translate('Symmetry: {mode}', { mode: cleanLabel })
           : cleanLabel;
 
       out.push({

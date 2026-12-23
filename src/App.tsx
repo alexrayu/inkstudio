@@ -91,6 +91,7 @@ import { ModalHost } from './components/ModalHost';
 import { AppShell } from './components/AppShell';
 import { notifySplashAppReady, reportSplashProgress } from './utils/splashBridge';
 import { t, tc } from './i18n';
+import { localizeCollabMessage } from './utils/collabPermissions';
 
 function cloneAnimationTimelineForHistory(
   timeline: AnimationTimeline | null | undefined
@@ -1184,7 +1185,7 @@ export function App() {
         }
         const perm = collab.canEditLayerById(layerId);
         if (!perm.allowed) {
-          showToast(perm.reason || t('Layer is locked by its owner'));
+          showToast(perm.reason ? localizeCollabMessage(perm.reason) : t('Layer is locked by its owner'));
           return;
         }
       }
@@ -1250,7 +1251,7 @@ export function App() {
       }
       const perm = collab.canEditLayerById(layerId);
       if (!perm.allowed) {
-        showToast(perm.reason || t('Layer is locked by its owner'));
+        showToast(perm.reason ? localizeCollabMessage(perm.reason) : t('Layer is locked by its owner'));
         return false;
       }
       return true;
@@ -1268,7 +1269,7 @@ export function App() {
         }
         const delPerm = collab.canDeleteLayerById(srcId);
         if (!delPerm.allowed) {
-          showToast(delPerm.reason || t('Cannot merge a protected layer'));
+          showToast(delPerm.reason ? localizeCollabMessage(delPerm.reason) : t('Cannot merge a protected layer'));
           return;
         }
         const activeIdx = layerMgr.layers.findIndex((l) => l.id === srcId);
@@ -1279,7 +1280,7 @@ export function App() {
         if (belowLayer) {
           const belowPerm = collab.canEditLayerById(belowLayer.id);
           if (!belowPerm.allowed) {
-            showToast(belowPerm.reason || t('Target layer below is locked by its owner'));
+            showToast(belowPerm.reason ? localizeCollabMessage(belowPerm.reason) : t('Target layer below is locked by its owner'));
             return;
           }
         }
@@ -1334,7 +1335,7 @@ export function App() {
         if (targetId) {
           const perm = collab.canDeleteLayerById(targetId);
           if (!perm.allowed) {
-            showToast(perm.reason || t('Cannot merge a protected folder'));
+            showToast(perm.reason ? localizeCollabMessage(perm.reason) : t('Cannot merge a protected folder'));
             return;
           }
         }
@@ -2138,7 +2139,7 @@ export function App() {
         }
         const editPerm = collab.canEditLayerById(layerMgr.activeLayerId);
         if (!editPerm.allowed) {
-          showToast(editPerm.reason || t('Layer is locked by its owner'));
+          showToast(editPerm.reason ? localizeCollabMessage(editPerm.reason) : t('Layer is locked by its owner'));
           return;
         }
       }

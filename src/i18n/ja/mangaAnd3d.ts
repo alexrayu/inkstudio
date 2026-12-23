@@ -29,6 +29,11 @@ export const JA_MANGA_AND_3D: TranslationDictionary = {
   'Align Right (Ctrl+Shift+R)': '右揃え (Ctrl+Shift+R)',
   'Horizontal Text': '横書き',
   'Vertical Text (Tate-gaki)': '縦書き',
+  'Tate-chu-yoko': '縦中横',
+  'Sets short runs of half-width digits, letters, or !? side by side in vertical text':
+    '縦書きの中で、半角の数字・英字・!? の短い並びを横に並べて1文字分に収めます',
+  'Stack every character': '1文字ずつ縦に並べる',
+  'Combine runs of up to {count} characters': '{count}文字までの並びをまとめる',
   'writingMode::H': '横',
   'writingMode::V': '縦',
   'writingMode::Horizontal': '横書き',
