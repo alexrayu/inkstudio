@@ -378,6 +378,12 @@ export interface CspDualBrushConfig {
   angle?: number;
   angleDynamics?: CspAngleDynamicsMode;
   angleSensor?: CspSensorConfig;
+  rotationRandomScale?: number;
+  adjustDensityByGap?: boolean;
+  sizeSensor?: CspSensorConfig;
+  densitySensor?: CspSensorConfig;
+  thicknessSensor?: CspSensorConfig;
+  intervalSensor?: CspSensorConfig;
   flipH?: CspTipFlipMode;
   flipV?: CspTipFlipMode;
   spray?: CspSpraySettings;

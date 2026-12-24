@@ -10,6 +10,7 @@ import {
 } from '../dualBrushConfig';
 import { canNativeEngineHandleBrush } from '../nativeEngineBridge';
 import { parseSutExtractedData } from '../sutParser';
+import { CSP_IMPORT_WARNINGS } from '../cspImportWarnings';
 import type { BrushSettings, DualBrushCompositeMode } from '../../types/editor';
 
 function makeBaseBrushSettings(overrides: Partial<BrushSettings> = {}): BrushSettings {
@@ -75,6 +76,73 @@ describe('CSP Dual Brush Config, Combine Math & Phase 5 Native Routing', () => {
       expect(brush.dualBrushConfig!.flipV).toBe('alternate');
       expect(brush.dualBrushConfig!.subTipOrder).toBe('random-no-repeat');
       expect(brush.dualBrushConfig!.isRibbon).toBe(true);
+    });
+
+    it('reads the Dual* column names Clip Studio 5 writes on the brush row', async () => {
+      const brush = await parseSutExtractedData({
+        nodeName: 'METALLIC 5',
+        variantId: 7727,
+        variantValues: new Map<string, unknown>([
+          ['brushsize', 60],
+          ['usedualbrush', 1],
+          ['dualbrushcompositemode', 1],
+          ['syncdualbrushsize', 1],
+          ['dualsize', 446.8],
+          ['dualsizeunit', 0],
+          ['dualflow', 75],
+          ['dualadjustflowbyinterval', 0],
+          ['dualhardness', 100],
+          ['dualinterval', 1],
+          ['dualautointervaltype', 3],
+          ['dualthickness', 80],
+          ['dualverticalthicknes', 1],
+          ['dualrotation', 30],
+          ['dualrotationeffector', 131], // 0x83 = random
+          ['dualrotationrandomscale', 50],
+          ['dualpatternordertype', 3],
+          ['dualpatternreversehorizontal', 2],
+          ['dualpatternreversevertical', 2],
+          ['dualribbon', 0],
+        ]),
+        materials: [],
+      });
+
+      expect(brush.dualBrushConfig).toMatchObject({
+        linkSizeWithMain: true,
+        size: 446.8,
+        density: 0.75,
+        adjustDensityByGap: false,
+        hardness: 1,
+        spacing: 0.22,
+        thickness: 0.8,
+        thicknessVertical: false,
+        angle: 30,
+        angleDynamics: 'random',
+        rotationRandomScale: 0.5,
+        isRibbon: false,
+      });
+      expect(brush.dualBrushConfig!.sizeRatio).toBeCloseTo(446.8 / 60, 4);
+      expect(brush.dualBrushConfig!.subTipOrder).toBeDefined();
+      expect(brush.dualBrushConfig!.flipH).toBeDefined();
+      expect(brush.dualBrushConfig!.flipV).toBeDefined();
+    });
+
+    it('turns the dual brush off when it blends color, but keeps its settings', async () => {
+      const brush = await parseSutExtractedData({
+        nodeName: 'WATER 3',
+        variantId: 7445,
+        variantValues: new Map<string, unknown>([
+          ['brushsize', 26.5],
+          ['usedualbrush', 1],
+          ['changergbbydual', 1],
+          ['dualsize', 102.47],
+        ]),
+        materials: [],
+      });
+      expect(brush.dualBrush).toBe(false);
+      expect(brush.dualBrushConfig).toMatchObject({ enabled: false, size: 102.47 });
+      expect(brush.importWarnings).toContain(CSP_IMPORT_WARNINGS.dualColorUnsupported);
+      expect(resolveDualBrushConfig(brush as unknown as BrushSettings)).toBeNull();
     });
 
     it('resolves legacy flat dual* fields cleanly and respects linkSizeWithMain', () => {

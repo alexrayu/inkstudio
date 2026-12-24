@@ -28,6 +28,16 @@ function getInvoke(): Promise<TauriInvoke> {
   return cachedInvokePromise;
 }
 
+/** Tauri rejects with the plain `Err(String)` of the command; callers show `Error.message`. */
+async function invokeSutParser(command: string, bytes: Uint8Array) {
+  const invoke = await getInvoke();
+  try {
+    return await invoke<ArrayBuffer | Uint8Array | number[]>(command, bytes);
+  } catch (err) {
+    throw err instanceof Error ? err : new Error(String(err));
+  }
+}
+
 function toUint8Array(raw: ArrayBuffer | Uint8Array | number[]): Uint8Array {
   if (raw instanceof Uint8Array) return raw;
   if (raw instanceof ArrayBuffer) return new Uint8Array(raw);
@@ -173,8 +183,7 @@ function readSutMaterials(materials: WireSutMaterial[], blobs: Uint8Array): Nati
 }
 
 export async function parseSutSqliteNative(bytes: Uint8Array): Promise<NativeSutExtract> {
-  const invoke = await getInvoke();
-  const raw = await invoke<ArrayBuffer | Uint8Array | number[]>('parse_sut_sqlite', bytes);
+  const raw = await invokeSutParser('parse_sut_sqlite', bytes);
   const { meta, blobs } = readSutWire<WireSutBrush & { materials: WireSutMaterial[] }>(raw, 'SUTD');
   return readSutBrush(meta, blobs, readSutMaterials(meta.materials, blobs));
 }
@@ -186,8 +195,7 @@ export interface NativeSutGroupExtract {
 }
 
 export async function parseSutgSqliteNative(bytes: Uint8Array): Promise<NativeSutGroupExtract> {
-  const invoke = await getInvoke();
-  const raw = await invoke<ArrayBuffer | Uint8Array | number[]>('parse_sutg_sqlite', bytes);
+  const raw = await invokeSutParser('parse_sutg_sqlite', bytes);
   const { meta, blobs } = readSutWire<{
     groupName: string | null;
     brushes: WireSutBrush[];

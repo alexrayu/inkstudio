@@ -4748,6 +4748,11 @@ fn get_case_insensitive_opt_i64(row: &SqlRow, target_keys_lower: &[&str]) -> Opt
     None
 }
 
+/// `Node` columns that point at a `Variant` row. Clip Studio 5 spells them `NodeVariantID` and
+/// `NodeInitVariantID`; SQLite ignores the case of column names, so the lookup does too.
+const NODE_VARIANT_ID_COLUMNS: &[&str] = &["nodevariantid"];
+const NODE_INIT_VARIANT_ID_COLUMNS: &[&str] = &["nodeinitvariantid"];
+
 /// Variant columns that name the secondary (dual brush) variant of a brush.
 const DUAL_VARIANT_ID_COLUMNS: &[&str] = &[
     "dualbrushvariantid",
@@ -4816,7 +4821,7 @@ fn select_sut_nodes_and_variants(
         .iter()
         .enumerate()
         .filter(|(_, n)| {
-            get_opt_i64(n, &["NodeVariantId"])
+            get_case_insensitive_opt_i64(n, NODE_VARIANT_ID_COLUMNS)
                 .filter(|&v| v > 0)
                 .and_then(resolve_variant_idx)
                 .is_some()
@@ -4831,12 +4836,12 @@ fn select_sut_nodes_and_variants(
         .or_else(|| {
             all_nodes
                 .iter()
-                .position(|n| get_opt_i64(n, &["NodeVariantId"]).map_or(false, |v| v > 0))
+                .position(|n| get_case_insensitive_opt_i64(n, NODE_VARIANT_ID_COLUMNS).map_or(false, |v| v > 0))
         })
         // Priority 3: Node row with NodeInitVariantId > 0 matching a Variant row
         .or_else(|| {
             all_nodes.iter().position(|n| {
-                get_opt_i64(n, &["NodeInitVariantId"])
+                get_case_insensitive_opt_i64(n, NODE_INIT_VARIANT_ID_COLUMNS)
                     .filter(|&v| v > 0)
                     .and_then(resolve_variant_idx)
                     .is_some()
@@ -4876,10 +4881,10 @@ fn select_sut_nodes_and_variants(
 
     let node_uuid = chosen_node.and_then(format_node_uuid);
     let node_variant_id = chosen_node
-        .and_then(|n| get_opt_i64(n, &["NodeVariantId"]))
+        .and_then(|n| get_case_insensitive_opt_i64(n, NODE_VARIANT_ID_COLUMNS))
         .filter(|&v| v > 0);
     let node_init_variant_id = chosen_node
-        .and_then(|n| get_opt_i64(n, &["NodeInitVariantId"]))
+        .and_then(|n| get_case_insensitive_opt_i64(n, NODE_INIT_VARIANT_ID_COLUMNS))
         .filter(|&v| v > 0);
 
     let primary_idx = node_variant_id
@@ -4919,7 +4924,7 @@ fn select_sut_nodes_and_variants(
             if Some(n_idx) == chosen_node_idx {
                 continue;
             }
-            if let Some(nvid) = get_opt_i64(n, &["NodeVariantId"]).filter(|&v| v > 0) {
+            if let Some(nvid) = get_case_insensitive_opt_i64(n, NODE_VARIANT_ID_COLUMNS).filter(|&v| v > 0) {
                 if let Some(idx) = resolve_variant_idx(nvid) {
                     if idx != p_idx {
                         return Some(idx);
@@ -5287,7 +5292,7 @@ pub fn extract_sutg_sqlite_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
             .filter(|&idx| idx != primary_idx)
     };
     let variant_idx_of = |node: &SqlRow| -> Option<usize> {
-        get_opt_i64(node, &["NodeVariantId"])
+        get_case_insensitive_opt_i64(node, NODE_VARIANT_ID_COLUMNS)
             .filter(|&v| v > 0)
             .and_then(|v| variant_index.resolve(v))
     };
@@ -5334,8 +5339,8 @@ pub fn extract_sutg_sqlite_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
         brushes.push(SutGroupBrushMeta {
             node_name: name_of(node),
             node_uuid: format_node_uuid(node),
-            variant_id: get_opt_i64(node, &["NodeVariantId"]),
-            node_init_variant_id: get_opt_i64(node, &["NodeInitVariantId"]).filter(|&v| v > 0),
+            variant_id: get_case_insensitive_opt_i64(node, NODE_VARIANT_ID_COLUMNS),
+            node_init_variant_id: get_case_insensitive_opt_i64(node, NODE_INIT_VARIANT_ID_COLUMNS).filter(|&v| v > 0),
             variant_scalars,
             variant_blobs,
             dual_variant_scalars,
@@ -6587,8 +6592,8 @@ pub fn format_sut_inspection_human(report: &SutInspectionReport) -> String {
             "  Node[{}]: name={} variantId={} initVariantId={}\n",
             idx,
             n.get("NodeName").unwrap_or(&serde_json::Value::Null),
-            n.get("NodeVariantId").unwrap_or(&serde_json::Value::Null),
-            n.get("NodeInitVariantId").unwrap_or(&serde_json::Value::Null),
+            n.get("NodeVariantID").or_else(|| n.get("NodeVariantId")).unwrap_or(&serde_json::Value::Null),
+            n.get("NodeInitVariantID").or_else(|| n.get("NodeInitVariantId")).unwrap_or(&serde_json::Value::Null),
         ));
     }
 
@@ -6996,6 +7001,36 @@ pub(crate) mod tests {
         // A neighbouring brush must never be mistaken for a dual tip.
         assert!(brushes[1].get("dualVariantScalars").is_none());
         assert_eq!(meta["materials"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn test_sutg_reads_clip_studio_5_variant_id_columns() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "
+            CREATE TABLE Node (
+                _PW_ID INTEGER PRIMARY KEY, NodeName TEXT, NodeUuid BLOB, NodeNextUuid BLOB,
+                NodeFirstChildUuid BLOB, NodeVariantID INTEGER, NodeInitVariantID INTEGER
+            );
+            CREATE TABLE Variant (_PW_ID INTEGER PRIMARY KEY, VariantID INTEGER, BrushSize REAL);
+            INSERT INTO Node VALUES (1, '', x'01', x'00', x'02', 0, 0);
+            INSERT INTO Node VALUES (2, 'Ink', x'02', x'03', x'00', 10, 11);
+            INSERT INTO Node VALUES (3, 'Water', x'03', x'00', x'00', 20, 21);
+            INSERT INTO Variant VALUES (1, 10, 12.0), (2, 11, NULL), (3, 20, 8.0), (4, 21, NULL);
+            ",
+        )
+        .unwrap();
+        let bytes = conn.serialize(DatabaseName::Main).unwrap().to_vec();
+
+        let wire = extract_sutg_sqlite_binary(&bytes).expect("extract_sutg_sqlite_binary failed");
+        let meta_len = u32::from_le_bytes(wire[4..8].try_into().unwrap()) as usize;
+        let meta: serde_json::Value = serde_json::from_slice(&wire[8..8 + meta_len]).unwrap();
+        let brushes = meta["brushes"].as_array().unwrap();
+        assert_eq!(brushes.len(), 2);
+        assert_eq!(brushes[0]["nodeName"], "Ink");
+        assert_eq!(brushes[0]["nodeInitVariantId"], 11);
+        assert_eq!(brushes[1]["nodeName"], "Water");
+        assert_eq!(brushes[1]["variantScalars"]["BrushSize"], 8.0);
     }
 
     #[test]

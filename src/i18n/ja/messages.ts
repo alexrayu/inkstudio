@@ -61,6 +61,8 @@ export const JA_MESSAGES: TranslationDictionary = {
     '用紙テクスチャ素材（{materials}）がファイルに含まれていないため、紙質を無効にしました。',
   'Missing external brush tip material ({materials}): not embedded in MaterialFile; using procedural tip fallback.':
     'ブラシ先端素材（{materials}）がファイルに含まれていないため、代わりの先端形状を使用します。',
+  'This brush blends in the color of its second tip, which is not supported yet: the dual brush was turned off.':
+    'このブラシは2つ目の先端の色を混ぜますが、まだ対応していないため、デュアルブラシをオフにしました。',
   'Missing external dual brush tip material ({materials}): not embedded in MaterialFile; using procedural fallback.':
     'デュアルブラシの先端素材（{materials}）がファイルに含まれていないため、代わりの形状を使用します。',
 

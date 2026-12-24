@@ -1753,6 +1753,14 @@ export async function parseSutExtractedData(
   let dualAngleSensor: CspSensorConfig | undefined = undefined;
   let dualHardness: number | undefined = undefined;
   let dualDensity: number | undefined = undefined;
+  let dualRotationRandomScale: number | undefined = undefined;
+  let dualAdjustDensityByGap: boolean | undefined = undefined;
+  let dualUsePatternImage: boolean | null = null;
+  let dualBlendsColor = false;
+  let dualSizeSensor: CspSensorConfig | undefined = undefined;
+  let dualDensitySensor: CspSensorConfig | undefined = undefined;
+  let dualThicknessSensor: CspSensorConfig | undefined = undefined;
+  let dualIntervalSensor: CspSensorConfig | undefined = undefined;
   let dualSubTipOrder: CspSubTipOrder | undefined = undefined;
   let dualFlipH: CspTipFlipMode | undefined = undefined;
   let dualFlipV: CspTipFlipMode | undefined = undefined;
@@ -2345,7 +2353,8 @@ export async function parseSutExtractedData(
     }
   }
 
-  // 3b. Complete Dual Brush configuration (merges primary Variant DualBrush* columns with extracted.dualVariantValues)
+  // 3b. Complete Dual Brush configuration (merges primary Variant Dual* columns with extracted.dualVariantValues).
+  // Clip Studio 5 files name these columns `DualSize`, `DualInterval`, `DualFlow`, ... on the brush's own row.
   if (dualBrush) {
     const dualMap = extracted.dualVariantValues;
     const getDualMerged = (dualVariantAliases: string[], primaryDualAliases: string[]): any => {
@@ -2362,10 +2371,13 @@ export async function parseSutExtractedData(
       return null;
     };
 
-    const rawDualSizeUnit = getDualMerged(['BrushSizeUnit', 'SizeUnit'], ['DualBrushSizeUnit']);
+    const rawDualSizeUnit = getDualMerged(
+      ['BrushSizeUnit', 'SizeUnit'],
+      ['DualBrushSizeUnit', 'DualSizeUnit']
+    );
     const rawDualSize = getDualMerged(
       ['BrushSize', 'Size', 'DualBrushSize'],
-      ['DualBrushSize']
+      ['DualBrushSize', 'DualSize']
     );
     if (typeof rawDualSize === 'number' && rawDualSize > 0) {
       dualSize = decodeCspBrushSize(rawDualSize, rawDualSizeUnit);
@@ -2373,17 +2385,20 @@ export async function parseSutExtractedData(
 
     const rawDualLinkSize = getDualMerged(
       ['BrushLinkSize', 'DualBrushLinkSize', 'LinkSize'],
-      ['DualBrushLinkSize']
+      ['DualBrushLinkSize', 'SyncDualBrushSize']
     );
     if (rawDualLinkSize !== null) {
       dualLinkSize = Boolean(rawDualLinkSize);
     }
 
     const decodedDualSpacing = decodeAutoOrFixedSpacing(
-      getDualMerged(['BrushAutoIntervalType', 'DualBrushAutoIntervalType'], ['DualBrushAutoIntervalType']),
+      getDualMerged(
+        ['BrushAutoIntervalType', 'DualBrushAutoIntervalType'],
+        ['DualBrushAutoIntervalType', 'DualAutoIntervalType']
+      ),
       getDualMerged(
         ['BrushInterval', 'Interval', 'Spacing', 'DualBrushInterval'],
-        ['DualBrushInterval']
+        ['DualBrushInterval', 'DualInterval']
       )
     );
     if (decodedDualSpacing !== undefined) {
@@ -2392,7 +2407,7 @@ export async function parseSutExtractedData(
 
     const rawDualThickness = getDualMerged(
       ['BrushThickness', 'Thickness', 'DualBrushThickness'],
-      ['DualBrushThickness']
+      ['DualBrushThickness', 'DualThickness']
     );
     if (typeof rawDualThickness === 'number' && rawDualThickness > 0) {
       dualThickness = Math.max(0.05, Math.min(20.0, rawDualThickness / 100));
@@ -2400,7 +2415,7 @@ export async function parseSutExtractedData(
 
     const rawDualVertThick = getDualMerged(
       ['BrushVerticalThicknes', 'BrushVerticalThickness', 'DualBrushVerticalThicknes'],
-      ['DualBrushVerticalThicknes', 'DualBrushVerticalThickness']
+      ['DualBrushVerticalThicknes', 'DualBrushVerticalThickness', 'DualVerticalThicknes']
     );
     if (rawDualVertThick !== null) {
       dualThicknessVertical = !Boolean(rawDualVertThick);
@@ -2408,7 +2423,7 @@ export async function parseSutExtractedData(
 
     const rawDualAngle = getDualMerged(
       ['BrushRotation', 'Rotation', 'BrushAngle', 'Angle', 'DualBrushRotation'],
-      ['DualBrushRotation', 'DualBrushAngle']
+      ['DualBrushRotation', 'DualBrushAngle', 'DualRotation']
     );
     if (typeof rawDualAngle === 'number') {
       dualAngle = ((rawDualAngle % 360) + 360) % 360;
@@ -2416,7 +2431,7 @@ export async function parseSutExtractedData(
 
     const rawDualRotEff = getDualMerged(
       ['BrushRotationEffector', 'RotationEffector', 'DualBrushRotationEffector'],
-      ['DualBrushRotationEffector']
+      ['DualBrushRotationEffector', 'DualRotationEffector']
     );
     if (rawDualRotEff !== null) {
       const decodedDualRot = parseRotationEffector(rawDualRotEff);
@@ -2427,10 +2442,16 @@ export async function parseSutExtractedData(
         dualAngleSensor = decodedDualRot.sensor;
       }
     }
+    // Like the main brush: the scale is stored as 100 even when random rotation is off.
+    if (dualAngleDynamics === 'random' || dualAngleDynamics === 'direction-random') {
+      dualRotationRandomScale = normalizePercent01(
+        getDualMerged(['BrushRotationRandomScale'], ['DualRotationRandomScale'])
+      );
+    }
 
     const rawDualHardness = getDualMerged(
       ['BrushHardness', 'Hardness', 'DualBrushHardness'],
-      ['DualBrushHardness']
+      ['DualBrushHardness', 'DualHardness']
     );
     if (typeof rawDualHardness === 'number' && rawDualHardness >= 0) {
       dualHardness = decodeCspHardness(rawDualHardness);
@@ -2438,15 +2459,40 @@ export async function parseSutExtractedData(
 
     const rawDualDensity = getDualMerged(
       ['BrushDensity', 'BrushFlow', 'Density', 'Flow', 'DualBrushDensity'],
-      ['DualBrushDensity', 'DualBrushFlow']
+      ['DualBrushDensity', 'DualBrushFlow', 'DualFlow']
     );
     if (typeof rawDualDensity === 'number' && rawDualDensity >= 0) {
       dualDensity = rawDualDensity > 1.0 ? Math.min(1.0, rawDualDensity / 100) : rawDualDensity;
     }
 
+    const rawDualAdjustGap = getDualMerged(
+      ['BrushAdjustFlowByInterval', 'BrushAdjustDensityByGap'],
+      ['DualAdjustFlowByInterval']
+    );
+    if (rawDualAdjustGap !== null) {
+      dualAdjustDensityByGap = Boolean(rawDualAdjustGap);
+    }
+
+    dualSizeSensor = parseEffectorSensor(
+      getDualMerged(['BrushSizeEffector'], ['DualSizeEffector']),
+      true
+    );
+    dualDensitySensor = parseEffectorSensor(
+      getDualMerged(['BrushDensityEffector', 'BrushFlowEffector'], ['DualFlowEffector']),
+      true
+    );
+    dualThicknessSensor = parseEffectorSensor(
+      getDualMerged(['BrushThicknessEffector'], ['DualThicknessEffector']),
+      true
+    );
+    dualIntervalSensor = parseEffectorSensor(
+      getDualMerged(['BrushIntervalEffector'], ['DualIntervalEffector']),
+      true
+    );
+
     const rawDualPatternOrder = getDualMerged(
       ['BrushPatternOrderType', 'BrushPatternRepeatType', 'DualBrushPatternOrderType'],
-      ['DualBrushPatternOrderType', 'DualBrushPatternRepeatType']
+      ['DualBrushPatternOrderType', 'DualBrushPatternRepeatType', 'DualPatternOrderType']
     );
     if (rawDualPatternOrder !== null) {
       dualSubTipOrder = mapPatternOrderType(rawDualPatternOrder);
@@ -2454,19 +2500,29 @@ export async function parseSutExtractedData(
 
     const rawDualFlipH = getDualMerged(
       ['BrushPatternReverseHorizontal', 'BrushFlipX', 'DualBrushFlipH'],
-      ['DualBrushFlipH', 'DualBrushPatternReverseHorizontal', 'DualBrushFlipX']
+      [
+        'DualBrushFlipH',
+        'DualBrushPatternReverseHorizontal',
+        'DualBrushFlipX',
+        'DualPatternReverseHorizontal',
+      ]
     );
     if (rawDualFlipH !== null) dualFlipH = mapFlipMode(rawDualFlipH);
 
     const rawDualFlipV = getDualMerged(
       ['BrushPatternReverseVertical', 'BrushFlipY', 'DualBrushFlipV'],
-      ['DualBrushFlipV', 'DualBrushPatternReverseVertical', 'DualBrushFlipY']
+      [
+        'DualBrushFlipV',
+        'DualBrushPatternReverseVertical',
+        'DualBrushFlipY',
+        'DualPatternReverseVertical',
+      ]
     );
     if (rawDualFlipV !== null) dualFlipV = mapFlipMode(rawDualFlipV);
 
     const rawDualRibbon = getDualMerged(
       ['BrushRibbon', 'Ribbon', 'DualBrushRibbon'],
-      ['DualBrushRibbon']
+      ['DualBrushRibbon', 'DualRibbon']
     );
     if (rawDualRibbon !== null) {
       dualIsRibbon = Boolean(rawDualRibbon);
@@ -2498,6 +2554,17 @@ export async function parseSutExtractedData(
       if (dualBlob instanceof Uint8Array) {
         rawDualPatternBlob = dualBlob;
       }
+    }
+    // "Apply RGB value": the second brush changes the color of the stroke, not its opacity. The engine
+    // only blends opacity, which would punch holes into the stroke, so the dual brush starts off.
+    dualBlendsColor = Boolean(getVal(['ChangeRGBByDual']));
+    if (dualBlendsColor) {
+      importWarnings.push(CSP_IMPORT_WARNINGS.dualColorUnsupported);
+    }
+
+    const rawDualUsePattern = getDualMerged(['BrushUsePatternImage'], ['DualUsePatternImage']);
+    if (rawDualUsePattern !== null) {
+      dualUsePatternImage = Boolean(rawDualUsePattern);
     }
   }
 
@@ -2748,7 +2815,7 @@ export async function parseSutExtractedData(
   let secondaryTipHeight: number | undefined = undefined;
   const dualSubTips: CspSubTip[] = [];
 
-  if (dualBrush && rawDualPatternBlob) {
+  if (dualBrush && rawDualPatternBlob && dualUsePatternImage !== false) {
     const dualIds = extractCatalogIdsFromBlob(rawDualPatternBlob);
     const missingDualRefs: string[] = [];
     for (const did of dualIds) {
@@ -2789,7 +2856,7 @@ export async function parseSutExtractedData(
 
   const dualBrushConfig: CspDualBrushConfig | undefined = dualBrush
     ? {
-        enabled: true,
+        enabled: !dualBlendsColor,
         compositeMode: normalizeDualBrushCompositeMode(dualBrushCompositeMode),
         linkSizeWithMain: dualLinkSize,
         size: dualSize,
@@ -2803,6 +2870,12 @@ export async function parseSutExtractedData(
         angle: dualAngle,
         angleDynamics: dualAngleDynamics,
         angleSensor: dualAngleSensor,
+        rotationRandomScale: dualRotationRandomScale,
+        adjustDensityByGap: dualAdjustDensityByGap,
+        sizeSensor: dualSizeSensor,
+        densitySensor: dualDensitySensor,
+        thicknessSensor: dualThicknessSensor,
+        intervalSensor: dualIntervalSensor,
         flipH: dualFlipH,
         flipV: dualFlipV,
         spray: dualSpray,
@@ -2893,7 +2966,7 @@ export async function parseSutExtractedData(
     paperTextureApplyEachPlot,
     paperTextureEmphasizeDensity,
     paperTextureInverted,
-    dualBrush,
+    dualBrush: dualBrush && !dualBlendsColor,
     dualBrushConfig,
     dualBrushCompositeMode,
     dualSize,
