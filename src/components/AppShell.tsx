@@ -789,6 +789,11 @@ export const AppShell: React.FC<AppShellProps> = React.memo(
       workspaceStoreActions.togglePalettesHidden();
     }, []);
 
+    const pagesProps = useMemo(
+      () => ({ onOpenFile: handleTriggerOpenFile }),
+      [handleTriggerOpenFile]
+    );
+
     const handleOpenNewCanvas = useCallback(() => {
       uiStoreActions.setNewCanvasModalOpen(true);
     }, []);
@@ -1321,6 +1326,7 @@ export const AppShell: React.FC<AppShellProps> = React.memo(
               navigatorProps={navigatorProps}
               studio3DProps={studio3DProps}
               autoActionProps={autoActionProps}
+              pagesProps={pagesProps}
               isTransformActive={isTransformActive}
               onTransformBlocked={handleTransformBlockedInteraction}
               statusBar={

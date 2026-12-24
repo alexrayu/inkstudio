@@ -1094,6 +1094,10 @@ fn is_csp_correction_layer(layer_row: &SqlRow) -> bool {
     get_bytes(layer_row, &["FilterLayerInfo"]).is_some_and(|info| !info.is_empty())
 }
 
+fn correction_settings(layer_row: &SqlRow) -> Option<serde_json::Value> {
+    crate::clip_correction::parse_correction(&get_bytes(layer_row, &["FilterLayerInfo"])?)
+}
+
 fn is_csp_layer_visible(layer_row: &SqlRow) -> bool {
     get_i64(layer_row, &["LayerVisibility"], 1) & 1 != 0
         && get_f64(layer_row, &["LayerOpacity"], 256.0) > 0.0
@@ -2136,14 +2140,154 @@ fn csp_text_to_text_data(t: &CspText, dpi: u32) -> serde_json::Value {
     })
 }
 
+// ---------------------------------------------------------------------------
+// Multi-page works (`.cmc`)
+// ---------------------------------------------------------------------------
+
+/// Print sizes in millimetres: trim, bleed and inner frame.
+pub struct ClipWorkGuides {
+    pub trim: (f64, f64),
+    pub bleed: f64,
+    pub inner: (f64, f64),
+}
+
+pub struct ClipWorkPage {
+    /// File name in the folder of the `.cmc` file.
+    pub file: String,
+    /// One file that holds both pages of a spread.
+    pub is_spread: bool,
+}
+
+/// Settings and page order of a `.cmc` file.
+pub struct ClipWork {
+    pub width: u32,
+    pub height: u32,
+    pub dpi: u32,
+    /// Same values as `CanvasDefaultColorTypeIndex`: 0 color, 1 gray, 2 monochrome.
+    pub color_type: i64,
+    pub paper_rgb: [u8; 3],
+    pub tone_frequency: f64,
+    pub guides: Option<ClipWorkGuides>,
+    pub right_binding: bool,
+    pub starts_right: bool,
+    pub vertical_scroll: bool,
+    pub pages: Vec<ClipWorkPage>,
+}
+
+/// Turns `.:page0001.clip` into `page0001.clip`. `:` separates folders and `.` is the folder of
+/// the `.cmc` file. Pages in any other place are refused.
+fn clip_work_page_name(link: &str) -> Option<&str> {
+    let name = link.strip_prefix(".:")?;
+    let plain = !name.contains([':', '/', '\\', '\0']);
+    (plain && name.to_ascii_lowercase().ends_with(".clip")).then_some(name)
+}
+
+/// Reads a Clip Studio Paint management file. The pages themselves are separate `.clip` files.
+pub fn parse_clip_work(bytes: &[u8]) -> Result<ClipWork, String> {
+    let unsupported = || "This is not a Clip Studio Paint multi-page file".to_string();
+    let chunks = parse_csp_chunks(bytes);
+    let conn = open_readonly_mem_sqlite(find_sqlite_data(&chunks, bytes).ok_or_else(unsupported)?)?;
+    let tables = get_table_names(&conn);
+    let projects = query_table(&conn, &tables, "Project");
+    let project = projects.first().ok_or_else(unsupported)?;
+
+    // Page order: a linked list of `MainId`s that starts at the root node and ends with 0.
+    let nodes: HashMap<i64, SqlRow> = query_table(&conn, &tables, "CanvasNode")
+        .into_iter()
+        .filter_map(|row| Some((get_opt_i64(&row, &["MainId"])?, row)))
+        .collect();
+    let root = nodes
+        .get(&get_i64(project, &["ProjectRootCanvasNode"], 0))
+        .ok_or_else(unsupported)?;
+    let mut pages = Vec::new();
+    let mut seen = HashSet::new();
+    let mut next = get_i64(root, &["FirstChildIndex"], 0);
+    while next != 0 {
+        let node = nodes.get(&next).filter(|_| seen.insert(next));
+        let node = node.ok_or_else(|| "The page order of the file is damaged".to_string())?;
+        let link = get_str(node, &["LinkPath"], "");
+        let file = clip_work_page_name(&link)
+            .ok_or_else(|| format!("The file lists a page in an unsupported place: \"{link}\""))?;
+        pages.push(ClipWorkPage {
+            file: file.to_string(),
+            is_spread: get_i64(node, &["PageFlag"], 0) == 1,
+        });
+        next = get_i64(node, &["NextIndex"], 0);
+    }
+
+    // Default page
+    let unit = get_i64(project, &["DefaultPageUnit"], 0);
+    let raw_dpi = Some(get_f64(project, &["DefaultPageResolution"], 300.0))
+        .filter(|dpi| dpi.is_finite() && *dpi > 0.0)
+        .unwrap_or(300.0);
+    let size = |key: &str| {
+        let px = convert_csp_canvas_dim_to_px(get_f64(project, &[key], 0.0), unit, raw_dpi);
+        px.round().clamp(0.0, f64::from(u32::MAX)) as u32
+    };
+    // The color is in the top 8 bits of a 32-bit value.
+    let paper = |key: &str| ((get_i64(project, &[key], 0xffff_ffff) >> 24) & 0xff) as u8;
+
+    Ok(ClipWork {
+        width: size("DefaultPageWidth"),
+        height: size("DefaultPageHeight"),
+        dpi: raw_dpi.round().clamp(1.0, 4800.0) as u32,
+        color_type: get_i64(project, &["DefaultPageColorType"], 0),
+        paper_rgb: if get_i64(project, &["DefaultPageUsePaper"], 1) == 0 {
+            [255; 3]
+        } else {
+            ["Red", "Green", "Blue"].map(|c| paper(&format!("DefaultPagePaper{c}")))
+        },
+        tone_frequency: Some(get_f64(project, &["DefaultPageToneLine"], 60.0))
+            .filter(|lines| lines.is_finite() && *lines > 0.0)
+            .unwrap_or(60.0),
+        guides: clip_work_guides(project, unit, raw_dpi),
+        right_binding: get_i64(project, &["ComicBindPosition"], 0) == 1,
+        starts_right: get_i64(project, &["ComicStartPage"], 0) == 1,
+        vertical_scroll: get_i64(project, &["ComicShowStyle"], 0) == 1,
+        pages,
+    })
+}
+
+/// Print sizes, when the work uses them and they fit into each other.
+fn clip_work_guides(project: &SqlRow, unit: i64, dpi: f64) -> Option<ClipWorkGuides> {
+    if get_i64(project, &["DefaultPageUseCropFrame"], 0) == 0 {
+        return None;
+    }
+    let mm = |key: &str| {
+        convert_csp_canvas_dim_to_px(get_f64(project, &[key], 0.0), unit, dpi) * 25.4 / dpi
+    };
+    let paper = (mm("DefaultPageWidth"), mm("DefaultPageHeight"));
+    let trim = (mm("DefaultPageCropWidth"), mm("DefaultPageCropHeight"));
+    let inner = (mm("DefaultPageCropInnerWidth"), mm("DefaultPageCropInnerHeight"));
+    let bleed = mm("DefaultPageCropDitch");
+    let fits = |a: (f64, f64), b: (f64, f64)| a.0 <= b.0 && a.1 <= b.1;
+    let valid = paper.0.is_finite()
+        && paper.1.is_finite()
+        && trim.0 > 0.0
+        && trim.1 > 0.0
+        && inner.0 >= 0.0
+        && inner.1 >= 0.0
+        && bleed >= 0.0
+        && fits(inner, trim)
+        && fits((trim.0 + 2.0 * bleed, trim.1 + 2.0 * bleed), (paper.0 + 0.01, paper.1 + 0.01));
+    valid.then_some(ClipWorkGuides { trim, bleed, inner })
+}
+
+/// Color type for new layers of a `.clip` file, with the same values as `ClipWork::color_type`.
+pub fn clip_page_color_type(bytes: &[u8]) -> Option<i64> {
+    let conn = open_readonly_mem_sqlite(find_sqlite_data(&parse_csp_chunks(bytes), bytes)?).ok()?;
+    let canvas = query_table(&conn, &get_table_names(&conn), "Canvas");
+    get_opt_i64(canvas.first()?, &["CanvasDefaultColorTypeIndex"])
+}
+
 /// Parses a `.clip` / `.csp` / `.lip` file buffer natively using bundled rusqlite + flate2 + rayon,
 /// returning raw assembled layers ready for direct zero-copy hydration into `ink-engine`.
 pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocumentAssembled, String> {
     parse_clip_with_skipped(bytes).map(|(document, _)| document)
 }
 
-/// The document and the number of visible correction layers that were left out: the app has no
-/// equivalent for them.
+/// The document and the number of visible correction layers that were left out because their
+/// settings could not be read.
 pub fn parse_clip_with_skipped(
     bytes: &[u8],
 ) -> Result<(crate::doc_wire::ParsedDocumentAssembled, usize), String> {
@@ -2475,6 +2619,7 @@ pub fn parse_clip_with_skipped(
         balloon: Option<&'a Balloon>,
         /// Balloons move with the layer only. Frame panels also move with its mask.
         balloon_origin: (f64, f64),
+        correction: Option<serde_json::Value>,
     }
 
     let resolve_render_offscreen = |row: &SqlRow, main_id: i64| -> Option<OffscreenRecord> {
@@ -2553,18 +2698,20 @@ pub fn parse_clip_with_skipped(
         if depth > MAX_FOLDER_DEPTH || plans.len() >= MAX_LAYERS {
             return;
         }
+        let mut released = Vec::new();
         if is_csp_correction_layer(row) {
             // Layers clipped to it must not end up clipped to the layer below it. They are hidden
             // together with it.
             if get_i64(row, &["LayerClip"], 0) == 0 {
-                let siblings = plans.iter_mut().rev().filter(|p| p.parent_id == parent_id);
+                let siblings =
+                    plans.iter_mut().enumerate().rev().filter(|(_, p)| p.parent_id == parent_id);
                 // The border of a frame folder is never clipped and comes right after its folder
-                for p in siblings.take_while(|p| p.clipped || p.is_frame_border_overlay) {
+                for (i, p) in siblings.take_while(|(_, p)| p.clipped || p.is_frame_border_overlay) {
                     p.clipped = false;
                     p.visible &= is_csp_layer_visible(row);
+                    released.push(i);
                 }
             }
-            return;
         }
         let main_id = get_i64(row, &["MainId"], (*seq + 1) as i64);
         let name = get_str(row, &["LayerName"], &format!("Layer {}", main_id));
@@ -2671,6 +2818,36 @@ pub fn parse_clip_with_skipped(
             }
         };
         let mask_linked = layer_select.map_or(true, |v| (v & 256) != 0);
+        // Correction layers clipped to this one change the area inside its mask only. Art stays as it
+        // is. Two masks cannot be combined, so such a layer is left out.
+        let hides = |enabled: bool, mask: &Option<OffscreenRecord>| {
+            enabled
+                && mask.as_ref().is_some_and(|off| {
+                    let attribute = parse_offscreen_attribute(off.attribute.as_deref(), 1, 1);
+                    offscreen_mask_default(&attribute) == 0
+                        || block_data_has_pixels(exta_chunks, &off.block_data_id)
+                })
+        };
+        if hides(mask_enabled, &mask_offscreen) {
+            for i in released {
+                let p = &mut plans[i];
+                if p.correction.is_none() || !p.visible {
+                    continue;
+                }
+                if hides(p.mask_enabled, &p.mask_offscreen) {
+                    plans.remove(i);
+                    continue;
+                }
+                p.mask_enabled = true;
+                p.mask_offscreen = mask_offscreen.clone();
+                (p.mask_offset_x, p.mask_offset_y) = (mask_offset_x, mask_offset_y);
+                p.mask_linked = mask_linked;
+            }
+        }
+        let correction = correction_settings(row);
+        if is_csp_correction_layer(row) && correction.is_none() {
+            return;
+        }
         let frame_panels = if comic_frame_mm > 0 {
             frame_vectors.get(&main_id).map(Vec::as_slice)
         } else {
@@ -2740,6 +2917,7 @@ pub fn parse_clip_with_skipped(
                     more_texts: Vec::new(),
                     balloon: None,
                     balloon_origin: (0.0, 0.0),
+                    correction: None,
                 });
             }
         }
@@ -2783,6 +2961,7 @@ pub fn parse_clip_with_skipped(
             more_texts,
             balloon,
             balloon_origin: (base_ox, base_oy),
+            correction,
         };
         plans.push(plan);
 
@@ -2922,6 +3101,12 @@ pub fn parse_clip_with_skipped(
     }
 
     // A text with a balloon or with more texts becomes a folder with a layer for each
+    let is_visible_correction = |row: &SqlRow| is_csp_correction_layer(row) && is_csp_layer_visible(row);
+    let skipped_correction_layers = layer_rows
+        .iter()
+        .filter(|row| is_visible_correction(row))
+        .count()
+        .saturating_sub(plans.iter().filter(|p| is_visible_correction(p.row)).count());
     let mut more_texts_left = MAX_LAYERS.saturating_sub(plans.len());
     let plans: Vec<LayerPlan<'_>> = plans
         .into_iter()
@@ -3103,6 +3288,37 @@ pub fn parse_clip_with_skipped(
                     tiles: Vec::new(),
                     mask,
                     text_data: None,
+                    adjustment_data: None,
+                    tone: None,
+                };
+            }
+
+            // A correction layer has a white bitmap, but no art
+            if let Some(settings) = plan.correction.clone() {
+                return AssembledLayer {
+                    id: plan.id,
+                    name: plan.name,
+                    layer_type: "adjustment".to_string(),
+                    visible: plan.visible,
+                    opacity: plan.opacity,
+                    blend_mode: plan.blend_mode,
+                    locked: plan.locked,
+                    alpha_locked: false,
+                    clipped: plan.clipped,
+                    collapsed: false,
+                    parent_id: plan.parent_id,
+                    solid_fill_hex: None,
+                    expression_color: None,
+                    mono_express_black: None,
+                    mono_express_white: None,
+                    layer_color_enabled: None,
+                    layer_color: None,
+                    layer_sub_color: None,
+                    tiles: Vec::new(),
+                    mask,
+                    comic_frames: None,
+                    text_data: None,
+                    adjustment_data: Some(settings),
                     tone: None,
                 };
             }
@@ -3293,6 +3509,7 @@ pub fn parse_clip_with_skipped(
                 .to_string(),
                 tone: parse_csp_layer_tone(plan.row, dpi).filter(|_| !plan.is_frame_border_overlay),
                 text_data: plan.text.as_ref().map(|t| csp_text_to_text_data(t, dpi)),
+                adjustment_data: None,
                 id: plan.id,
                 name: plan.name,
                 visible: plan.visible,
@@ -3317,10 +3534,6 @@ pub fn parse_clip_with_skipped(
         })
         .collect();
 
-    let skipped_correction_layers = layer_rows
-        .iter()
-        .filter(|row| is_csp_correction_layer(row) && is_csp_layer_visible(row))
-        .count();
     let document = crate::doc_wire::ParsedDocumentAssembled {
         width,
         height,
@@ -8097,6 +8310,48 @@ pub(crate) mod tests {
         let (clipped, hidden) = layers_after(1, 0);
         assert_eq!(clipped, ["Glow", "Folder", "Shadow"]);
         assert!(hidden.is_empty());
+    }
+
+    #[test]
+    fn test_correction_layers_clipped_to_a_masked_one_take_its_mask() {
+        let vectors = build_frame_vector_object(&[(1.0, 1.0), (9.0, 1.0), (9.0, 9.0)], 1.0);
+        let mask = build_block_payload(&[255u8; TILE_PIXELS]);
+        // A color inversion, then settings of an unknown kind: the clipped layers are treated alike
+        for (kind, curve) in [("0000000600000000", 1), ("000000FF00000000", 0)] {
+            // From bottom to top: Frame, Curve (masked), then clipped to it Glow, Hue, Own mask
+            let sql = format!(
+                "UPDATE Layer SET LayerNextIndex = 4 WHERE MainId = 3;
+                INSERT INTO Layer (MainId, LayerName, LayerFolder, LayerFirstChildIndex, LayerNextIndex,
+                    LayerType, LayerVisibility, FilterLayerInfo, LayerClip, LayerLayerMaskMipmap) VALUES
+                    (4, 'Curve', 0, 0, 5, 4098, 3, x'{kind}', 0, 20),
+                    (5, 'Glow', 0, 0, 6, 1, 1, NULL, 1, 0),
+                    (6, 'Hue', 0, 0, 7, 4098, 1, x'0000000600000000', 1, 0),
+                    (7, 'Own mask', 0, 0, 0, 4098, 3, x'0000000600000000', 1, 20);"
+            );
+            let layers = |mask_blocks, mask_default| {
+                let spec = FrameClip { sql: &sql, mask_blocks, mask_default, ..FrameClip::new(&vectors) };
+                let (doc, skipped) = parse_clip_with_skipped(&build_clip(spec)).expect("parse failed");
+                let at = doc.layers.iter().position(|l| l.name.starts_with("Frame")).unwrap();
+                let masked = |l: &AssembledLayer| l.mask.as_ref().is_some_and(|m| m.enabled);
+                let layers = doc.layers[..at].iter().map(|l| {
+                    assert!(!l.clipped);
+                    (l.name.clone(), masked(l))
+                });
+                (layers.collect::<Vec<_>>(), skipped)
+            };
+            let named = |list: &[(&str, bool)]| -> Vec<(String, bool)> {
+                list.iter().map(|(name, masked)| (name.to_string(), *masked)).collect()
+            };
+            // Art stays without the mask, a second mask cannot be added
+            let (found, skipped) = layers(Some(&mask), false);
+            assert_eq!(found, named(&[("Hue", true), ("Glow", false), ("Curve", true)][..2 + curve]));
+            assert_eq!(skipped, 2 - curve);
+            // Masks that hide nothing do not matter
+            let (found, skipped) = layers(None, true);
+            let all = [("Own mask", true), ("Hue", false), ("Glow", false), ("Curve", true)];
+            assert_eq!(found, named(&all[..3 + curve]));
+            assert_eq!(skipped, 1 - curve);
+        }
     }
 
     #[test]

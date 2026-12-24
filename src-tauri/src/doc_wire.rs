@@ -143,6 +143,8 @@ pub struct AssembledLayer {
     pub comic_frames: Option<Vec<ink_engine::document::ComicFrame>>,
     /// `TextLayerData` of a `text` layer.
     pub text_data: Option<serde_json::Value>,
+    /// Settings of an `adjustment` layer.
+    pub adjustment_data: Option<serde_json::Value>,
     pub tone: Option<LayerTone>,
 }
 

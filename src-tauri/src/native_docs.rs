@@ -393,6 +393,10 @@ pub fn hydrate_assembled_document(
                 meta.layer_type = LayerType::Text;
                 meta.text_data = al.text_data.clone();
             }
+            if al.adjustment_data.is_some() {
+                meta.layer_type = LayerType::Adjustment;
+                meta.adjustment_data = al.adjustment_data.clone();
+            }
             meta.visible = al.visible;
             meta.opacity = al.opacity.clamp(0.0, 1.0);
             meta.blend_mode = parse_blend_mode_str(&al.blend_mode);
@@ -2903,6 +2907,7 @@ mod tests {
                 mask: None,
                 comic_frames: Some(vec![frame.clone()]),
                 text_data: None,
+                adjustment_data: None,
                 tone: None,
             }],
         };
@@ -2948,6 +2953,7 @@ mod tests {
                 tiles: vec![RawTile { tx: 0, ty: 0, rgba }],
                 mask: None,
                 comic_frames: None,
+                adjustment_data: None,
                 text_data: Some(text_data.clone()),
                 tone: None,
             }],
@@ -2995,6 +3001,7 @@ mod tests {
             mask: None,
             comic_frames: None,
             text_data: None,
+            adjustment_data: None,
             tone: None,
         };
         let parsed = ParsedDocumentAssembled {
@@ -3075,6 +3082,7 @@ mod tests {
                     mask: None,
                     comic_frames: None,
                     text_data: None,
+                    adjustment_data: None,
                     tone: None,
                 },
                 AssembledLayer {
@@ -3104,6 +3112,7 @@ mod tests {
                     mask: None,
                     comic_frames: None,
                     text_data: None,
+                    adjustment_data: None,
                     tone: None,
                 },
             ],

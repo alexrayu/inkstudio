@@ -32,6 +32,7 @@ import {
   PinOff,
   Minus,
   Keyboard,
+  BookOpen,
 } from 'lucide-react';
 import { CanvasColorMode, CspBrush, MenuSection } from '../types/editor';
 import { ThemePreset } from '../types/settings';
@@ -86,6 +87,7 @@ import { NavigatorPanel, NavigatorPanelProps } from './NavigatorPanel';
 import type { Studio3DPanelProps } from './studio3d';
 import { InfoPanel } from './InfoPanel';
 import { AutoActionPanel, AutoActionPanelProps } from './AutoActionPanel';
+import { PagesPanel, PagesPanelProps } from './PagesPanel';
 import { WorkspaceCommandHandlers } from './CommandBar';
 import { FloatingPanelWindow, FLOATING_HEADER_HEIGHT } from './FloatingPanelWindow';
 import { FocusModeOverlay } from './focus';
@@ -139,6 +141,8 @@ export function renderPanelIcon(panelId: DockPanelId, className = 'w-3.5 h-3.5')
       return <Zap className={className} />;
     case 'auto-actions':
       return <Play className={className} />;
+    case 'pages':
+      return <BookOpen className={className} />;
   }
 }
 
@@ -286,6 +290,7 @@ export interface DockWorkspaceProps {
   studio3DProps?: Omit<Studio3DPanelProps, 'colorMode'>;
   // Auto Actions palette props
   autoActionProps?: AutoActionPanelProps;
+  pagesProps?: PagesPanelProps;
   // Optional StatusBar pinned strictly below the Bottom Dock Zone
   statusBar?: React.ReactNode;
   // Lock workspace panels/docks while a modal Transform session is active
@@ -2661,6 +2666,7 @@ export const DockWorkspace: React.FC<DockWorkspaceProps> = React.memo(({
   navigatorProps,
   studio3DProps,
   autoActionProps,
+  pagesProps,
   statusBar,
   isTransformActive = false,
   onTransformBlocked,
@@ -3218,10 +3224,13 @@ export const DockWorkspace: React.FC<DockWorkspaceProps> = React.memo(({
           return autoActionProps ? (
             <AutoActionPanel {...autoActionProps} />
           ) : null;
+        case 'pages':
+          return pagesProps ? <PagesPanel {...pagesProps} /> : null;
       }
     },
     [
       autoActionProps,
+      pagesProps,
       colorMode,
       commandHandlers,
       customBrushes,
@@ -3489,7 +3498,7 @@ export const DockWorkspace: React.FC<DockWorkspaceProps> = React.memo(({
               height: visibleDropTarget.previewRect.height,
               zIndex: 49,
             }}
-            className="pointer-events-none rounded-ui-xs border-2 border-ui-accent bg-ui-accent-subtle flex items-center justify-center transition-all duration-75"
+            className="pointer-events-none rounded-ui-xs border-2 border-ui-accent bg-ui-accent/14 flex items-center justify-center transition-all duration-75"
           >
             <span className="px-2 py-0.5 rounded-ui-xs bg-ui-elevated border border-ui-accent-border text-[10px] font-medium text-ui-primary whitespace-nowrap shadow-ui-floating">
               {visibleDropTarget.label}

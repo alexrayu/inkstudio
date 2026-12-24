@@ -1850,7 +1850,7 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
                 >
                   {/* Current Frame Highlight */}
                   <div
-                    className="absolute inset-y-0 bg-ui-accent-subtle/60 pointer-events-none"
+                    className="absolute inset-y-0 bg-ui-accent/8 pointer-events-none"
                     style={{
                       left: `${(displayTimeline.currentFrame / displayTimeline.totalFrames) * 100}%`,
                       width: `${100 / displayTimeline.totalFrames}%`,

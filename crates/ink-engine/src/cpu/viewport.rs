@@ -399,14 +399,14 @@ impl CpuViewportRenderer {
         // An empty layer still contributes while a collaborator's live stroke is on it.
         let steps = layer_steps(doc, &|layer| {
             !layer.grid.tiles.is_empty() || drafts.is_some_and(|d| d.layer_has_drafts(&layer.meta.id))
-        });
+        }, false);
         let mut entries = Vec::with_capacity(steps.len());
         let mut entry_of_layer = vec![0; doc.layers.len()];
         for step in &steps {
             let (index, has_color) = match step {
                 LayerStep::Layer { index, .. } => (*index, true),
                 LayerStep::Adjust { index, .. } | LayerStep::Close { mask: Some(index), .. } => (*index, false),
-                LayerStep::Open | LayerStep::Close { mask: None, .. } => continue,
+                _ => continue,
             };
             let layer = &doc.layers[index];
             entry_of_layer[index] = entries.len();
@@ -428,7 +428,7 @@ impl CpuViewportRenderer {
         h.u64(doc.dimensions.height as u64);
         for step in &stack.steps {
             let (kind, paint) = match step {
-                LayerStep::Open => (0, None),
+                LayerStep::Open | LayerStep::FrameStart { .. } | LayerStep::FrameEnd { .. } => (0, None),
                 LayerStep::Layer { paint, .. } => (1, Some(paint)),
                 LayerStep::Adjust { index, paint, .. } => {
                     if let Some(ref v) = doc.layers[*index].meta.adjustment_data {

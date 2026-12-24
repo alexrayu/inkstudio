@@ -6,7 +6,7 @@ use tauri::Manager;
 const MAX_SAVE_DIALOG_BYTES: usize = 512 * 1024 * 1024; // 512 MB ceiling
 
 const KNOWN_DOC_EXTS: &[&str] = &[
-    "ink", "sora", "psd", "psb", "clip", "csp", "lip", "png", "jpg", "jpeg", "webp", "bmp", "gif",
+    "ink", "inkproj", "sora", "psd", "psb", "clip", "csp", "lip", "png", "jpg", "jpeg", "webp", "bmp", "gif",
     "svg",
 ];
 

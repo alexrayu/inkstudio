@@ -602,6 +602,20 @@ export const DEFAULT_COMMANDS: readonly CommandDefinition[] = [
     defaultShortcut: "Ctrl+'",
   },
   {
+    id: 'page.previous',
+    label: 'Previous Page',
+    description: 'Open the previous page of the comic project',
+    category: 'Canvas View',
+    defaultShortcut: 'Ctrl+PageUp',
+  },
+  {
+    id: 'page.next',
+    label: 'Next Page',
+    description: 'Open the next page of the comic project',
+    category: 'Canvas View',
+    defaultShortcut: 'Ctrl+PageDown',
+  },
+  {
     id: 'view.rotateLeft',
     label: 'Rotate View Left',
     description: 'Rotate the canvas view 15° counter-clockwise',
@@ -1644,7 +1658,11 @@ export class ShortcutManager {
     platform: ShortcutPlatform = detectShortcutPlatform()
   ): CommandDefinition | null {
     const activeOverrides = overridesOverride ?? this.overrides;
-    const allCommands = this.getCommands();
+    // Keys set by the user win over default keys, also those of commands added later
+    const isSet = (cmd: CommandDefinition) =>
+      Object.prototype.hasOwnProperty.call(activeOverrides, cmd.id);
+    const commands = this.getCommands();
+    const allCommands = [...commands.filter(isSet), ...commands.filter((cmd) => !isSet(cmd))];
 
     const tryMatch = (ev: KeyboardEventLike): CommandDefinition | null => {
       // Pass 1: exact physical key match (so explicit Num+, Num-, Num0..9, NumEnter bindings

@@ -1,3 +1,4 @@
+mod clip_correction;
 pub mod clip_parser;
 mod clip_writer;
 mod dcomp_host;
@@ -18,6 +19,9 @@ mod native_docs;
 mod native_engine;
 mod native_tools;
 mod os_hotkeys;
+mod project;
+mod project_clip_import;
+mod project_export;
 mod psd_parser;
 mod raster_journal;
 mod raster_ops;
@@ -181,10 +185,12 @@ fn legacy_sanitize_id(raw: &str) -> String {
 
 const ALLOWED_DOCUMENT_EXTS: &[&str] = &[
     "ink", "inkb", "psd", "psb", "clip", "csp", "lip", "sut", "sutg", "png", "jpg", "jpeg", "webp",
-    "bmp", "gif", "svg", "avif", "ico", "tif", "tiff", "glb", "gltf", "obj", "cls", "json", "sora", // .sora: read-only legacy migrator
+    "bmp", "gif", "svg", "avif", "ico", "tif", "tiff", "glb", "gltf", "obj", "cls", "json", "inkproj",
+    "cmc", "sora", // .sora: read-only legacy migrator
 ];
 
-const DIRECT_SAVE_ALLOWED_EXTS: &[&str] = &["ink", "psd", "psb", "png", "jpg", "jpeg", "webp"];
+const DIRECT_SAVE_ALLOWED_EXTS: &[&str] =
+    &["ink", "inkproj", "psd", "psb", "png", "jpg", "jpeg", "webp", "cbz", "pdf"];
 
 const DELETE_ALLOWED_EXTS: &[&str] = &[
     "ink", "psd", "psb", "clip", "csp", "png", "jpg", "jpeg", "webp", "bmp", "gif", "svg",
@@ -582,7 +588,24 @@ fn get_allowed_base_dirs(app: &tauri::AppHandle) -> Vec<PathBuf> {
             dirs.push(canonical);
         }
     }
+    if let Ok(guard) = PROJECT_PAGE_DIRS.read() {
+        dirs.extend(guard.iter().cloned());
+    }
     dirs
+}
+
+/// `pages/` folders of the comic projects opened in this session. The project file itself has to
+/// be authorized first, so this only widens access to the pages that belong to it.
+static PROJECT_PAGE_DIRS: LazyLock<RwLock<HashSet<PathBuf>>> =
+    LazyLock::new(|| RwLock::new(HashSet::new()));
+
+fn register_project_pages(project_path: &Path) -> Result<(), String> {
+    let dir = std::fs::canonicalize(project::pages_dir(project_path)?)
+        .map_err(|e| format!("Cannot access the project pages: {e}"))?;
+    if let Ok(mut guard) = PROJECT_PAGE_DIRS.write() {
+        guard.insert(dir);
+    }
+    Ok(())
 }
 
 fn is_path_authorized(canonical: &Path, allowed_dirs: &[PathBuf]) -> bool {
@@ -759,6 +782,191 @@ async fn read_file_binary(
         .await
         .map_err(|e| e.to_string())?;
     Ok(tauri::ipc::Response::new(bytes))
+}
+
+/// Authorizes a `.inkproj` path, then runs a project operation on it off the async runtime.
+async fn run_project_op<T: Send + 'static>(
+    app: &tauri::AppHandle,
+    path: &str,
+    op: impl FnOnce(&Path) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    if !has_allowed_extension(Path::new(path), &[project::PROJECT_EXT]) {
+        return Err("Not a comic project file".to_string());
+    }
+    let (canonical, _) = validate_read_path(path, &get_allowed_base_dirs(app)).await?;
+    tokio::task::spawn_blocking(move || op(&canonical))
+        .await
+        .map_err(|e| format!("Project worker failed: {e}"))?
+}
+
+#[tauri::command]
+async fn project_create(
+    app: tauri::AppHandle,
+    path: String,
+    layout: project::PageLayout,
+    page: project::PageSpec,
+    page_count: usize,
+) -> Result<project::ProjectSnapshot, String> {
+    if !has_allowed_extension(Path::new(&path), &[project::PROJECT_EXT]) {
+        return Err("Not a comic project file".to_string());
+    }
+    let target = validate_write_path(&path, &get_allowed_base_dirs(&app)).await?;
+    tokio::task::spawn_blocking(move || {
+        let (project_path, snapshot) = project::create(&target, layout, page, page_count)?;
+        register_allowed_path(&project_path);
+        register_project_pages(&project_path)?;
+        Ok(snapshot)
+    })
+    .await
+    .map_err(|e| format!("Project worker failed: {e}"))?
+}
+
+#[tauri::command]
+async fn project_open(
+    app: tauri::AppHandle,
+    path: String,
+) -> Result<project::ProjectSnapshot, String> {
+    run_project_op(&app, &path, |p| {
+        let snapshot = project::open(p)?;
+        register_project_pages(p)?;
+        Ok(snapshot)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn project_set_layout(
+    app: tauri::AppHandle,
+    path: String,
+    layout: project::PageLayout,
+) -> Result<project::ProjectSnapshot, String> {
+    run_project_op(&app, &path, move |p| project::set_layout(p, layout)).await
+}
+
+#[tauri::command]
+async fn project_set_page_numbers(
+    app: tauri::AppHandle,
+    path: String,
+    numbers: project::PageNumbers,
+) -> Result<project::ProjectSnapshot, String> {
+    run_project_op(&app, &path, move |p| project::set_page_numbers(p, numbers)).await
+}
+
+#[tauri::command]
+async fn project_add_pages(
+    app: tauri::AppHandle,
+    path: String,
+    index: usize,
+    count: usize,
+) -> Result<project::ProjectSnapshot, String> {
+    run_project_op(&app, &path, move |p| project::add_pages(p, index, count)).await
+}
+
+#[tauri::command]
+async fn project_duplicate_pages(
+    app: tauri::AppHandle,
+    path: String,
+    ids: Vec<String>,
+) -> Result<project::ProjectSnapshot, String> {
+    run_project_op(&app, &path, move |p| project::duplicate_pages(p, &ids)).await
+}
+
+#[tauri::command]
+async fn project_remove_pages(
+    app: tauri::AppHandle,
+    path: String,
+    ids: Vec<String>,
+) -> Result<project::ProjectSnapshot, String> {
+    run_project_op(&app, &path, move |p| project::remove_pages(p, &ids)).await
+}
+
+#[tauri::command]
+async fn project_reorder_pages(
+    app: tauri::AppHandle,
+    path: String,
+    ids: Vec<String>,
+) -> Result<project::ProjectSnapshot, String> {
+    run_project_op(&app, &path, move |p| project::reorder_pages(p, &ids)).await
+}
+
+/// Converts a Clip Studio Paint multi-page work (`.cmc`) into a new comic project at `path`.
+#[tauri::command]
+async fn project_import_clip(
+    app: tauri::AppHandle,
+    source: String,
+    path: String,
+) -> Result<Option<project_clip_import::ImportedProject>, String> {
+    if !has_allowed_extension(Path::new(&source), &[project_clip_import::CLIP_WORK_EXT])
+        || !has_allowed_extension(Path::new(&path), &[project::PROJECT_EXT])
+    {
+        return Err("Not a Clip Studio Paint multi-page file".to_string());
+    }
+    let allowed_dirs = get_allowed_base_dirs(&app);
+    let (source, _) = validate_read_path(&source, &allowed_dirs).await?;
+    let target = validate_write_path(&path, &allowed_dirs).await?;
+    tokio::task::spawn_blocking(move || {
+        let Some((project_path, imported)) =
+            project_clip_import::run(&source, &target, |done, total| {
+                let _ = app.emit(
+                    project_clip_import::PROGRESS_EVENT,
+                    project_export::ExportProgress { done, total },
+                );
+            })?
+        else {
+            return Ok(None);
+        };
+        register_allowed_path(&project_path);
+        register_project_pages(&project_path)?;
+        Ok(Some(imported))
+    })
+    .await
+    .map_err(|e| format!("Project worker failed: {e}"))?
+}
+
+/// Exports pages of a comic project. Returns the path written, or nothing when canceled.
+#[tauri::command]
+async fn project_export(
+    app: tauri::AppHandle,
+    path: String,
+    ids: Vec<String>,
+    target: String,
+    options: project_export::ExportOptions,
+    stamps: Vec<project_export::NumberStamp>,
+) -> Result<Option<String>, String> {
+    if !has_allowed_extension(Path::new(&target), &[options.extension()]) {
+        return Err("The file name does not match the export format".to_string());
+    }
+    let target = validate_write_path(&target, &get_allowed_base_dirs(&app)).await?;
+    native_engine::wait_for_init().await;
+    let events = app.clone();
+    run_project_op(&app, &path, move |p| {
+        project_export::run(p, &ids, &target, &options, &stamps, |done, total| {
+            let _ = events.emit(
+                project_export::PROGRESS_EVENT,
+                project_export::ExportProgress { done, total },
+            );
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+fn project_import_cancel() {
+    project_clip_import::cancel();
+}
+
+#[tauri::command]
+fn project_export_cancel() {
+    project_export::cancel();
+}
+
+#[tauri::command]
+async fn project_page_previews(
+    app: tauri::AppHandle,
+    path: String,
+    ids: Vec<String>,
+) -> Result<Vec<project::PagePreview>, String> {
+    run_project_op(&app, &path, move |p| project::page_previews(p, &ids)).await
 }
 
 #[tauri::command]
@@ -1830,6 +2038,8 @@ async fn native_engine_open_file(
     let bytes = tokio::fs::read(&canonical)
         .await
         .map_err(|e| format!("Failed to read file {}: {}", canonical.display(), e))?;
+    // Project pages are authorized per session: keep them reopenable from the recent files.
+    register_allowed_path(&canonical);
     tokio::task::spawn_blocking(move || {
         native_docs::open_document_from_bytes(doc_id, file_name, &bytes)
     })
@@ -3483,6 +3693,19 @@ pub fn run() {
             read_file_from_disk,
             read_file_binary,
             write_allowed_file_binary,
+            project_create,
+            project_open,
+            project_import_clip,
+            project_import_cancel,
+            project_set_layout,
+            project_set_page_numbers,
+            project_add_pages,
+            project_duplicate_pages,
+            project_remove_pages,
+            project_reorder_pages,
+            project_page_previews,
+            project_export,
+            project_export_cancel,
             take_pending_open_files,
             take_pending_deep_links,
             can_self_update,

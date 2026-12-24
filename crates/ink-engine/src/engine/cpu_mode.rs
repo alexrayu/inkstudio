@@ -568,6 +568,12 @@ impl EngineThreadState {
                 };
                 let _ = reply.send(res);
             }
+            EngineCommand::RenderSnapshotFlattened { reply, .. } => {
+                let _ = reply.send(Err(
+                    "This needs a supported graphics card: the compatibility renderer cannot draw comic panels and adjustment layers"
+                        .to_string(),
+                ));
+            }
             EngineCommand::RenderLayerThumbnail {
                 doc_id,
                 layer_id,

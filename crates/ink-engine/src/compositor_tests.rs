@@ -38,10 +38,11 @@ use crate::document::{
     BlendMode, CanvasColorMode, CanvasDimensions, ComicFrame, Document, ExpressionColor,
     LayerNode, LayerNodeMeta, LayerType, ToneDensityType, ToneDotShape,
 };
+use crate::engine::{EngineConfig, EngineHandle};
 use crate::gpu::GpuRenderer;
 use crate::stroke::DabInstance;
 use crate::tiles::{RectI32, SparseLayerGrid, TileFormat};
-use crate::types::{CameraState, CursorConfig, SurfaceTarget, ViewportRect};
+use crate::types::{CameraState, CursorConfig, EngineCommand, SurfaceTarget, ViewportRect};
 use std::collections::HashMap;
 
 // ============================================================================
@@ -953,6 +954,78 @@ fn test_gpu_comic_frame_without_clipping_keeps_break_out_art() {
     assert_eq!(pixel_at(&rgba, w, 80, 80), [0, 128, 255, 255]);
     let border = pixel_at(&rgba, w, 40, 80);
     assert!(border[..3].iter().all(|&c| c < 15), "got {border:?}");
+}
+
+#[test]
+fn test_engine_flattens_a_page_that_is_not_open_and_frees_its_tiles() {
+    let _dx12_guard = crate::lock_dx12_test();
+    let (handle, _producers) = match EngineHandle::spawn(
+        SurfaceTarget::Headless { width: 160, height: 160 },
+        EngineConfig { doc_width: 160, doc_height: 160, ..Default::default() },
+    ) {
+        Ok(pair) => pair,
+        Err(e) => {
+            eprintln!("Skipping page flatten test (no adapter available): {e}");
+            return;
+        }
+    };
+
+    let mut page = make_empty_doc("page", 160, 160);
+    let mut folder = LayerNodeMeta::new_folder("panel", "Panel");
+    folder.layer_type = LayerType::FrameFolder;
+    folder.blend_mode = BlendMode::Normal;
+    folder.comic_frames = Some(vec![ComicFrame {
+        id: "frame".into(),
+        layer_id: "panel".into(),
+        polygon: vec![
+            Point2D { x: 40.0, y: 40.0 },
+            Point2D { x: 120.0, y: 40.0 },
+            Point2D { x: 120.0, y: 120.0 },
+            Point2D { x: 40.0, y: 120.0 },
+        ],
+        border_width: 6.0,
+        gutter_vertical: 0.0,
+        gutter_horizontal: 0.0,
+        clip_children: true,
+        fill_background: None,
+        fill_color: None,
+        stroke_color: Some("#000000".into()),
+    }]);
+    let mut art = LayerNodeMeta::new_raster("art", "Art");
+    art.parent_id = Some("panel".into());
+    for meta in [folder, art] {
+        page.layers.push(LayerNode { meta, grid: SparseLayerGrid::new(TileFormat::Color32Bit) });
+    }
+    fill_layer_rect(&mut page, "art", RectI32::new(0, 0, 160, 160), [0, 128, 255, 255]);
+    let page = std::sync::Arc::new(page);
+
+    let open_documents = handle.documents().read().active_document().map(|d| d.id.clone());
+    let mut slots = Vec::new();
+    for _ in 0..3 {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        handle.send_command(EngineCommand::RenderSnapshotFlattened {
+            doc: page.clone(),
+            options: FlattenOptions {
+                region: Some(RectI32::new(20, 20, 100, 80)),
+                fill_white_background: true,
+                ..Default::default()
+            },
+            reply: tx,
+        });
+        let (w, h, rgba) = rx
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("reply")
+            .expect("page flatten");
+        slots.push(handle.gpu_pool_stats().slots_used);
+        assert_eq!((w, h), (100, 80));
+        assert_eq!(pixel_at(&rgba, w, 5, 5), [255; 4], "clipped outside the panel");
+        assert_eq!(pixel_at(&rgba, w, 60, 50), [0, 128, 255, 255], "art inside the panel");
+        let border = pixel_at(&rgba, w, 20, 50);
+        assert!(border[0] < 15 && border[2] < 15, "panel border: {border:?}");
+    }
+    assert_eq!(slots, [0; 3], "tiles of the page are freed");
+    assert_eq!(handle.documents().read().active_document().map(|d| d.id.clone()), open_documents);
+    handle.shutdown();
 }
 
 #[test]
@@ -5324,5 +5397,66 @@ fn test_cpu_viewport_redraws_after_folder_changes() {
         view.render(Some(&doc), None, &params);
         assert!(before != view.canvas, "mask at zoom {zoom}");
         doc = FolderCase { doc }.masked("f").doc;
+    }
+}
+
+/// Comic panels in the preview follow the rules of the GPU, also when folders surround them.
+#[test]
+fn test_cpu_preview_draws_comic_frames_like_the_gpu() {
+    use crate::document::{ComicFrame, Point2D};
+    let _dx12_guard = crate::lock_dx12_test();
+    let Some(mut renderer) = try_headless_renderer(300, 300) else {
+        return;
+    };
+    let panel = |x0: f64, y0: f64, x1: f64, y1: f64, fill: bool| {
+        let polygon = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)].map(|(x, y)| Point2D { x, y }).to_vec();
+        Some(vec![ComicFrame {
+            id: "p".into(),
+            layer_id: "f".into(),
+            polygon,
+            border_width: 4.0,
+            gutter_vertical: 0.0,
+            gutter_horizontal: 0.0,
+            clip_children: true,
+            fill_background: Some(fill),
+            fill_color: Some("#ffff00".into()),
+            stroke_color: None,
+        }])
+    };
+    let sets: [(&str, fn(&mut LayerNodeMeta)); 6] = [
+        ("normal", |_| {}),
+        ("pass through", |m| m.blend_mode = BlendMode::PassThrough),
+        ("half opacity", |m| m.opacity = 0.5),
+        ("multiply", |m| m.blend_mode = BlendMode::Multiply),
+        ("clipped", |m| m.clipped = Some(true)),
+        ("hidden", |m| m.visible = false),
+    ];
+    for (name, set) in sets {
+        for fill in [true, false] {
+            for (has_mask, outer) in [(false, false), (true, false), (false, true)] {
+                let mut case = FolderCase::new();
+                if outer {
+                    case = case.folder("outer", None, |m| m.layer_type = LayerType::FrameFolder);
+                    case.doc.layers[0].meta.comic_frames = panel(100.0, 100.0, 240.0, 240.0, false);
+                }
+                case = case.folder("f", outer.then_some("outer"), |m| m.layer_type = LayerType::FrameFolder);
+                let folder = &mut case.doc.layers.last_mut().unwrap().meta;
+                folder.comic_frames = panel(200.0, 200.0, 260.0, 260.0, fill);
+                set(folder);
+                case = case
+                    .layer("a", Some("f"), (180, 210), RED, |m| m.blend_mode = BlendMode::Multiply)
+                    .layer("b", Some("f"), (230, 230), GREEN, |_| {})
+                    .layer("bottom", None, (190, 190), GRAY, |_| {});
+                if has_mask {
+                    case = case.masked("f");
+                }
+                case.doc.id = format!("doc-cpu-frames-{name}-{fill}-{has_mask}-{outer}");
+                let (_, _, gpu) = renderer
+                    .render_document_flattened(&case.doc, None, &FlattenOptions::default())
+                    .unwrap();
+                let preview = crate::io::compositor_cpu::composite_document_downscaled_rgba(&case.doc, 300, false, None);
+                assert_same_picture(&case.doc.id, "preview", &gpu, &preview.unwrap().2);
+            }
+        }
     }
 }

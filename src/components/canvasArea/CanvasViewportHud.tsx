@@ -5,6 +5,7 @@ import { StraightRulerOverlay } from '../StraightRulerOverlay';
 import { PerspectiveRulerOverlay } from '../PerspectiveRulerOverlay';
 import { SymmetryRulerOverlay } from '../SymmetryRulerOverlay';
 import { CanvasGridOverlay } from '../CanvasGridOverlay';
+import { PrintGuidesOverlay } from '../PrintGuidesOverlay';
 import { CanvasTipCaptureOverlay } from '../CanvasTipCaptureOverlay';
 import { notifyOccludersDirty } from '../focus/focusHudUtils';
 
@@ -627,6 +628,17 @@ export const CanvasViewportHud: React.FC<CanvasViewportHudProps> = ({
         navigation={navigation}
       />
 
+      {/* Trim, bleed, inner frame and number of comic project pages */}
+      <PrintGuidesOverlay
+        dimensions={dimensions}
+        livePan={livePan}
+        liveZoom={liveZoom}
+        liveRotation={liveRotation}
+        liveFlipX={liveFlipX}
+        liveFlipY={liveFlipY}
+        navigation={navigation}
+      />
+
       {/* Brush Studio "Capture from Canvas" box picker (only while a capture is running) */}
       <CanvasTipCaptureOverlay
         dimensions={dimensions}
@@ -988,7 +1000,7 @@ export const CanvasViewportHud: React.FC<CanvasViewportHudProps> = ({
       {isExternalFileDropActive && (
         <div
           data-testid="canvas-file-drop-overlay"
-          className="pointer-events-none absolute inset-2 z-50 rounded-ui-md border-2 border-dashed border-ui-accent bg-ui-accent-subtle flex items-center justify-center"
+          className="pointer-events-none absolute inset-2 z-50 rounded-ui-md border-2 border-dashed border-ui-accent bg-ui-accent/14 flex items-center justify-center"
         >
           <div className="px-3.5 py-2 rounded-ui-md bg-ui-floating border border-ui-accent-border text-xs font-medium text-ui-primary shadow-ui-popover">
             {externalFileDropKind === '3d-model'
