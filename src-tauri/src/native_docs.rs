@@ -145,6 +145,9 @@ pub struct OpenNativeDocumentResult {
     pub preview_data_url: Option<String>,
     pub source_format: String,
     pub file_size_bytes: u64,
+    /// Visible Clip Studio correction layers that were left out.
+    #[serde(default)]
+    pub skipped_correction_layers: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -566,12 +569,14 @@ pub fn open_document_from_bytes(
     let max_history = documents_handle().read().budget_config().max_history_steps;
 
     let file_size_bytes = bytes.len() as u64;
+    let mut skipped_correction_layers = 0;
     let (doc, preview_data_url, source_format) = crate::system_perf::run_on_worker_pool(|| -> Result<_, String> {
         if lower.ends_with(".clip")
             || lower.ends_with(".csp")
             || lower.ends_with(".lip")
         {
-            let assembled = clip_parser::parse_clip_assembled(bytes)?;
+            let assembled;
+            (assembled, skipped_correction_layers) = clip_parser::parse_clip_with_skipped(bytes)?;
             let (doc, preview) = hydrate_assembled_document(assembled, doc_id, file_name, max_history);
             Ok((doc, preview, "clip".to_string()))
         } else if lower.ends_with(".psd") || lower.ends_with(".psb") {
@@ -656,6 +661,7 @@ pub fn open_document_from_bytes(
         preview_data_url,
         source_format,
         file_size_bytes,
+        skipped_correction_layers,
     })
 }
 

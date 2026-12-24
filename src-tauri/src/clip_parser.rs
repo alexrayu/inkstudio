@@ -1088,6 +1088,16 @@ fn is_csp_fill_or_paper_layer(
     layer_type == 1584 || layer_type == 1280 || has_mono_fill_info || has_init_fill || is_paper_name
 }
 
+/// Tone curves, colour balance and the like. They hold settings and a white bitmap, but no art.
+fn is_csp_correction_layer(layer_row: &SqlRow) -> bool {
+    get_bytes(layer_row, &["FilterLayerInfo"]).is_some_and(|info| !info.is_empty())
+}
+
+fn is_csp_layer_visible(layer_row: &SqlRow) -> bool {
+    get_i64(layer_row, &["LayerVisibility"], 1) & 1 != 0
+        && get_f64(layer_row, &["LayerOpacity"], 256.0) > 0.0
+}
+
 fn extract_draw_color_main_hex(layer_row: &SqlRow) -> Option<String> {
     let (r, g, b) = (
         get_opt_i64(layer_row, &["DrawColorMainRed"])?,
@@ -1183,6 +1193,7 @@ fn extract_solid_fill_color(
 struct FramePanel {
     points: Vec<(f64, f64)>,
     line_width: f64,
+    line_color: [u8; 3],
 }
 
 const MAX_FRAME_PANELS: usize = 4096;
@@ -1196,8 +1207,8 @@ const MAX_NATIVE_FRAME_POINTS: usize = 512;
 
 /// Parses a CSP `VectorObjectList.VectorData` payload into frame panel outlines.
 ///
-/// Object layout: u32 header size, u32, u32 point size, u32, u32 point count, ..., f64 line width
-/// at header offset 88. Each point record starts with f64 x, f64 y. Objects follow back to back.
+/// Object layout: u32 header size, u32, u32 point size, u32, u32 point count, ..., line color as
+/// three full-range u32 at header offset 40, f64 half line width at offset 88. Each point record starts with f64 x, f64 y. Objects follow back to back.
 ///
 /// Returns no panels unless the whole payload is readable: panels clip the folder's art, so an
 /// incomplete list would hide the art of the missing ones.
@@ -1238,15 +1249,20 @@ fn parse_frame_vector_panels(data: &[u8]) -> Vec<FramePanel> {
             })
             .filter(|(x, y)| x.is_finite() && y.is_finite())
             .collect();
-        let line_width = if hsize >= 96 {
+        let half_width = if hsize >= 96 {
             read_f64(off + 88).filter(|w| w.is_finite() && *w > 0.0 && *w < 1000.0)
         } else {
             None
         };
+        let color_channel = |i: usize| {
+            let value = if hsize >= 52 { read_u32_be(data, off + 40 + 4 * i) } else { None };
+            (value.unwrap_or(0) >> 24) as u8
+        };
         if points.len() >= 3 {
             panels.push(FramePanel {
                 points,
-                line_width: line_width.unwrap_or(0.0),
+                line_width: 2.0 * half_width.unwrap_or(0.0),
+                line_color: std::array::from_fn(color_channel),
             });
         }
         off = end;
@@ -1314,7 +1330,7 @@ fn fill_frame_panels_into_mask(
     }
 }
 
-/// Strokes panel outlines in opaque black into sparse document tiles. Each edge is a quad
+/// Strokes panel outlines in their opaque line color into sparse document tiles. Each edge is a quad
 /// extended by half the line width at both ends, which closes square corners.
 fn stroke_frame_panels_into_tiles(
     panels: &[FramePanel],
@@ -1337,6 +1353,7 @@ fn stroke_frame_panels_into_tiles(
     let ts = TILE_SIZE;
     for panel in panels.iter().filter(|p| p.line_width > 0.0) {
         let hw = panel.line_width / 2.0;
+        let [r, g, b] = panel.line_color;
         let n = panel.points.len();
         for i in 0..n {
             let (ax, ay) = (panel.points[i].0 + ox, panel.points[i].1 + oy);
@@ -1368,7 +1385,7 @@ fn stroke_frame_panels_into_tiles(
                     let start = (ly * ts + x % ts) * 4;
                     let stop = (ly * ts + (run_end - 1) % ts + 1) * 4;
                     for px in tile[start..stop].chunks_exact_mut(4) {
-                        px.copy_from_slice(&[0, 0, 0, 255]);
+                        px.copy_from_slice(&[r, g, b, 255]);
                     }
                     x = run_end;
                 }
@@ -1385,7 +1402,18 @@ fn frame_panels_to_comic_frames(
     (ox, oy): (f64, f64),
     dpi: u32,
     clip_children: bool,
+    color_type: i64,
 ) -> Vec<ComicFrame> {
+    // Gray and monochrome folders show the line color in their own colors
+    let line_color = |[r, g, b]: [u8; 3]| {
+        let gray = ((r as u32 * 299 + g as u32 * 587 + b as u32 * 114) / 1000) as u8;
+        match color_type {
+            1 => rgb_to_hex(gray, gray, gray),
+            2 if gray < 128 => rgb_to_hex(0, 0, 0),
+            2 => rgb_to_hex(255, 255, 255),
+            _ => rgb_to_hex(r, g, b),
+        }
+    };
     let mm_to_px = |mm: f64| (mm * dpi as f64 / 25.4) as f32;
     panels
         .iter()
@@ -1407,7 +1435,7 @@ fn frame_panels_to_comic_frames(
             clip_children,
             fill_background: Some(false),
             fill_color: None,
-            stroke_color: Some("#000000".to_string()),
+            stroke_color: Some(line_color(panel.line_color)),
         })
         .collect()
 }
@@ -1519,6 +1547,14 @@ fn csp_text_to_text_data(t: &CspText, dpi: u32) -> serde_json::Value {
 /// Parses a `.clip` / `.csp` / `.lip` file buffer natively using bundled rusqlite + flate2 + rayon,
 /// returning raw assembled layers ready for direct zero-copy hydration into `ink-engine`.
 pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocumentAssembled, String> {
+    parse_clip_with_skipped(bytes).map(|(document, _)| document)
+}
+
+/// The document and the number of visible correction layers that were left out: the app has no
+/// equivalent for them.
+pub fn parse_clip_with_skipped(
+    bytes: &[u8],
+) -> Result<(crate::doc_wire::ParsedDocumentAssembled, usize), String> {
     let chunks = parse_csp_chunks(bytes);
     let sqlite_data = find_sqlite_data(&chunks, bytes).ok_or_else(|| {
         "Could not find SQLite database metadata within Clip Studio Paint file.".to_string()
@@ -1543,8 +1579,8 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
         let raw_h = get_f64(c, &["CanvasHeight"], 900.0);
         let px_w = convert_csp_canvas_dim_to_px(raw_w, canvas_unit, raw_dpi);
         let px_h = convert_csp_canvas_dim_to_px(raw_h, canvas_unit, raw_dpi);
-        width = (px_w.round() as i64).clamp(1, MAX_CANVAS_DIM as i64) as u32;
-        height = (px_h.round() as i64).clamp(1, MAX_CANVAS_DIM as i64) as u32;
+        width = (px_w.round() as i64).clamp(1, u32::MAX as i64) as u32;
+        height = (px_h.round() as i64).clamp(1, u32::MAX as i64) as u32;
         root_folder_id = get_opt_i64(c, &["CanvasRootFolder"]);
     }
 
@@ -1771,6 +1807,13 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
         }
     }
 
+    let max_side = ink_engine::MAX_CANVAS_DIM;
+    if width > max_side || height > max_side {
+        return Err(format!(
+            "The canvas is {width} x {height} px. Ink Studio opens canvases of up to {max_side} px per side."
+        ));
+    }
+
     // Collect flattened layer plan in Ink Studio's top-to-bottom stack order first,
     // then decode all raster/mask payloads across layers in parallel!
     struct LayerPlan<'a> {
@@ -1880,6 +1923,19 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
         if depth > MAX_FOLDER_DEPTH || plans.len() >= MAX_LAYERS {
             return;
         }
+        if is_csp_correction_layer(row) {
+            // Layers clipped to it must not end up clipped to the layer below it. They are hidden
+            // together with it.
+            if get_i64(row, &["LayerClip"], 0) == 0 {
+                let siblings = plans.iter_mut().rev().filter(|p| p.parent_id == parent_id);
+                // The border of a frame folder is never clipped and comes right after its folder
+                for p in siblings.take_while(|p| p.clipped || p.is_frame_border_overlay) {
+                    p.clipped = false;
+                    p.visible &= is_csp_layer_visible(row);
+                }
+            }
+            return;
+        }
         let main_id = get_i64(row, &["MainId"], (*seq + 1) as i64);
         let name = get_str(row, &["LayerName"], &format!("Layer {}", main_id));
         let layer_folder = get_opt_i64(row, &["LayerFolder"]);
@@ -1909,12 +1965,15 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
                 0.0,
             ))
         .round() as i32;
-        let mask_offset_x = (base_ox
-            + get_f64(row, &["LayerMaskOffsetX"], 0.0)
+        // CSP moves the panels of a frame folder together with its mask
+        let frame_origin = (
+            base_ox + get_f64(row, &["LayerMaskOffsetX"], 0.0),
+            base_oy + get_f64(row, &["LayerMaskOffsetY"], 0.0),
+        );
+        let mask_offset_x = (frame_origin.0
             + get_f64(row, &["LayerMaskOffscrOffsetX"], 0.0))
         .round() as i32;
-        let mask_offset_y = (base_oy
-            + get_f64(row, &["LayerMaskOffsetY"], 0.0)
+        let mask_offset_y = (frame_origin.1
             + get_f64(row, &["LayerMaskOffscrOffsetY"], 0.0))
         .round() as i32;
 
@@ -2030,7 +2089,7 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
                     row,
                     is_bottom_most_root: false,
                     is_frame_border_overlay: true,
-                    frame_origin: (base_ox, base_oy),
+                    frame_origin,
                     native_frames: false,
                     vector_mask: false,
                     text: None,
@@ -2070,7 +2129,7 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
             is_bottom_most_root,
             is_frame_border_overlay: false,
             frame_panels,
-            frame_origin: (base_ox, base_oy),
+            frame_origin,
             native_frames,
             vector_mask,
             text,
@@ -2273,6 +2332,11 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
                             plan.frame_origin,
                             dpi,
                             plan.mask_enabled,
+                            get_i64(
+                                plan.row,
+                                &["ComicFrameColorTypeIndex", "LayerColorTypeIndex"],
+                                0,
+                            ),
                         )
                     });
                 return AssembledLayer {
@@ -2505,14 +2569,19 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
         })
         .collect();
 
-    Ok(crate::doc_wire::ParsedDocumentAssembled {
+    let skipped_correction_layers = layer_rows
+        .iter()
+        .filter(|row| is_csp_correction_layer(row) && is_csp_layer_visible(row))
+        .count();
+    let document = crate::doc_wire::ParsedDocumentAssembled {
         width,
         height,
         dpi,
         color_mode: "color".to_string(),
         preview,
         layers: assembled,
-    })
+    };
+    Ok((document, skipped_correction_layers))
 }
 
 /// Parses a `.clip` / `.csp` / `.lip` file buffer natively using bundled rusqlite + flate2 + rayon,
@@ -6843,7 +6912,7 @@ pub(crate) mod tests {
             obj.extend_from_slice(&v.to_be_bytes());
         }
         obj.resize(88, 0);
-        obj.extend_from_slice(&line_width.to_bits().to_be_bytes());
+        obj.extend_from_slice(&(line_width / 2.0).to_bits().to_be_bytes());
         obj.resize(100, 0);
         for &(x, y) in points {
             obj.extend_from_slice(&x.to_bits().to_be_bytes());
@@ -7003,6 +7072,8 @@ pub(crate) mod tests {
         vectors: &'a [u8],
         /// A second vector record whose data is absent from the file.
         lost_vectors: bool,
+        /// Extra statements for the layer tables.
+        sql: &'a str,
     }
 
     impl<'a> FrameClip<'a> {
@@ -7017,6 +7088,7 @@ pub(crate) mod tests {
                 mask_default: false,
                 vectors,
                 lost_vectors: false,
+                sql: "",
             }
         }
     }
@@ -7032,15 +7104,19 @@ pub(crate) mod tests {
             CREATE TABLE Layer (
                 MainId INTEGER, LayerName TEXT, LayerFolder INTEGER, LayerFirstChildIndex INTEGER,
                 LayerNextIndex INTEGER, LayerType INTEGER, LayerVisibility INTEGER, LayerMasking INTEGER,
-                LayerLayerMaskMipmap INTEGER, ComicFrameLineMipmap INTEGER
+                LayerLayerMaskMipmap INTEGER, ComicFrameLineMipmap INTEGER,
+                LayerMaskOffsetX INTEGER, LayerMaskOffsetY INTEGER,
+                LayerMaskOffscrOffsetX INTEGER, LayerMaskOffscrOffsetY INTEGER,
+                FilterLayerInfo BLOB, LayerClip INTEGER DEFAULT 0,
+                ComicFrameColorTypeIndex INTEGER DEFAULT 0
             );
             CREATE TABLE Mipmap (MainId INTEGER, BaseMipmapInfo INTEGER);
             CREATE TABLE MipmapInfo (MainId INTEGER, Offscreen INTEGER, ThisScale REAL, NextIndex INTEGER);
             CREATE TABLE Offscreen (MainId INTEGER, LayerId INTEGER, BlockData TEXT, Attribute BLOB);
             CREATE TABLE VectorObjectList (MainId INTEGER, LayerId INTEGER, VectorData BLOB);
             INSERT INTO Canvas VALUES (512, 256, 600.0, 0, 1);
-            INSERT INTO Layer VALUES (1, '', 1, 3, 0, 256, 1, 0, 0, 0);
-            INSERT INTO Layer VALUES (3, 'Frame', 1, 0, 0, 0, 0, 0, 20, 30);
+            INSERT INTO Layer VALUES (1, '', 1, 3, 0, 256, 1, 0, 0, 0, 0, 0, 0, 0, NULL, 0, 0);
+            INSERT INTO Layer VALUES (3, 'Frame', 1, 0, 0, 0, 0, 0, 20, 30, 0, 0, 0, 0, NULL, 0, 0);
             INSERT INTO Mipmap VALUES (20, 200);
             INSERT INTO MipmapInfo VALUES (200, 2000, 100.0, 0);
             INSERT INTO Mipmap VALUES (30, 300);
@@ -7054,6 +7130,7 @@ pub(crate) mod tests {
             [spec.visibility, spec.masking],
         )
         .unwrap();
+        conn.execute_batch(spec.sql).unwrap();
         if spec.lost_vectors {
             conn.execute("INSERT INTO VectorObjectList VALUES (2, 3, CAST('ext_lost' AS BLOB))", [])
                 .unwrap();
@@ -7160,6 +7237,118 @@ pub(crate) mod tests {
         assert!(doc.layers[0].comic_frames.is_none());
         let mask = doc.layers[0].mask.as_ref().expect("CSP panel mask");
         assert!(mask.gray.iter().all(|&v| v == 255));
+    }
+
+    #[test]
+    fn test_frame_borders_keep_their_color() {
+        let mut vectors = build_frame_vector_object(
+            &[(100.0, 50.0), (300.0, 50.0), (300.0, 200.0), (100.0, 200.0)],
+            2.0,
+        );
+        for (at, channel) in [(40, 0xffu8), (44, 0x26), (48, 0x80)] {
+            vectors[at..at + 4].fill(channel);
+        }
+        for (color_type, expected) in [(0, "#ff2680"), (1, "#717171"), (2, "#000000")] {
+            let sql = format!("UPDATE Layer SET ComicFrameColorTypeIndex = {color_type};");
+            let clip = build_clip(FrameClip { sql: &sql, ..FrameClip::new(&vectors) });
+            let doc = parse_clip_assembled(&clip).unwrap();
+            let frame = &doc.layers[0].comic_frames.as_ref().expect("comic frames")[0];
+            assert_eq!(frame.stroke_color.as_deref(), Some(expected));
+        }
+
+        // Folders with too many panels get a painted border
+        let many = vectors.repeat(MAX_NATIVE_FRAMES + 1);
+        let doc = parse_clip_assembled(&build_clip(FrameClip::new(&many))).unwrap();
+        let border = doc.layers.iter().find(|l| l.name.ends_with("(Border)")).expect("border");
+        let tile = border.tiles.iter().find(|t| (t.tx, t.ty) == (0, 0)).expect("border tile");
+        let at = (50 * TILE_SIZE + 200) * 4;
+        assert_eq!(tile.rgba[at..at + 4], [0xff, 0x26, 0x80, 255]);
+    }
+
+    #[test]
+    fn test_moved_frame_folder_moves_its_panels() {
+        let vectors = build_frame_vector_object(
+            &[(100.0, 50.0), (300.0, 50.0), (300.0, 200.0), (100.0, 200.0)],
+            6.0,
+        );
+        let moved = FrameClip {
+            sql: "UPDATE Layer SET LayerMaskOffsetX = -40, LayerMaskOffsetY = 30,
+                LayerMaskOffscrOffsetX = 40, LayerMaskOffscrOffsetY = -30 WHERE MainId = 3;",
+            ..FrameClip::new(&vectors)
+        };
+        let doc = parse_clip_assembled(&build_clip(moved)).expect("parse_clip_assembled failed");
+        let frame = &doc.layers[0].comic_frames.as_ref().expect("comic frames")[0];
+        assert_eq!((frame.polygon[0].x, frame.polygon[0].y), (60.0, 80.0));
+        assert_eq!((frame.polygon[2].x, frame.polygon[2].y), (260.0, 230.0));
+    }
+
+    #[test]
+    fn test_canvas_larger_than_the_engine_limit_is_refused() {
+        let vectors = build_frame_vector_object(&[(1.0, 1.0), (9.0, 1.0), (9.0, 9.0)], 1.0);
+        let open = |sql| parse_clip_assembled(&build_clip(FrameClip { sql, ..FrameClip::new(&vectors) }));
+        assert_eq!(open("UPDATE Canvas SET CanvasHeight = 20000").unwrap().height, 20000);
+        let error = open("UPDATE Canvas SET CanvasHeight = 36292").err().unwrap();
+        assert!(error.contains("512 x 36292 px"), "{error}");
+        // 100 cm at 600 dpi
+        let error = open("UPDATE Canvas SET CanvasWidth = 100, CanvasHeight = 1, CanvasUnit = 1");
+        assert!(error.err().unwrap().contains("23622 x 236 px"));
+    }
+
+    #[test]
+    fn test_correction_layers_are_left_out_and_counted() {
+        let vectors = build_frame_vector_object(
+            &[(100.0, 50.0), (300.0, 50.0), (300.0, 200.0), (100.0, 200.0)],
+            6.0,
+        );
+        // A visible and a hidden one above the frame folder, and a layer without settings
+        let spec = FrameClip {
+            sql: "UPDATE Layer SET LayerNextIndex = 4 WHERE MainId = 3;
+                INSERT INTO Layer VALUES (4, 'Tone Curve', 0, 0, 5, 4098, 1, 0, 0, 0, 0, 0, 0, 0, x'01', 0, 0);
+                INSERT INTO Layer VALUES (5, 'Balance', 0, 0, 6, 4096, 0, 0, 0, 0, 0, 0, 0, 0, x'01', 0, 0);
+                INSERT INTO Layer VALUES (6, 'Ink', 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, x'', 0, 0);",
+            ..FrameClip::new(&vectors)
+        };
+        let (doc, skipped) = parse_clip_with_skipped(&build_clip(spec)).expect("parse failed");
+        let names: Vec<_> = doc.layers.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(names, ["Ink", "Frame"]);
+        assert_eq!(skipped, 1);
+    }
+
+    #[test]
+    fn test_layers_clipped_to_a_correction_layer_are_released() {
+        let vectors = build_frame_vector_object(&[(1.0, 1.0), (9.0, 1.0), (9.0, 9.0)], 1.0);
+        let mut planes = vec![0u8; TILE_PIXELS * 5];
+        planes[20 * TILE_SIZE + 20] = 255;
+        let border = build_block_payload(&planes);
+        let layers_after = |curve_clip: i64, curve_visible: i64| -> (Vec<String>, Vec<String>) {
+            // From bottom to top: Frame, Base, Shadow (clipped), Curve, Glow and Folder (clipped), Top
+            let sql = format!(
+                "UPDATE Layer SET LayerNextIndex = 4 WHERE MainId = 3;
+                INSERT INTO Layer (MainId, LayerName, LayerFolder, LayerFirstChildIndex,
+                    LayerNextIndex, LayerType, LayerVisibility, FilterLayerInfo, LayerClip) VALUES
+                    (4, 'Base', 0, 0, 5, 1, 1, NULL, 0), (5, 'Shadow', 0, 0, 6, 1, 1, NULL, 1),
+                    (6, 'Curve', 0, 0, 7, 4098, {curve_visible}, x'01', {curve_clip}),
+                    (7, 'Folder', 1, 10, 8, 0, 1, NULL, 1), (8, 'Glow', 0, 0, 9, 1, 1, NULL, 1),
+                    (9, 'Top', 0, 0, 0, 1, 1, NULL, 0), (10, 'Child', 0, 0, 0, 1, 1, NULL, 0);
+                UPDATE Layer SET ComicFrameLineMipmap = 30 WHERE MainId = 7;"
+            );
+            let spec = FrameClip { sql: &sql, border_blocks: Some(&border), ..FrameClip::new(&vectors) };
+            let doc = parse_clip_assembled(&build_clip(spec)).expect("parse_clip_assembled failed");
+            assert_eq!(doc.layers.len(), 9);
+            let names = |keep: fn(&AssembledLayer) -> bool| {
+                doc.layers.iter().filter(|l| keep(l)).map(|l| l.name.clone()).collect::<Vec<_>>()
+            };
+            (names(|l| l.clipped), names(|l| !l.visible))
+        };
+        let (clipped, hidden) = layers_after(0, 1);
+        assert_eq!(clipped, ["Shadow"]);
+        assert!(hidden.is_empty());
+        // A hidden base hides what is clipped to it
+        assert_eq!(layers_after(0, 0).1, ["Glow", "Folder (Border)", "Folder"]);
+        // A clipped correction layer was not their base
+        let (clipped, hidden) = layers_after(1, 0);
+        assert_eq!(clipped, ["Glow", "Folder", "Shadow"]);
+        assert!(hidden.is_empty());
     }
 
     #[test]

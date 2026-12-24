@@ -1708,6 +1708,8 @@ export interface LoadedDocument {
   previewDataUrl?: string;
   /** Persisted active work time in milliseconds (restored from .ink, .sora, .psd/.psb). */
   workTimeMs?: number;
+  /** Visible Clip Studio correction layers that the import left out. */
+  skippedCorrectionLayers?: number;
 }
 
 export type CmykStandard = 'japan-color-2001' | 'us-web-coated-swop' | 'iso-coated-v2';

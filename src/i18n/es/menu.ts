@@ -616,4 +616,6 @@ export const ES_MENU: TranslationDictionary = {
   'Rotate the active layer (or selection) 90° counter-clockwise': 'Gira la capa (o selección) 90° a la izquierda',
   'Fill the selection (or the whole layer) with the main color': 'Rellena la selección (o toda la capa) con el color principal',
   'Crop the canvas to the bounds of the current selection': 'Recorta el lienzo a los límites de la selección actual',
+  'Correction Layers Left Out': 'Capas de corrección omitidas',
+  '{count} correction layer(s) of "{name}" were not imported. Colors can differ from Clip Studio Paint.': 'No se importaron {count} capa(s) de corrección de "{name}". Los colores pueden diferir de Clip Studio Paint.',
 };

@@ -197,6 +197,37 @@ describe('Home screen direct file opening', () => {
     );
   });
 
+  it('says when correction layers were left out, and only then', async () => {
+    mountLifecycle(makeParams());
+    const open = async (name: string, skippedCorrectionLayers: number) => {
+      mockOpenFile.mockResolvedValue({
+        name,
+        dimensions: { width: 1600, height: 2400, dpi: 600 },
+        colorMode: 'color',
+        layers: [baseLayer],
+        skippedCorrectionLayers,
+      });
+      await act(async () => {
+        await hookApi!.handleProcessFile(new File([new Uint8Array([1])], name));
+      });
+    };
+    const dialog = () => useUiStore.getState().appDialog;
+    const close = () => act(async () => uiStoreActions.resolveAppDialog(true));
+
+    await open('plain.clip', 0);
+    expect(dialog().isOpen).toBe(false);
+    // Files opened together: each message waits for the one before
+    await open('cover.clip', 3);
+    await open('back.clip', 1);
+    expect(dialog().message).toContain('3 correction layer(s) of "cover.clip"');
+    await close();
+    await vi.waitFor(() =>
+      expect(dialog().message).toContain('1 correction layer(s) of "back.clip"')
+    );
+    await close();
+    expect(dialog().isOpen).toBe(false);
+  });
+
   it('opens a recent document directly in workspace using its persisted FileSystemFileHandle', async () => {
     const params = makeParams();
     mountLifecycle(params);
