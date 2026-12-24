@@ -63,7 +63,6 @@ import {
 } from '../utils/brushStorage';
 import {
   DEFAULT_BRUSH_PRESET_ID,
-  ERASER_PRESET_ID,
   getEffectiveBrushSettings,
   resetBrushSettingsToDefault,
 } from '../utils/brushPresetManager';
@@ -176,8 +175,7 @@ const BrushSizeDockedContent: React.FC<{ themePreset: ThemePreset }> = React.mem
     const preset = useToolStore((s) => s.brushSettings.preset);
     const tool = useToolStore((s) => s.tool);
 
-    const activePresetId =
-      tool === 'eraser' ? ERASER_PRESET_ID : preset || DEFAULT_BRUSH_PRESET_ID;
+    const activePresetId = preset || DEFAULT_BRUSH_PRESET_ID;
 
     const handleSelectSize = useCallback((nextSize: number) => {
       toolStoreActions.updateBrushSettings({ size: nextSize });
@@ -279,9 +277,9 @@ export interface DockWorkspaceProps {
   onCopySelection?: () => void;
   onPasteSelection?: () => void;
   onMoveSelectionToNewLayer?: () => void;
-  onExpandSelection?: (pixels: number) => void;
-  onContractSelection?: (pixels: number) => void;
-  onFeatherSelection?: (radius: number) => void;
+  onExpandSelection?: () => void;
+  onContractSelection?: () => void;
+  onFeatherSelection?: () => void;
   onInvertSelection?: () => void;
   onToggleTransparentColor?: () => void;
   // Layer & history props forwarded cleanly to RightSidebar docked panels
@@ -3332,9 +3330,6 @@ export const DockWorkspace: React.FC<DockWorkspaceProps> = React.memo(({
       <div
         data-testid="canvas-center-column"
         className="flex flex-col flex-1 min-w-0 min-h-0 overflow-hidden relative bg-ui-canvas-matte"
-        onMouseDown={() => {
-          if (openPopover) workspaceStoreActions.closePopover();
-        }}
       >
         {/* Canvas Stage Region (DocumentTabBar + CanvasArea + FocusMode / QuickBrush) */}
         <div

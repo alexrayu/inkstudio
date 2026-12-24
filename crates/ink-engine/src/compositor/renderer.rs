@@ -39,6 +39,7 @@ use super::{
     hex_to_rgb_f32, parse_layer_styles, CompositorDisplayConfig, FlattenOptions, OnionSkinFrame,
     ParsedLayerStyles, SoftProofConfig,
 };
+use crate::gpu_texture::EngineTextures;
 use crate::brush::{
     procedural_tips::{cached_builtin_paper_mip_pyramid_r8, canonical_paper_id},
     CspBrushCombineMode, GpuBrushDab, GpuBrushEngine,
@@ -205,7 +206,7 @@ struct ViewportPresentUniforms {
     rotation_rad: f32,
     flip: [f32; 2],
     dpr: f32,
-    _pad0: f32,
+    canvas_shadow: f32,
     matte_color: [f32; 4],
     gamut_warning_color: [f32; 4],
     flags0: [u32; 4],
@@ -2631,7 +2632,7 @@ impl CanvasTextureGpuCache {
     ) -> GpuCanvasTexture {
         let (width, height, _) = mips[0];
         let mip_count = mips.len() as u32;
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
+        let texture = device.create_engine_texture(&wgpu::TextureDescriptor {
             label: Some("ink-canvas-surface-tex-r8"),
             size: wgpu::Extent3d {
                 width,
@@ -2796,7 +2797,7 @@ impl ToneMapGpuCache {
         height: u32,
         data: &[u8],
     ) -> (wgpu::Texture, wgpu::TextureView) {
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
+        let texture = device.create_engine_texture(&wgpu::TextureDescriptor {
             label: Some("ink-tone-threshold-map"),
             size: wgpu::Extent3d {
                 width,
@@ -3871,6 +3872,7 @@ impl WgpuCompositor {
                         &display.soft_proof,
                         display.value_check_enabled,
                         display.show_pixel_grid,
+                        display.show_canvas_shadow,
                         false,
                         false,
                         false,
@@ -4050,6 +4052,7 @@ impl WgpuCompositor {
                     &display.soft_proof,
                     display.value_check_enabled,
                     display.show_pixel_grid,
+                    display.show_canvas_shadow,
                     false,
                     false,
                     false,
@@ -5163,6 +5166,7 @@ impl WgpuCompositor {
             &display.soft_proof,
             display.value_check_enabled,
             display.show_pixel_grid,
+            display.show_canvas_shadow,
             false,
             false,
             false,
@@ -5475,6 +5479,7 @@ impl WgpuCompositor {
                     &proof_cfg,
                     options.apply_value_check,
                     false,
+                    false,
                     true,
                     transparent_bg,
                     true,
@@ -5679,6 +5684,7 @@ impl WgpuCompositor {
             false,
             [0.0, 0.0, 0.0, 0.0],
             &SoftProofConfig::default(),
+            false,
             false,
             false,
             true,
@@ -11335,6 +11341,7 @@ fn present_scene_to_view(
     soft_proof: &SoftProofConfig,
     value_check: bool,
     show_pixel_grid: bool,
+    show_canvas_shadow: bool,
     hide_artboard_chrome: bool,
     transparent_bg: bool,
     target_is_export_rgba8: bool,
@@ -11352,7 +11359,7 @@ fn present_scene_to_view(
         rotation_rad: view.rot_rad,
         flip: view.flip,
         dpr: view.output_dpr,
-        _pad0: 0.0,
+        canvas_shadow: if show_canvas_shadow { 1.0 } else { 0.0 },
         matte_color,
         gamut_warning_color: [gw_rgb[0], gw_rgb[1], gw_rgb[2], 1.0],
         flags0: [

@@ -50,6 +50,8 @@ export const JA_PROJECT: TranslationDictionary = {
   'Previous Page': '前のページ',
   'Print Guides': '印刷ガイド',
   'Project Name': 'プロジェクト名',
+  'Pages of a comic project have no incremental copies. Duplicate the page instead.':
+    'コミックプロジェクトのページには連番コピーを保存できません。代わりにページを複製してください。',
   'Remove Pages': 'ページを取り除く',
   'Remove {count} page(s) from the project?': 'プロジェクトから{count}ページを取り除きますか？',
   'Right Binding': '右綴じ',

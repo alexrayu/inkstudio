@@ -42,7 +42,7 @@ import {
   LastStrokeEndState,
   PushHistoryStepFn,
 } from './types';
-import { t } from '../../i18n';
+import { t, td } from '../../i18n';
 
 export interface UseDrawingHistoryParams {
   activeSessionId?: string | null;
@@ -515,7 +515,10 @@ export function useDrawingHistory({
         res.dimensionsChanged ||
         Boolean(res.documentStateDelta);
       if (!didMutate) return;
+      // Undo of a floating selection first records its move, then reverts exactly that step.
+      const undidPendingMove = direction === 'undo' && nextIndex === prevIndex;
       const resolvedLabel =
+        (undidPendingMove && nextEntries[nextIndex + 1]?.label) ||
         candidateLabel ||
         (direction === 'undo'
           ? nextEntries[nextIndex + 1]?.label
@@ -524,7 +527,7 @@ export function useDrawingHistory({
             : '') ||
         '';
       const prefix = direction === 'undo' ? t('Undo') : t('Redo');
-      dispatchActionToast(resolvedLabel ? `${prefix}: ${resolvedLabel}` : prefix, 'history');
+      dispatchActionToast(resolvedLabel ? `${prefix}: ${td(resolvedLabel)}` : prefix, 'history');
     },
     [resolveSnapshotIndex]
   );

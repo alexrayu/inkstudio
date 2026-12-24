@@ -103,6 +103,16 @@ describe('projectManager', () => {
     expect(host.openFilePaths).toHaveBeenCalledWith(['/art/M/pages/b.ink']);
   });
 
+  it('steps over pages whose file is missing', async () => {
+    const book = project('a', 'b', 'c');
+    book.pages[1].missing = true;
+    answers.project_open = book;
+    documentStoreActions.commitDocumentState({ documents: [tab('d', 'a')], activeDocumentId: 'd' });
+    await projectManager.open('/art/M/M.inkproj');
+    await projectManager.stepPage(1);
+    expect(host.openFilePaths).toHaveBeenCalledWith(['/art/M/pages/c.ink']);
+  });
+
   it('saves unsaved pages before duplicating and stops if that fails', async () => {
     useProjectStore.setState({ project: project('a', 'b') });
     documentStoreActions.setDocuments([tab('d', 'a', true)]);

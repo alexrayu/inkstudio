@@ -274,7 +274,7 @@ fn modify(
 // Page files
 // ---------------------------------------------------------------------------
 
-/// Hands out unused `page_NNN.ink` names, counting on from the highest number in use.
+/// Hands out unused `page_NNN.ink` names, counting on from the highest number ever used.
 struct PageNames {
     next: usize,
 }
@@ -284,11 +284,18 @@ impl PageNames {
         let number = |name: &str| -> Option<usize> {
             name.strip_prefix("page_")?.strip_suffix(".ink")?.parse().ok()
         };
-        let on_disk = std::fs::read_dir(pages_dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|e| number(&e.file_name().to_string_lossy()))
+        // Removed pages are named `page_NNN_<id>.ink`
+        let removed = |name: &str| -> Option<usize> {
+            name.strip_prefix("page_")?.split_once('_')?.0.parse().ok()
+        };
+        let names_in = |dir: &Path| {
+            let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+            entries.map(|e| e.file_name().to_string_lossy().into_owned()).collect::<Vec<_>>()
+        };
+        let on_disk = names_in(pages_dir)
+            .iter()
+            .filter_map(|n| number(n))
+            .chain(names_in(&pages_dir.with_file_name(REMOVED_DIR)).iter().filter_map(|n| removed(n)))
             .max();
         let listed = project
             .into_iter()
@@ -731,6 +738,16 @@ mod tests {
         assert_eq!(std::fs::read_dir(tmp.0.join("Manga/removed")).unwrap().count(), 1);
         assert!(remove_pages(&path, &ids(&left)).is_err());
         assert_eq!(open(&path).unwrap().pages.len(), 4);
+    }
+
+    #[test]
+    fn a_new_page_does_not_take_the_name_of_a_removed_one() {
+        let tmp = TempDir::new();
+        let (path, snap) = make(&tmp, 2);
+        let last = snap.pages[1].clone();
+        remove_pages(&path, &[last.id]).unwrap();
+        let added = add_pages(&path, 1, 1).unwrap();
+        assert_ne!(added.pages[1].path, last.path);
     }
 
     #[test]

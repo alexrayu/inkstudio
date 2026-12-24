@@ -241,7 +241,13 @@ export const projectManager = {
       project,
       documents.find((d) => d.id === activeDocumentId)
     );
-    const target = current < 0 ? project.pages[0] : project.pages[current + direction];
+    const ahead =
+      current < 0
+        ? project.pages
+        : direction > 0
+          ? project.pages.slice(current + 1)
+          : project.pages.slice(0, current).reverse();
+    const target = ahead.find((p) => !p.missing);
     if (target) await projectManager.openPage(target.id);
   },
 

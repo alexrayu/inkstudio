@@ -7,6 +7,7 @@ import {
   ToolType,
   TransformMode,
   TransformSession,
+  isBrushLikeTool,
 } from '../types/editor';
 import { ModifierAction } from '../types/settings';
 import { createDefaultAnimationTimeline } from '../utils/animationEngine';
@@ -15,7 +16,13 @@ import {
   flushPendingBrushSettingsSave,
   stepBrushSizePreset,
 } from '../utils/brushPresetManager';
-import { importBrushFile, isSupportedBrushFileName } from '../utils/inkbBrushFormat';
+import {
+  describeBrushPackImport,
+  importBrushFile,
+  importBrushPack,
+  isBrushPackFileName,
+  isSupportedBrushFileName,
+} from '../utils/inkbBrushFormat';
 import { TonalCorrectionType } from '../utils/toolConfigs';
 import { toggleCanvasGrid } from '../utils/canvasGrid';
 import { projectManager } from '../services/projectManager';
@@ -54,6 +61,7 @@ import {
   uiStoreActions,
   useStudio3DStore,
   useSubToolGroupStore,
+  selectActiveSubToolPresetId,
   useToolStore,
   useUiStore,
   workspaceStoreActions,
@@ -747,7 +755,7 @@ export const GlobalShortcutListener: React.FC<GlobalShortcutListenerProps> = Rea
         restored: { tool: ToolType; presetId: string } | null
       ) => {
         if (!restored) return;
-        if (restored.tool === 'brush' || restored.tool === 'decoration') {
+        if (isBrushLikeTool(restored.tool)) {
           activateSubToolPreset(restored.presetId, getCachedCustomBrushes());
         } else {
           toolStoreActions.selectTool(restored.tool);
@@ -814,7 +822,7 @@ export const GlobalShortcutListener: React.FC<GlobalShortcutListenerProps> = Rea
             e.code || matched.id,
             matched.subToolPresetId,
             toolState.tool,
-            toolState.activePresetId
+            selectActiveSubToolPresetId(toolState)
           );
           if (activated) {
             const res = activateSubToolPreset(matched.subToolPresetId, getCachedCustomBrushes());
@@ -995,7 +1003,7 @@ export const GlobalShortcutListener: React.FC<GlobalShortcutListenerProps> = Rea
         const restoredSub = subToolSpringControllerRef.current.handleKeyUp(
           e.code,
           curToolState.tool,
-          curToolState.activePresetId
+          selectActiveSubToolPresetId(curToolState)
         );
         restoreSubToolSnapshot(restoredSub);
 
@@ -1040,7 +1048,7 @@ export const GlobalShortcutListener: React.FC<GlobalShortcutListenerProps> = Rea
         }
         const restoredSub = subToolSpringControllerRef.current.cancel(
           curToolState.tool,
-          curToolState.activePresetId
+          selectActiveSubToolPresetId(curToolState)
         );
         restoreSubToolSnapshot(restoredSub);
         clearModHold();
@@ -1068,7 +1076,7 @@ export const GlobalShortcutListener: React.FC<GlobalShortcutListenerProps> = Rea
           const restoredSub = subToolSpringControllerRef.current.handleKeyUp(
             ev.code,
             curToolState.tool,
-            curToolState.activePresetId
+            selectActiveSubToolPresetId(curToolState)
           );
           restoreSubToolSnapshot(restoredSub);
           return;
@@ -1111,6 +1119,10 @@ export const GlobalShortcutListener: React.FC<GlobalShortcutListenerProps> = Rea
                 true,
                 t('Importing Brush: {fileName}...', { fileName: file.name })
               );
+              if (isBrushPackFileName(file.name)) {
+                p.showToast(describeBrushPackImport(await importBrushPack(file)));
+                return;
+              }
               const parsedBrush = await importBrushFile(file);
               p.showToast(t('Imported brush "{name}"', { name: parsedBrush.name }));
             } catch (err: unknown) {

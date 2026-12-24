@@ -55,6 +55,7 @@ import {
 } from '../utils/brushAssetSync';
 import { serializeLayerForWire } from '../utils/collabSyncUtils';
 import {
+  localizeCollabMessage,
   normalizeRole,
   peerIdEquals,
   validateIncomingRemoteMutation,
@@ -1278,7 +1279,7 @@ export function useMultiplayer({
             multiplayerService.disconnect();
             resetSessionState();
           }
-          showToastRef.current(denied.reason ? td(denied.reason) : t('Access denied'));
+          showToastRef.current(denied.reason ? localizeCollabMessage(denied.reason) : t('Access denied'));
           break;
         }
 
@@ -1321,7 +1322,7 @@ export function useMultiplayer({
             resetSessionState();
             showToastRef.current(
               modMsg.reason
-                ? td(modMsg.reason)
+                ? localizeCollabMessage(modMsg.reason)
                 : isBan
                   ? t('You have been banned from this room by the host')
                   : t('You were removed from this room by the host')
@@ -2377,7 +2378,7 @@ export function useMultiplayer({
         console.error('Failed to start host session:', err);
         resetSessionState();
         const errMsg = err?.message || (typeof err === 'string' ? err : t('Connection error'));
-        showToast(t('Failed to start host: {error}', { error: errMsg }));
+        showToast(t('Failed to start host: {error}', { error: localizeCollabMessage(errMsg) }));
         throw err;
       }
     },
@@ -2493,7 +2494,7 @@ export function useMultiplayer({
         console.error('Failed to start WebRTC P2P host session:', err);
         resetSessionState();
         const errMsg = err?.message || (typeof err === 'string' ? err : t('P2P connection error'));
-        showToast(t('Failed to start P2P room: {error}', { error: errMsg }));
+        showToast(t('Failed to start P2P room: {error}', { error: localizeCollabMessage(errMsg) }));
         throw err;
       }
     },
@@ -2611,7 +2612,7 @@ export function useMultiplayer({
         return true;
       } catch (err: any) {
         resetSessionState();
-        showToast(t('Failed to connect: {error}', { error: err?.message || String(err) }));
+        showToast(t('Failed to connect: {error}', { error: localizeCollabMessage(err?.message || String(err)) }));
         return false;
       }
     },
@@ -2726,7 +2727,7 @@ export function useMultiplayer({
         return true;
       } catch (err: any) {
         resetSessionState();
-        showToast(t('Failed to join P2P room: {error}', { error: err?.message || String(err) }));
+        showToast(t('Failed to join P2P room: {error}', { error: localizeCollabMessage(err?.message || String(err)) }));
         return false;
       }
     },

@@ -50,6 +50,8 @@ export const ES_PROJECT: TranslationDictionary = {
   'Previous Page': 'Página anterior',
   'Print Guides': 'Guías de impresión',
   'Project Name': 'Nombre del proyecto',
+  'Pages of a comic project have no incremental copies. Duplicate the page instead.':
+    'Las páginas de un proyecto de cómic no tienen copias incrementales. Duplica la página.',
   'Remove Pages': 'Quitar páginas',
   'Remove {count} page(s) from the project?': '¿Quitar {count} página(s) del proyecto?',
   'Right Binding': 'Encuadernación derecha',

@@ -185,9 +185,9 @@ interface CanvasAreaContainerProps {
   onPasteSelection: () => void;
   onMoveSelectionToNewLayer: () => void;
   onInvertSelection: () => void;
-  onExpandSelection: (pixels?: number) => void;
-  onContractSelection: (pixels?: number) => void;
-  onFeatherSelection: (radius?: number) => void;
+  onExpandSelection: () => void;
+  onContractSelection: () => void;
+  onFeatherSelection: () => void;
   transformSession: TransformSession | null;
   setTransformSession: React.Dispatch<React.SetStateAction<TransformSession | null>>;
   onApplyTransform: () => void;
@@ -252,6 +252,7 @@ const CanvasAreaContainer: React.FC<CanvasAreaContainerProps> = React.memo((prop
   const valueCheckEnabled = useDocumentStore((s) => s.valueCheckEnabled);
 
   const showCheckerboard = useUiStore((s) => s.appSettings.showCheckerboard);
+  const showCanvasShadow = useUiStore((s) => s.appSettings.showCanvasShadow);
   const showCursorCoordinates = useUiStore((s) => s.appSettings.showCursorCoordinates);
   const showPressureInStatusBar = useUiStore((s) => s.appSettings.showPressureInStatusBar);
   const is3DLayerOpen = useUiStore((s) => s.is3DLayerOpen);
@@ -351,6 +352,7 @@ const CanvasAreaContainer: React.FC<CanvasAreaContainerProps> = React.memo((prop
       isLayerEffectivelyVisible={effectiveCanvasLayerVisibility}
       interactionRef={props.interactionRef}
       showCheckerboard={showCheckerboard}
+      showCanvasShadow={showCanvasShadow}
       showCursorCoordinates={showCursorCoordinates}
       showPressureInStatusBar={showPressureInStatusBar}
       hasOpenDocument={hasOpenDocument}
@@ -581,7 +583,7 @@ export interface AppShellProps {
   setLayerMonoExpressMode: (id: string, expressBlack: boolean, expressWhite: boolean) => void;
   handleApplyExpressionColor: (id: string) => void;
   handleApplyLayerColor: (id: string) => void;
-  addLayerMask: (layerId: string) => void;
+  addLayerMask: (layerId: string, options?: { invert?: boolean }) => void;
   removeLayerMask: (layerId: string, apply?: boolean) => void;
   toggleLayerMask: (layerId: string) => void;
   toggleMaskLinked: (layerId: string) => void;
@@ -1178,7 +1180,7 @@ export const AppShell: React.FC<AppShellProps> = React.memo(
         <input
           ref={fileInputRef}
           type="file"
-          accept=".ink,.psd,.psb,.clip,.csp,.lip,.png,.jpg,.jpeg,.webp,.bmp,.gif,.svg,.inkb,.sut,.sora"
+          accept=".ink,.psd,.psb,.clip,.csp,.lip,.png,.jpg,.jpeg,.webp,.bmp,.gif,.svg,.inkb,.sut,.sutg,.sora"
           onChange={handleFileInputChange}
           className="hidden"
         />

@@ -45,7 +45,7 @@ import {
   Menu,
   BookOpen,
 } from 'lucide-react';
-import { CspBrush, MenuItem, MenuSection, ToolType, isPaintTool } from '../types/editor';
+import { CspBrush, MenuItem, MenuSection, ToolType, isBrushLikeTool } from '../types/editor';
 import { ThemePreset } from '../types/settings';
 import {
   ALL_DOCK_PANEL_IDS,
@@ -71,6 +71,7 @@ import { useSymmetryRulerState } from '../utils/symmetryRuler';
 import {
   toolStoreActions,
   uiStoreActions,
+  selectActiveSubToolPresetId,
   useToolStore,
   useUiStore,
   useWorkspaceStore,
@@ -85,7 +86,7 @@ import {
   renderCommandIcon,
 } from './CommandBar';
 import { LiquifyIcon } from './LiquifyIcon';
-import { useI18n } from '../i18n';
+import { t as translate, useI18n } from '../i18n';
 import { SHOW_DECORATION_TOOL } from '../utils/decorationBrushes';
 
 const QUICK_TOOL_CATALOG: Array<{ id: ToolType; label: string }> = [
@@ -169,9 +170,9 @@ function flattenMenuSections(sections: MenuSection[] | undefined): FlattenedMenu
       const cleanLabel = stripTrailingEllipsis(item.label);
       const pinnedLabel =
         item.id === 'ruler-symmetry-toggle'
-          ? 'Symmetry Ruler'
+          ? translate('Symmetry Ruler')
           : item.id.startsWith('ruler-symmetry-mode-')
-          ? `Symmetry: ${cleanLabel}`
+          ? translate('Symmetry: {mode}', { mode: cleanLabel })
           : cleanLabel;
 
       out.push({
@@ -339,7 +340,7 @@ export const QuickAccessPanel: React.FC<QuickAccessPanelProps> = React.memo(({
 
   const activeTool = useToolStore((s) => s.tool);
   const primaryColor = useToolStore((s) => s.primaryColor);
-  const activePresetId = useToolStore((s) => s.activePresetId);
+  const activePresetId = useToolStore(selectActiveSubToolPresetId);
   const activeBrushName = useToolStore((s) => s.brushSettings.brushName);
 
   const [isEditing, setIsEditing] = useState(false);
@@ -527,7 +528,7 @@ export const QuickAccessPanel: React.FC<QuickAccessPanelProps> = React.memo(({
     if (item.kind === 'brush' && item.brushPresetId) {
       return (
         migrateLegacyPresetId(item.brushPresetId) === activePresetId &&
-        isPaintTool(activeTool)
+        isBrushLikeTool(activeTool)
       );
     }
     if (item.kind === 'color' && item.color) {

@@ -230,6 +230,7 @@ export interface NativeCompositorDisplayConfig {
   softProof: NativeSoftProofConfig;
   valueCheckEnabled: boolean;
   showPixelGrid: boolean;
+  showCanvasShadow: boolean;
   onionSkinFrames: NativeOnionSkinFrame[];
   celVisibilityOverrides: Record<string, boolean>;
   autoCreateCelForFrame?: number | null;
@@ -2829,7 +2830,9 @@ export async function addNativeLayerMask(
   docId: string,
   layerId: string,
   defaultValue: number = 255,
-  recordHistory: boolean = true
+  recordHistory: boolean = true,
+  /** Build the mask from the active selection (reveals it, or hides it when `invert`). */
+  options: { fromSelection?: boolean; invert?: boolean } = {}
 ): Promise<NativeDocumentMetaSnapshot | null> {
   if (!cachedNativeActive || !isTauriDesktopRuntime()) return null;
   return invokeNative<NativeDocumentMetaSnapshot>('native_engine_add_mask', {
@@ -2837,6 +2840,8 @@ export async function addNativeLayerMask(
     layerId,
     defaultValue,
     recordHistory,
+    fromSelection: options.fromSelection ?? false,
+    invert: options.invert ?? false,
   });
 }
 
@@ -3476,23 +3481,27 @@ export async function nativeSelectionFeather(
 
 export async function nativeSelectionClearPixels(
   layerId?: string | null,
-  docId?: string | null
+  docId?: string | null,
+  targetMask: boolean = false
 ): Promise<NativeSelectionFillResult | null> {
   if (!isTauriDesktopRuntime()) return null;
   return invokeNative<NativeSelectionFillResult>('native_selection_clear_pixels', {
     docId: docId ?? null,
     layerId: layerId ?? null,
+    targetMask,
   });
 }
 
 export async function nativeSelectionClearOutside(
   layerId?: string | null,
-  docId?: string | null
+  docId?: string | null,
+  targetMask: boolean = false
 ): Promise<NativeSelectionFillResult | null> {
   if (!isTauriDesktopRuntime()) return null;
   return invokeNative<NativeSelectionFillResult>('native_selection_clear_outside', {
     docId: docId ?? null,
     layerId: layerId ?? null,
+    targetMask,
   });
 }
 
@@ -3501,9 +3510,11 @@ export async function nativeSelectionFillColor(params: {
   opacity?: number;
   layerId?: string | null;
   docId?: string | null;
+  targetMask?: boolean;
 }): Promise<NativeSelectionFillResult | null> {
   if (!isTauriDesktopRuntime()) return null;
   return invokeNative<NativeSelectionFillResult>('native_selection_fill_color', {
+    targetMask: params.targetMask ?? false,
     docId: params.docId ?? null,
     layerId: params.layerId ?? null,
     color: params.color,
@@ -4125,7 +4136,43 @@ export type NativeFilterSpec =
   | { kind: 'gaussian-blur'; radius: number }
   | { kind: 'motion-blur'; distance: number; angle: number }
   | { kind: 'unsharp-mask'; amount: number; radius: number; threshold: number }
-  | { kind: 'film-grain'; intensity: number; size: number; monochrome: boolean; seed: number };
+  | { kind: 'film-grain'; intensity: number; size: number; monochrome: boolean; seed: number }
+  | { kind: 'sharpen'; strength: number }
+  | {
+      kind: 'hsl-adjust';
+      model: 'hsl' | 'hsv';
+      colorize: boolean;
+      master: NativeHueRangeAdjust;
+      /** Reds, yellows, greens, cyans, blues, magentas. */
+      ranges: NativeHueRangeAdjust[];
+    }
+  | { kind: 'desaturate'; method: 'luminosity' | 'lightness' | 'average' | 'max' | 'min' }
+  | { kind: 'auto-contrast'; clip: number; perChannel: boolean }
+  | { kind: 'color-to-alpha'; color: string; tolerance: number }
+  | {
+      kind: 'halftone';
+      mode: 'mono' | 'color' | 'cmyk';
+      pattern: 'dot' | 'line' | 'diamond';
+      size: number;
+      angle: number;
+      inkColor: string;
+      transparent: boolean;
+    }
+  | { kind: 'oil-paint'; radius: number; detail: number }
+  | { kind: 'pixelize'; size: number }
+  | { kind: 'reduce-colors'; colors: number; dither: boolean }
+  | {
+      kind: 'edge-detect';
+      strength: number;
+      output: 'dark-lines' | 'light-lines' | 'transparent-lines';
+    }
+  | { kind: 'emboss'; angle: number; height: number; amount: number; keepColor: boolean };
+
+export interface NativeHueRangeAdjust {
+  hue: number;
+  saturation: number;
+  lightness: number;
+}
 
 export type NativeTonalSpec =
   | { kind: 'brightness-contrast'; brightness: number; contrast: number }
@@ -4139,6 +4186,7 @@ export type NativeTonalSpec =
       gamma: number;
       outBlack: number;
       outWhite: number;
+      channel?: 'rgb' | 'r' | 'g' | 'b';
     }
   | { kind: 'reverse-gradient' }
   | {
@@ -4148,7 +4196,7 @@ export type NativeTonalSpec =
       g: { x: number; y: number }[];
       b: { x: number; y: number }[];
     }
-  | { kind: 'gradient-map'; stops: { position: number; color: string }[] }
+  | { kind: 'gradient-map'; stops: { position: number; color: string }[]; smooth?: boolean }
   | {
       kind: 'color-balance';
       shadows: [number, number, number];

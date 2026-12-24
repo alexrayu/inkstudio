@@ -5,6 +5,7 @@
 //! composition swapchain with `SetMaximumFrameLatency(1)` + waitable frame latency object.
 //! Also supports headless offscreen rendering for automated GPU tests.
 
+use crate::gpu_texture::EngineTextures;
 use crate::brush::{
     BrushTextureKind, CommittedTileBatch, GpuBrushDab, GpuBrushEngine, NativeBrushConfig,
     StrokeDabEmitter,
@@ -156,7 +157,7 @@ fn create_cursor_sdf_texture(
     height: u32,
     distances: &[f32],
 ) -> wgpu::Texture {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
+    let texture = device.create_engine_texture(&wgpu::TextureDescriptor {
         label: Some("ink-cursor-shape-sdf"),
         size: wgpu::Extent3d {
             width,
@@ -345,7 +346,7 @@ fn external_bytes_per_row(width: u32) -> u32 {
 
 #[cfg(target_os = "linux")]
 fn create_external_texture(device: &wgpu::Device, width: u32, height: u32) -> (wgpu::Texture, wgpu::TextureView) {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
+    let texture = device.create_engine_texture(&wgpu::TextureDescriptor {
         label: Some("ink-engine-external-frame"),
         size: wgpu::Extent3d {
             width,
@@ -714,7 +715,7 @@ impl GpuRenderer {
         let device = env.device.clone();
         let queue = env.queue.clone();
         let format = wgpu::TextureFormat::Bgra8Unorm;
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
+        let texture = device.create_engine_texture(&wgpu::TextureDescriptor {
             label: Some("ink-engine-headless-target"),
             size: wgpu::Extent3d {
                 width,
@@ -1465,7 +1466,7 @@ impl GpuRenderer {
             } else {
                 let (w, h) = headless_dims.unwrap_or((64, 64));
                 let format = wgpu::TextureFormat::Bgra8Unorm;
-                let texture = device.create_texture(&wgpu::TextureDescriptor {
+                let texture = device.create_engine_texture(&wgpu::TextureDescriptor {
                     label: Some("ink-engine-headless-target"),
                     size: wgpu::Extent3d {
                         width: w,
@@ -2143,7 +2144,7 @@ impl GpuRenderer {
         width: u32,
         height: u32,
     ) -> (wgpu::Texture, wgpu::TextureView) {
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
+        let texture = device.create_engine_texture(&wgpu::TextureDescriptor {
             label: Some("ink-poc-canvas-texture"),
             size: wgpu::Extent3d {
                 width: width.max(1),
@@ -4073,7 +4074,7 @@ impl GpuRenderer {
         if config.usage.contains(wgpu::TextureUsages::COPY_SRC) {
             return None;
         }
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+        let texture = self.device.create_engine_texture(&wgpu::TextureDescriptor {
             label: Some("ink-viewport-capture-offscreen"),
             size: wgpu::Extent3d {
                 width,
@@ -4611,7 +4612,7 @@ impl GpuRenderer {
                 }
                 *cur_w = w;
                 *cur_h = h;
-                *texture = self.device.create_texture(&wgpu::TextureDescriptor {
+                *texture = self.device.create_engine_texture(&wgpu::TextureDescriptor {
                     label: Some("ink-engine-headless-target"),
                     size: wgpu::Extent3d {
                         width: w,

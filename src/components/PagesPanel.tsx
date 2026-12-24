@@ -204,9 +204,16 @@ export const PagesPanel: React.FC<PagesPanelProps> = React.memo(({ onOpenFile })
         onClick={(e) => handleSelect(e, slot)}
         onDoubleClick={() => void projectManager.openPage(page.id)}
         onKeyDown={(e) => {
-          if (e.key !== 'Enter') return;
-          e.stopPropagation();
-          void projectManager.openPage(page.id);
+          if (e.key === 'Enter') {
+            e.stopPropagation();
+            void projectManager.openPage(page.id);
+          } else if (
+            (e.key === 'Delete' || e.key === 'Backspace') &&
+            !(e.altKey || e.ctrlKey || e.metaKey || e.shiftKey)
+          ) {
+            // Would clear the active layer. Pages are removed with the button only.
+            e.stopPropagation();
+          }
         }}
         onPointerDown={(e) => handlePointerDown(e, slot)}
         className={`relative flex-1 min-w-0 p-1 rounded-ui-xs cursor-pointer touch-none ${
