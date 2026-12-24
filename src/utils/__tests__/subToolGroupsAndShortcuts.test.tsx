@@ -906,6 +906,67 @@ describe('UI & GlobalShortcutListener Integration for Custom Groups, SubTool Sho
     expect(badge?.textContent).toBe('Win + 1');
   });
 
+  it.each(['stroke', 'compact', 'grid', 'tips'] as const)(
+    'offers delete only in the brush menu, not on the brush itself (%s view)',
+    async (brushListStyle) => {
+      uiStoreActions.updateAppSettings({
+        ...DEFAULT_APP_SETTINGS,
+        shortcuts: {},
+        appearance: { ...DEFAULT_APP_SETTINGS.appearance, brushListStyle },
+      });
+      act(() => {
+        root = createRoot(dom.container as unknown as Element);
+        root.render(<SubToolList customBrushes={[customBrush]} setCustomBrushes={() => {}} />);
+      });
+
+      const row = dom.container.findByAttr('data-testid', `subtool-row-${customBrush.id}`)!;
+      expect(row.getAttribute('data-brush-view')).toBe(brushListStyle);
+      const buttons = row
+        .collectByAttr('type', 'button')
+        .map((b) => b.getAttribute('data-testid'));
+      expect(buttons).toEqual([
+        `subtool-quick-pin-${customBrush.id}`,
+        `subtool-menu-btn-${customBrush.id}`,
+      ]);
+
+      // The menu still deletes, after a confirmation
+      act(() => {
+        invokeReactProp(row, 'onContextMenu', { clientX: 10, clientY: 10 });
+      });
+      const confirm = vi.spyOn(uiStoreActions, 'confirmDialog').mockResolvedValue(false);
+      await act(async () => {
+        invokeReactProp(dom.body.findByAttr('data-testid', 'subtool-ctx-delete-brush'), 'onClick');
+      });
+      expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ title: 'Delete Brush' }));
+    }
+  );
+
+  it('opens the brush menu beside the pointer and inside the window', () => {
+    const setSize = MiniEl.prototype.getBoundingClientRect;
+    vi.spyOn(MiniEl.prototype, 'getBoundingClientRect').mockImplementation(function (this: MiniEl) {
+      const rect = setSize.call(this);
+      return this.attributes['data-testid'] === 'subtool-brush-context-menu'
+        ? { ...rect, height: 450 }
+        : rect;
+    });
+    act(() => {
+      root = createRoot(dom.container as unknown as Element);
+      root.render(<SubToolList customBrushes={[customBrush]} setCustomBrushes={() => {}} />);
+    });
+    const openAt = (clientX: number, clientY: number) => {
+      const row = dom.container.findByAttr('data-testid', `subtool-row-${customBrush.id}`);
+      act(() => {
+        invokeReactProp(row, 'onContextMenu', { clientX, clientY });
+      });
+      const { left, top } = dom.body.findByAttr('data-testid', 'subtool-brush-context-menu')!.style;
+      return { left: parseFloat(left), top: parseFloat(top) };
+    };
+    // Window 1280 x 800, menu 208 x 450
+    expect(openAt(100, 60)).toEqual({ left: 104, top: 60 });
+    expect(openAt(100, 790)).toEqual({ left: 104, top: 342 });
+    expect(openAt(1270, 60)).toEqual({ left: 1058, top: 60 });
+  });
+
   it('supports Tauri-compatible pointer drag-and-drop across groups and drag-to-create custom groups', () => {
     act(() => {
       root = createRoot(dom.container as unknown as Element);

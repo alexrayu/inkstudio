@@ -2,6 +2,7 @@ import React, {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -507,6 +508,8 @@ const STROKE_PREVIEW_METRICS: Record<
 /** Window height under which the default density falls back to compact rows
  *  (1366×768 laptops, 1080p at 150% scaling). */
 const SHORT_WINDOW_PX = 800;
+/** Width of the brush and group menus (`w-52`). */
+const CONTEXT_MENU_WIDTH = 208;
 
 function subscribeWindowResize(onChange: () => void): () => void {
   if (typeof window === 'undefined' || !window.addEventListener) return () => {};
@@ -783,6 +786,14 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
     const sutInputRef = useRef<HTMLInputElement>(null);
     const pendingImportTargetGroupRef = useRef<CustomSubToolGroup | null>(null);
     const contextMenuRef = useRef<HTMLDivElement>(null);
+    // Moves a menu up until its last entry is inside the window
+    useLayoutEffect(() => {
+      const menu = contextMenuRef.current;
+      const y = (brushContextMenu ?? groupContextMenu)?.y;
+      if (!menu || y === undefined) return;
+      const lowest = window.innerHeight - menu.getBoundingClientRect().height - 8;
+      menu.style.top = `${Math.max(40, Math.min(lowest, y))}px`;
+    }, [brushContextMenu, groupContextMenu]);
 
     // Keep latest data accessible inside window pointer drag listeners
     const customGroupsRef = useRef(customGroups);
@@ -1031,8 +1042,7 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
       }
     };
 
-    const handleExportBrush = async (presetId: string, e?: React.MouseEvent) => {
-      e?.stopPropagation();
+    const handleExportBrush = async (presetId: string) => {
       try {
         const liveSettings = useToolStore.getState().brushSettings;
         const brush = buildExportableBrush(presetId, customBrushes, liveSettings);
@@ -1049,16 +1059,12 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
       }
     };
 
-    const handleDeleteBrush = async (
-      e: React.MouseEvent | undefined,
-      target: {
-        presetId: BrushPresetId;
-        name: string;
-        custom?: CspBrush;
-        builtin?: BuiltinBrushDefinition;
-      }
-    ) => {
-      e?.stopPropagation();
+    const handleDeleteBrush = async (target: {
+      presetId: BrushPresetId;
+      name: string;
+      custom?: CspBrush;
+      builtin?: BuiltinBrushDefinition;
+    }) => {
       const { presetId, name, custom, builtin } = target;
       const isCustomBrush = Boolean(custom);
       const displayName = isCustomBrush ? name : td(name, 'brushName');
@@ -1274,6 +1280,12 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
       setRenameDraft('');
     };
 
+    // Beside the pointer, not under it: a second click must not hit a menu entry
+    const besidePointer = (clientX: number) =>
+      clientX + 4 + CONTEXT_MENU_WIDTH <= window.innerWidth - 8
+        ? Math.max(8, clientX + 4)
+        : Math.max(8, clientX - 4 - CONTEXT_MENU_WIDTH);
+
     const openBrushMenu = (
       e: React.MouseEvent,
       presetId: BrushPresetId,
@@ -1283,15 +1295,13 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
       e.preventDefault();
       e.stopPropagation();
       setGroupContextMenu(null);
-      const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
-      const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
       setBrushContextMenu({
         presetId,
         name,
         isCustom: Boolean(customBrush),
         customBrush,
-        x: Math.max(8, Math.min(vw - 216, e.clientX)),
-        y: Math.max(40, Math.min(vh - 340, e.clientY)),
+        x: besidePointer(e.clientX),
+        y: e.clientY,
       });
     };
 
@@ -1299,13 +1309,11 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
       e.preventDefault();
       e.stopPropagation();
       setBrushContextMenu(null);
-      const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
-      const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
       setGroupContextMenu({
         group,
         index,
-        x: Math.max(8, Math.min(vw - 216, e.clientX)),
-        y: Math.max(40, Math.min(vh - 310, e.clientY)),
+        x: besidePointer(e.clientX),
+        y: e.clientY,
       });
     };
 
@@ -2096,26 +2104,6 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
               >
                 <MoreHorizontal className="w-2.5 h-2.5" />
               </button>
-              <button
-                type="button"
-                onClick={(e) => handleExportBrush(presetId, e)}
-                title={t('Export {name} (.inkb)', { name: displayName })}
-                className="opacity-0 group-hover:opacity-100 text-ui-muted hover:text-ui-primary shrink-0 cursor-pointer"
-              >
-                <Download className="w-2.5 h-2.5" />
-              </button>
-              <button
-                type="button"
-                data-testid={`subtool-delete-btn-${presetId}`}
-                onClick={(e) =>
-                  void handleDeleteBrush(e, { presetId, name, custom, builtin })
-                }
-                title={t('Delete brush')}
-                aria-label={t('Delete {name}', { name: displayName })}
-                className="opacity-0 group-hover:opacity-100 focus:opacity-100 text-ui-muted hover:text-ui-danger shrink-0 cursor-pointer"
-              >
-                <Trash2 className="w-2.5 h-2.5" />
-              </button>
             </div>
           </div>
         );
@@ -2271,26 +2259,6 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
                 className="p-0.5 rounded-ui-xs text-ui-muted hover:text-ui-primary cursor-pointer"
               >
                 <MoreHorizontal className="w-2.5 h-2.5" />
-              </button>
-              <button
-                type="button"
-                onClick={(e) => handleExportBrush(presetId, e)}
-                title={t('Export {name} (.inkb)', { name: displayName })}
-                className="p-0.5 rounded-ui-xs text-ui-muted hover:text-ui-primary cursor-pointer"
-              >
-                <Download className="w-2.5 h-2.5" />
-              </button>
-              <button
-                type="button"
-                data-testid={`subtool-delete-btn-${presetId}`}
-                onClick={(e) =>
-                  void handleDeleteBrush(e, { presetId, name, custom, builtin })
-                }
-                title={t('Delete brush')}
-                aria-label={t('Delete {name}', { name: displayName })}
-                className="p-0.5 rounded-ui-xs text-ui-muted hover:text-ui-danger cursor-pointer"
-              >
-                <Trash2 className="w-2.5 h-2.5" />
               </button>
             </div>
           </div>
@@ -3715,7 +3683,7 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
                     ? builtinById.get(migrateLegacyPresetId(target.presetId))
                     : undefined;
                   setBrushContextMenu(null);
-                  void handleDeleteBrush(undefined, {
+                  void handleDeleteBrush({
                     presetId: target.presetId,
                     name: target.name,
                     custom: target.customBrush,
