@@ -38,6 +38,7 @@ export const ES_MENU: TranslationDictionary = {
   'Hue/Saturation/Luminosity...': 'Tono/Saturación/Luminosidad...',
   'Posterization...': 'Posterizar...',
   'Reverse Gradient': 'Invertir el degradado',
+  'Reverse Gradient...': 'Invertir el degradado...',
   'Level Correction...': 'Corrección de niveles...',
   'Binarization...': 'Binarización...',
   'Resize Canvas...': 'Cambiar el tamaño del lienzo...',

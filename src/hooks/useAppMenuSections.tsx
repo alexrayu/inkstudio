@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  AdjustmentType,
   AnimationTimeline,
   CanvasDimensions,
   CanvasSelection,
@@ -12,6 +13,7 @@ import {
   TransformMode,
   isFolderLikeLayer,
 } from '../types/editor';
+import { ADJUSTMENT_LABELS, ADJUSTMENT_TYPES } from '../utils/adjustmentTypes';
 import { PerspectiveRuler, StraightRuler } from '../types/perspective';
 import {
   AnimationCelInsertMode,
@@ -135,7 +137,7 @@ export interface UseAppMenuSectionsParams {
   toggleTone?: (layerId: string) => void;
   handleOpenAdjustmentModal: (
     layerId?: string,
-    initialType?: 'curves' | 'gradient-map' | 'levels' | 'color-balance'
+    initialType?: AdjustmentType
   ) => void;
   addLayerMask: (layerId: string, options?: { invert?: boolean }) => void;
   removeLayerMask: (layerId: string) => void;
@@ -868,26 +870,11 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
             label: t('New Adjustment Layer'),
             disabled: !hasOpenDocument,
             submenu: [
-              {
-                id: 'layer-adj-curves',
-                label: t('Tone Curves...'),
-                onClick: () => handleOpenAdjustmentModal(undefined, 'curves'),
-              },
-              {
-                id: 'layer-adj-gradient-map',
-                label: t('Gradient Map...'),
-                onClick: () => handleOpenAdjustmentModal(undefined, 'gradient-map'),
-              },
-              {
-                id: 'layer-adj-levels',
-                label: t('Levels...'),
-                onClick: () => handleOpenAdjustmentModal(undefined, 'levels'),
-              },
-              {
-                id: 'layer-adj-color-balance',
-                label: t('Color Balance...'),
-                onClick: () => handleOpenAdjustmentModal(undefined, 'color-balance'),
-              },
+              ...ADJUSTMENT_TYPES.map((type) => ({
+                id: `layer-adj-${type}`,
+                label: td(`${ADJUSTMENT_LABELS[type]}...`),
+                onClick: () => handleOpenAdjustmentModal(undefined, type),
+              })),
             ],
           },
           {

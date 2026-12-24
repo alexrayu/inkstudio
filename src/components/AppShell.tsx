@@ -1,5 +1,6 @@
 import React, { useMemo, useCallback, useEffect, useRef } from 'react';
 import {
+  AdjustmentType,
   AnimationTimeline,
   BlendMode,
   CanvasSelection,
@@ -589,7 +590,7 @@ export interface AppShellProps {
   toggleMaskLinked: (layerId: string) => void;
   handleOpenAdjustmentModal: (
     layerId?: string,
-    initialType?: 'curves' | 'gradient-map' | 'levels' | 'color-balance'
+    initialType?: AdjustmentType
   ) => void;
   handleOpenLayerStylesModal: (layerId?: string) => void;
   onEditVectorLayer?: (layer: LayerItem) => void;

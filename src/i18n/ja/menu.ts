@@ -38,6 +38,7 @@ export const JA_MENU: TranslationDictionary = {
   'Hue/Saturation/Luminosity...': '色相・彩度・明度...',
   'Posterization...': '階調化...',
   'Reverse Gradient': '階調の反転',
+  'Reverse Gradient...': '階調の反転...',
   'Level Correction...': 'レベル補正...',
   'Binarization...': '二値化...',
   'Resize Canvas...': 'キャンバスサイズを変更...',

@@ -41,6 +41,7 @@ import {
   ArrowDownToLine,
 } from 'lucide-react';
 import {
+  AdjustmentType,
   HistoryItemMeta,
   LayerColorLabel,
   LayerItem,
@@ -51,6 +52,7 @@ import {
   isFolderLikeLayer,
   isDedicatedToneLayer,
 } from '../types/editor';
+import { ADJUSTMENT_TYPES } from '../utils/adjustmentTypes';
 import { HalftoneDotShape } from '../utils/screentoneEngine';
 import type { ToneLayerSettings } from '../types/editor';
 import { ToneSettingsPanel } from './tone/ToneSettingsPanel';
@@ -214,7 +216,7 @@ export interface RightSidebarProps {
   onToggleMaskLinked?: (layerId: string) => void;
   onOpenAdjustmentModal?: (
     layerId?: string,
-    initialType?: 'curves' | 'gradient-map' | 'levels' | 'color-balance'
+    initialType?: AdjustmentType
   ) => void;
   onOpenLayerStylesModal?: (layerId: string) => void;
   onEditVectorLayer?: (layer: LayerItem) => void;
@@ -3257,7 +3259,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
 
               {onOpenAdjustmentModal && (
                 <>
-                  {(['curves', 'levels', 'gradient-map', 'color-balance'] as const).map((adjType) => (
+                  {ADJUSTMENT_TYPES.map((adjType) => (
                     <button
                       key={adjType}
                       type="button"

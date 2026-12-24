@@ -1313,11 +1313,49 @@ export interface ColorBalanceAdjustmentData {
   preserveLuminosity?: boolean;
 }
 
+export interface BrightnessContrastAdjustmentData {
+  type: 'brightness-contrast';
+  brightness: number; // -100 to 100
+  contrast: number;   // -100 to 100
+}
+
+export interface HueSaturationAdjustmentData {
+  type: 'hue-saturation';
+  hue: number;        // -180 to 180
+  saturation: number; // -100 to 100
+  luminosity: number; // -100 to 100
+}
+
+export interface PosterizationAdjustmentData {
+  type: 'posterization';
+  levels: number; // 2 to 32
+}
+
+export interface BinarizationAdjustmentData {
+  type: 'binarization';
+  threshold: number; // 0 to 255
+}
+
+export interface ReverseGradientAdjustmentData {
+  type: 'reverse-gradient';
+}
+
+/** Corrections that are set with plain sliders, or have no settings at all. */
+export type SliderAdjustmentData =
+  | BrightnessContrastAdjustmentData
+  | HueSaturationAdjustmentData
+  | PosterizationAdjustmentData
+  | BinarizationAdjustmentData
+  | ReverseGradientAdjustmentData;
+
 export type AdjustmentLayerData =
   | CurvesAdjustmentData
   | GradientMapAdjustmentData
   | LevelsAdjustmentData
-  | ColorBalanceAdjustmentData;
+  | ColorBalanceAdjustmentData
+  | SliderAdjustmentData;
+
+export type AdjustmentType = AdjustmentLayerData['type'];
 
 export interface LayerStyleStroke {
   enabled: boolean;

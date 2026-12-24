@@ -1287,6 +1287,161 @@ fn test_gpu_adjustment_layers_all_4_types() {
     assert!((lum - 128.0).abs() < 4.0, "ColorBalance preserveLuminosity got lum={lum}, px={cb_px:?}");
 }
 
+/// A correction layer gives the same colors as the menu command, on the CPU and on the GPU.
+#[test]
+fn test_correction_layers_match_the_tonal_commands() {
+    use crate::io::compositor_cpu::CompiledAdjustment;
+    use crate::tools::filters::{apply_tonal_rgba8, TonalSpec};
+
+    let cases = [
+        (
+            serde_json::json!({ "type": "brightness-contrast", "brightness": -20, "contrast": 40 }),
+            TonalSpec::BrightnessContrast { brightness: -20.0, contrast: 40.0 },
+        ),
+        (
+            serde_json::json!({ "type": "hue-saturation", "hue": 75, "saturation": 30, "luminosity": -15 }),
+            TonalSpec::HueSaturation { hue: 75.0, saturation: 30.0, luminosity: -15.0 },
+        ),
+        (
+            serde_json::json!({ "type": "hue-saturation", "hue": -120, "saturation": -40, "luminosity": 25 }),
+            TonalSpec::HueSaturation { hue: -120.0, saturation: -40.0, luminosity: 25.0 },
+        ),
+        (
+            serde_json::json!({ "type": "posterization", "levels": 5 }),
+            TonalSpec::Posterization { levels: 5 },
+        ),
+        (
+            serde_json::json!({ "type": "binarization", "threshold": 128 }),
+            TonalSpec::Binarization { threshold: 128 },
+        ),
+        (serde_json::json!({ "type": "reverse-gradient" }), TonalSpec::ReverseGradient),
+    ];
+    // Grays around the threshold, primaries, black, white and mixed colors
+    let colors: [[u8; 4]; 10] = [
+        [0, 0, 0, 255],
+        [255, 255, 255, 255],
+        [127, 127, 127, 255],
+        [128, 128, 128, 255],
+        [255, 0, 0, 255],
+        [0, 255, 0, 255],
+        [0, 0, 255, 255],
+        [200, 120, 40, 255],
+        [40, 90, 210, 255],
+        [250, 233, 217, 255],
+    ];
+    let src: Vec<u8> = colors.concat();
+
+    let _dx12_guard = crate::lock_dx12_test();
+    let mut renderer = try_headless_renderer(64, 64);
+    for (i, (data, spec)) in cases.into_iter().enumerate() {
+        let expected = apply_tonal_rgba8(&src, colors.len(), 1, &spec);
+        let mut meta = LayerNodeMeta::new_raster("adj", "Adj");
+        meta.layer_type = LayerType::Adjustment;
+        meta.adjustment_data = Some(data.clone());
+
+        let mut cpu = src.clone();
+        let compiled = CompiledAdjustment::from_meta(&meta).expect("known kind");
+        compiled.apply_to_tile(&mut cpu, 1.0, BlendMode::Normal, None, None);
+        assert_eq!(cpu, expected, "CPU {data}");
+
+        let Some(renderer) = renderer.as_mut() else {
+            continue;
+        };
+        let mut doc = make_empty_doc(&format!("doc-correction-{i}"), 80, 8);
+        for meta in [meta, LayerNodeMeta::new_raster("base", "Base")] {
+            let grid = SparseLayerGrid::new(TileFormat::Color32Bit);
+            doc.layers.push(LayerNode { meta, grid });
+        }
+        for (x, color) in colors.iter().enumerate() {
+            fill_layer_rect(&mut doc, "base", RectI32::new(x as i32 * 8, 0, 8, 8), *color);
+        }
+        let (w, _, rgba) =
+            renderer.render_document_flattened(&doc, None, &FlattenOptions::default()).unwrap();
+        for (x, want) in expected.chunks_exact(4).enumerate() {
+            let got = pixel_at(&rgba, w, x as u32 * 8 + 4, 4);
+            assert!(
+                got.iter().zip(want).all(|(a, b)| a.abs_diff(*b) <= 2),
+                "GPU {data} on {:?}: {got:?}, expected {want:?}",
+                colors[x]
+            );
+        }
+    }
+}
+
+/// Corrections with hard steps give only their own colors, also on values between two 8-bit steps.
+#[test]
+fn test_stepped_corrections_have_no_colors_in_between() {
+    use crate::io::compositor_cpu::CompiledAdjustment;
+
+    for v in 0..=255u8 {
+        assert_eq!(crate::tools::filters::binarize_pixel([v; 3], v), [255; 3], "gray {v}");
+    }
+
+    let _dx12_guard = crate::lock_dx12_test();
+    let Some(mut renderer) = try_headless_renderer(64, 64) else {
+        return;
+    };
+    for data in [
+        serde_json::json!({ "type": "posterization", "levels": 2 }),
+        serde_json::json!({ "type": "binarization", "threshold": 128 }),
+        serde_json::json!({ "type": "binarization", "threshold": 74 }),
+    ] {
+        let mut adjustment = LayerNodeMeta::new_raster("adj", "Adj");
+        adjustment.layer_type = LayerType::Adjustment;
+        adjustment.adjustment_data = Some(data.clone());
+        let compiled = CompiledAdjustment::from_meta(&adjustment).unwrap();
+        let mut doc = make_empty_doc("doc-steps", 256, 24);
+        let mut half = LayerNodeMeta::new_raster("half", "Half");
+        half.opacity = 0.5;
+        for meta in [adjustment, half, LayerNodeMeta::new_raster("base", "Base")] {
+            let grid = SparseLayerGrid::new(TileFormat::Color32Bit);
+            doc.layers.push(LayerNode { meta, grid });
+        }
+        // All grays, colors just around the threshold, and grays under half transparent white
+        for x in 0..256 {
+            let v = x as u8;
+            fill_layer_rect(&mut doc, "base", RectI32::new(x, 0, 1, 8), [v, v, v, 255]);
+            let near = [v, v, v.saturating_sub(1), 255];
+            fill_layer_rect(&mut doc, "base", RectI32::new(x, 8, 1, 8), near);
+            fill_layer_rect(&mut doc, "base", RectI32::new(x, 16, 1, 8), [v, v, v, 255]);
+        }
+        fill_layer_rect(&mut doc, "half", RectI32::new(0, 16, 256, 8), [255; 4]);
+        let (w, _, rgba) =
+            renderer.render_document_flattened(&doc, None, &FlattenOptions::default()).unwrap();
+        for x in 0..256u32 {
+            let v = x as u8;
+            for (y, color) in [(4, [v, v, v, 255]), (12, [v, v, v.saturating_sub(1), 255])] {
+                let mut want = color;
+                compiled.apply_to_tile(&mut want, 1.0, BlendMode::Normal, None, None);
+                assert_eq!(pixel_at(&rgba, w, x, y), want, "{data} on {color:?}");
+            }
+            let mixed = pixel_at(&rgba, w, x, 20);
+            assert!(mixed[..3].iter().all(|c| [0, 255].contains(c)), "{data} at {x}: {mixed:?}");
+        }
+    }
+}
+
+#[test]
+fn test_correction_settings_are_kept_in_range() {
+    // Values from a file or a collaborator: missing, of the wrong type, far out of range
+    for data in [
+        serde_json::json!({ "type": "posterization" }),
+        serde_json::json!({ "type": "posterization", "levels": -5 }),
+        serde_json::json!({ "type": "posterization", "levels": 1e300 }),
+        serde_json::json!({ "type": "brightness-contrast", "brightness": "x", "contrast": 9999 }),
+        serde_json::json!({ "type": "hue-saturation", "hue": 1e300, "saturation": null }),
+        serde_json::json!({ "type": "binarization", "threshold": -1 }),
+    ] {
+        let mut meta = LayerNodeMeta::new_raster("adj", "Adj");
+        meta.adjustment_data = Some(data);
+        let compiled = crate::io::compositor_cpu::CompiledAdjustment::from_meta(&meta).unwrap();
+        let mut px = [10u8, 128, 240, 255];
+        compiled.apply_to_tile(&mut px, 1.0, BlendMode::Normal, None, None);
+        assert_eq!(px[3], 255);
+    }
+    assert!(parse_adjustment_data(&serde_json::json!({ "type": "unknown" })).is_none());
+}
+
 #[test]
 fn test_gpu_layer_styles_and_lru_cache_hits() {
     let _dx12_guard = crate::lock_dx12_test();
