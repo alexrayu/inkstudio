@@ -909,6 +909,53 @@ fn test_gpu_comic_frame_folder_clipping_fill_and_border() {
 }
 
 #[test]
+fn test_gpu_comic_frame_without_clipping_keeps_break_out_art() {
+    let _dx12_guard = crate::lock_dx12_test();
+    let Some(mut renderer) = try_headless_renderer(160, 160) else {
+        return;
+    };
+
+    let mut doc = make_empty_doc("doc-unclipped-frame", 160, 160);
+    let mut folder = LayerNodeMeta::new_folder("ff-1", "Panel");
+    folder.layer_type = LayerType::FrameFolder;
+    folder.comic_frames = Some(vec![ComicFrame {
+        id: "frame-1".into(),
+        layer_id: "ff-1".into(),
+        polygon: vec![
+            Point2D { x: 40.0, y: 40.0 },
+            Point2D { x: 120.0, y: 40.0 },
+            Point2D { x: 120.0, y: 120.0 },
+            Point2D { x: 40.0, y: 120.0 },
+        ],
+        border_width: 6.0,
+        gutter_vertical: 10.0,
+        gutter_horizontal: 10.0,
+        clip_children: false,
+        fill_background: Some(false),
+        fill_color: None,
+        stroke_color: Some("#000000".into()),
+    }]);
+    let mut art = LayerNodeMeta::new_raster("art", "Art");
+    art.parent_id = Some("ff-1".into());
+    for meta in [folder, art] {
+        doc.layers.push(LayerNode {
+            meta,
+            grid: SparseLayerGrid::new(TileFormat::Color32Bit),
+        });
+    }
+    fill_layer_rect(&mut doc, "art", RectI32::new(0, 0, 160, 160), [0, 128, 255, 255]);
+
+    let (w, _, rgba) = renderer
+        .render_document_flattened(&doc, None, &FlattenOptions::default())
+        .unwrap();
+    // Art reaches past the panel, and the border still lies on top of it
+    assert_eq!(pixel_at(&rgba, w, 10, 10), [0, 128, 255, 255]);
+    assert_eq!(pixel_at(&rgba, w, 80, 80), [0, 128, 255, 255]);
+    let border = pixel_at(&rgba, w, 40, 80);
+    assert!(border[..3].iter().all(|&c| c < 15), "got {border:?}");
+}
+
+#[test]
 fn test_gpu_thin_frame_border_stays_visible_when_zoomed_out() {
     let _dx12_guard = crate::lock_dx12_test();
     let Some(mut renderer) = try_headless_renderer(200, 200) else {

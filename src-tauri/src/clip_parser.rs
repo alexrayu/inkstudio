@@ -7266,6 +7266,62 @@ pub(crate) mod tests {
         assert!(!story.visible);
     }
 
+    fn text_row(text: &str, attributes: Vec<u8>) -> SqlRow {
+        HashMap::from([
+            ("TextLayerString".to_string(), Value::Blob(text.as_bytes().to_vec())),
+            ("TextLayerAttributes".to_string(), Value::Blob(attributes)),
+        ])
+    }
+
+    #[test]
+    fn test_damaged_text_attributes_never_panic_and_need_a_text_box() {
+        let attrs = build_text_attributes("Test Comic Regular", 1200, [100, 40, 164, 72], 2000);
+        let full = parse_csp_text_layer(&text_row("Hi", attrs.clone())).expect("text");
+        assert_eq!((full.left, full.top), (100, 40));
+        assert_eq!(full.image_offscreen, Some(2000));
+
+        // The text box record ends 12 bytes before the end, ahead of the image record
+        let box_end = attrs.len() - 12;
+        for len in 0..attrs.len() {
+            let parsed = parse_csp_text_layer(&text_row("Hi", attrs[..len].to_vec()));
+            assert_eq!(parsed.is_some(), len >= box_end, "cut at {len}");
+            assert_eq!(parsed.and_then(|t| t.image_offscreen), None);
+        }
+
+        // A record that claims more bytes than the file has
+        let mut oversized = attrs;
+        oversized[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(parse_csp_text_layer(&text_row("Hi", oversized)).is_none());
+    }
+
+    #[test]
+    fn test_blank_text_layers_are_not_imported_as_text() {
+        let attrs = build_text_attributes("Tahoma", 600, [0, 0, 10, 10], 0);
+        assert!(parse_csp_text_layer(&text_row(" \r\n ", attrs)).is_none());
+    }
+
+    #[test]
+    fn test_text_data_falls_back_without_font_and_size_and_drops_quotes() {
+        let plain = parse_csp_text_layer(&text_row(
+            "Hi",
+            build_text_attributes("", 0, [5, 6, 10, 10], 0),
+        ))
+        .expect("text");
+        assert_eq!(plain.image_offscreen, None);
+        let data = csp_text_to_text_data(&plain, 600);
+        assert_eq!(data["fontFamily"], "system-ui, sans-serif");
+        assert_eq!(data["fontSize"], 36.0);
+
+        let quoted = parse_csp_text_layer(&text_row(
+            "Hi",
+            build_text_attributes("Bad'\"Font", 1200, [5, 6, 10, 10], 0),
+        ))
+        .expect("text");
+        let data = csp_text_to_text_data(&quoted, 72);
+        assert_eq!(data["fontFamily"], "'BadFont', system-ui, sans-serif");
+        assert_eq!(data["fontSize"], 12.0);
+    }
+
     #[test]
     fn test_real_mori_clip_decodes_full_b4_dimensions_and_monochrome_layers() {
         let path = std::path::Path::new(r"C:\Users\sosor\Downloads\AyuGram Desktop\mori.clip");
