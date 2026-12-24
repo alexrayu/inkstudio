@@ -301,31 +301,34 @@ export function getTextFontOptions(
 let cachedSystemFonts: string[] | null = null;
 
 /**
- * Best-effort discovery of installed system fonts using the Local Font Access API
- * when supported by the host WebView/browser.
+ * Best-effort discovery of installed system fonts. The desktop app asks the Rust side, which
+ * reads the font folders and needs no permission; the Local Font Access API is the fallback
+ * (and the only way in a plain browser).
  */
 export async function queryInstalledSystemFonts(): Promise<string[]> {
   if (cachedSystemFonts) return cachedSystemFonts;
   if (typeof window === 'undefined') return [];
+  if (isTauriEnvironment()) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      const families = await invoke<string[]>('list_system_fonts');
+      const names = Array.isArray(families)
+        ? families.filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
+        : [];
+      if (names.length > 0) {
+        cachedSystemFonts = names;
+        return names;
+      }
+    } catch {
+      // Fall through to the WebView API.
+    }
+  }
   const queryLocalFonts = (
     window as unknown as {
       queryLocalFonts?: () => Promise<Array<{ family?: string }>>;
     }
   ).queryLocalFonts;
-  if (typeof queryLocalFonts !== 'function') {
-    // WebKitGTK (Linux) has no Local Font Access API: ask the Rust side (Fontconfig dirs).
-    if (!isTauriEnvironment()) return [];
-    try {
-      const { invoke } = await import('@tauri-apps/api/core');
-      const families = await invoke<string[]>('list_system_fonts');
-      cachedSystemFonts = Array.isArray(families)
-        ? families.filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
-        : [];
-      return cachedSystemFonts;
-    } catch {
-      return [];
-    }
-  }
+  if (typeof queryLocalFonts !== 'function') return [];
   try {
     const fonts = await queryLocalFonts();
     const families = new Set<string>();

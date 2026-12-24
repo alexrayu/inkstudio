@@ -2811,8 +2811,7 @@ async fn get_system_hardware_info() -> Result<system_perf::SystemHardwareInfo, S
         .map_err(|e| format!("Failed to query system hardware info: {}", e))
 }
 
-/// Installed font family names for the Text tool, for WebViews without `queryLocalFonts`
-/// (WebKitGTK). Empty on platforms whose WebView has that API.
+/// Installed font family names for the Text tool.
 #[tauri::command]
 async fn list_system_fonts() -> Result<Vec<String>, String> {
     tokio::task::spawn_blocking(system_fonts::list_system_font_families)
