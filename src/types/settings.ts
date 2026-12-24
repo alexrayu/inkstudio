@@ -306,6 +306,8 @@ export interface AppSettings {
   usePressureByDefault: boolean;
   smoothingEnabled: boolean;
   quickShapeEnabled: boolean;
+  /** Drawing on an empty animation frame adds a cel (a new layer) for it. */
+  autoCreateAnimationCels: boolean;
   maxHistorySteps: number;
 
   // Shortcuts, Modifier Keys, Touch Gestures & Pen Pressure Calibration
@@ -378,6 +380,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   usePressureByDefault: true,
   smoothingEnabled: true,
   quickShapeEnabled: false,
+  autoCreateAnimationCels: true,
   maxHistorySteps: 50,
 
   shortcuts: {},
@@ -855,6 +858,7 @@ export function loadAppSettings(): AppSettings {
         defaultColorMode: validDefaultColorMode,
         defaultBgColor: validDefaultBgColor,
         quickShapeEnabled: validQuickShapeEnabled,
+        autoCreateAnimationCels: parsed.autoCreateAnimationCels !== false,
         maxHistorySteps: validMaxHistorySteps,
         collabSignalingUrl: validCollabSignalingUrl,
         collabTurnUrl: validCollabTurnUrl,

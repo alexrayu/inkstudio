@@ -203,12 +203,13 @@ export function useCompositorViewport({
     return editingTextLayerId ? { ...overrides, [editingTextLayerId]: false } : overrides;
   }, [animationTimeline, validLayerIds, editingTextLayerId]);
 
+  const autoCreateCels = useUiStore((s) => s.appSettings.autoCreateAnimationCels);
   const autoCreateCelForFrame = useMemo<number | null>(() => {
-    if (!animationTimeline || animationTimeline.isPlaying) return null;
+    if (!autoCreateCels || !animationTimeline || animationTimeline.isPlaying) return null;
     const currentCelId = animationTimeline.cels[animationTimeline.currentFrame];
     if (currentCelId && validLayerIds.has(currentCelId)) return null;
     return animationTimeline.currentFrame;
-  }, [animationTimeline, validLayerIds]);
+  }, [autoCreateCels, animationTimeline, validLayerIds]);
 
   const [rawDpr, setRawDpr] = useState<number>(readRawDpr);
 

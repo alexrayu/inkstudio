@@ -1,0 +1,151 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { unzipSync } from 'fflate';
+
+const flatten = vi.fn();
+const exportImage = vi.fn();
+vi.mock('../nativeEngineBridge', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../nativeEngineBridge')>()),
+  flattenNativeDocument: (...args: unknown[]) => flatten(...args),
+  exportNativeDocumentImage: (...args: unknown[]) => exportImage(...args),
+}));
+
+import {
+  createDefaultAnimationTimeline,
+  exportAnimationToGif,
+  exportAnimationToPngZip,
+  exportAnimationToVideo,
+  getAnimationExportSize,
+  hasDefaultCelName,
+  isActiveLayerHiddenOnEmptyFrame,
+  setCelSpanDuration,
+  setFrameCel,
+} from '../animationEngine';
+import { EncodedSample, writeMp4, writeWebm } from '../videoEncoder';
+
+const size = { width: 4, height: 4 };
+
+/** F1–F3 hold cel "a", F4 is cel "b", F5 is empty */
+function heldTimeline() {
+  let tl = { ...createDefaultAnimationTimeline(), totalFrames: 5, cels: {} };
+  tl = setCelSpanDuration(setFrameCel(tl, 0, 'a'), 0, 3);
+  return { ...setFrameCel(tl, 3, 'b'), totalFrames: 5 };
+}
+
+async function concat(parts: Uint8Array<ArrayBuffer>[]): Promise<Uint8Array> {
+  return new Uint8Array(await new Blob(parts).arrayBuffer());
+}
+
+function indexOf(haystack: Uint8Array, needle: number[], from = 0): number {
+  for (let i = from; i <= haystack.length - needle.length; i++) {
+    if (needle.every((b, k) => haystack[i + k] === b)) return i;
+  }
+  return -1;
+}
+
+const chars = (text: string) => Array.from(text, (c) => c.charCodeAt(0));
+
+const samples: EncodedSample[] = Array.from({ length: 5 }, (_, i) => ({
+  data: new Uint8Array([200 + i, 1, 2, 3]),
+  key: i === 0 || i === 3,
+}));
+
+beforeEach(() => {
+  flatten.mockReset();
+  exportImage.mockReset();
+});
+
+describe('animation export', () => {
+  it('writes every frame to the PNG sequence and renders a held cel once', async () => {
+    let renders = 0;
+    exportImage.mockImplementation(async () => new Uint8Array([++renders]));
+    const progress = vi.fn();
+    const blob = await exportAnimationToPngZip(heldTimeline(), [], size, progress);
+
+    const files = unzipSync(new Uint8Array(await blob.arrayBuffer()));
+    expect(Object.entries(files).map(([name, data]) => [name, data[0]])).toEqual([
+      ['frame_0001.png', 1],
+      ['frame_0002.png', 1],
+      ['frame_0003.png', 1],
+      ['frame_0004.png', 2],
+      ['frame_0005.png', 3],
+    ]);
+    expect(progress).toHaveBeenLastCalledWith(5, 5);
+  });
+
+  it('fails instead of exporting blank frames when a frame cannot be rendered', async () => {
+    flatten.mockResolvedValue(null);
+    exportImage.mockResolvedValue(null);
+    const message = 'Could not render a frame of the animation';
+    await expect(exportAnimationToVideo(heldTimeline(), [], size)).rejects.toThrow(message);
+    await expect(exportAnimationToGif(heldTimeline(), [], size)).rejects.toThrow(message);
+    await expect(exportAnimationToPngZip(heldTimeline(), [], size)).rejects.toThrow(message);
+  });
+
+  it('fills the background only for MP4, which has no transparency', async () => {
+    flatten.mockResolvedValue(null);
+    await exportAnimationToVideo(heldTimeline(), [], size, undefined, 'doc', 'mp4').catch(() => {});
+    await exportAnimationToVideo(heldTimeline(), [], size, undefined, 'doc', 'webm').catch(() => {});
+    expect(flatten.mock.calls.map(([, options]) => options.fillWhiteBackground)).toEqual([true, false]);
+  });
+
+  it('reports the real size of the exported file', () => {
+    const big = { width: 4001, height: 2001 };
+    expect(getAnimationExportSize('png-zip', big)).toEqual(big);
+    expect(getAnimationExportSize('gif', big)).toEqual({ width: 1280, height: 640 });
+    expect(getAnimationExportSize('mp4', big)).toEqual({ width: 1920, height: 960 });
+    expect(getAnimationExportSize('webm', { width: 101, height: 77 })).toEqual({ width: 100, height: 76 });
+  });
+});
+
+describe('cel helpers', () => {
+  it('recognizes names given automatically', () => {
+    for (const name of ['Cel Frame 12', 'Celda del cuadro 3', 'セル 7']) {
+      expect(hasDefaultCelName(name)).toBe(true);
+    }
+    expect(hasDefaultCelName('Jump')).toBe(false);
+  });
+
+  it('knows when a stroke would land on a cel hidden on this frame', () => {
+    const layers = [{ id: 'a' }, { id: 'b' }, { id: 'line art' }];
+    const at = (currentFrame: number) => ({ ...heldTimeline(), currentFrame });
+    expect(isActiveLayerHiddenOnEmptyFrame(at(4), 'a', layers)).toBe(true);
+    expect(isActiveLayerHiddenOnEmptyFrame(at(4), 'line art', layers)).toBe(false);
+    expect(isActiveLayerHiddenOnEmptyFrame(at(3), 'b', layers)).toBe(false);
+  });
+});
+
+describe('video containers', () => {
+  it('points the MP4 sample table at the media data', async () => {
+    const file = await concat(
+      writeMp4({ width: 4, height: 2, fps: 12, avcC: new Uint8Array([1, 100, 0, 40]) }, samples)
+    );
+    const view = new DataView(file.buffer);
+    const box = (type: string) => indexOf(file, chars(type)) + 4;
+
+    expect(file[view.getUint32(box('stco') + 8)]).toBe(200);
+    expect(view.getUint32(box('stsz') + 8)).toBe(5);
+    expect([view.getUint32(box('stss') + 4), view.getUint32(box('stss') + 8), view.getUint32(box('stss') + 12)]).toEqual([2, 1, 4]);
+    // 5 frames at 12 fps
+    expect(view.getUint32(box('mdhd') + 16) / view.getUint32(box('mdhd') + 12)).toBeCloseTo(5 / 12);
+    expect(view.getUint32(box('mdat') - 8)).toBe(file.length - (box('mdat') - 8));
+  });
+
+  it('points the WebM cues at the clusters and marks alpha only when there is some', async () => {
+    const track = { width: 4, height: 2, fps: 12, codecId: 'V_VP9' as const };
+    const opaque = await concat(writeWebm(track, samples));
+    const view = new DataView(opaque.buffer);
+    const segmentStart = indexOf(opaque, [0x18, 0x53, 0x80, 0x67]) + 12;
+    const cueOffsets: number[] = [];
+    for (let i = indexOf(opaque, [0xf1, 0x01]); i >= 0; i = indexOf(opaque, [0xf1, 0x01], i + 1)) {
+      cueOffsets.push(Number(view.getBigUint64(i + 9)));
+    }
+    expect(cueOffsets).toHaveLength(2);
+    for (const offset of cueOffsets) {
+      expect(view.getUint32(segmentStart + offset)).toBe(0x1f43b675);
+    }
+    const alphaMode = [0x53, 0xc0];
+    expect(indexOf(opaque, alphaMode)).toBe(-1);
+    const withAlpha = samples.map((s) => ({ ...s, alpha: new Uint8Array([9]) }));
+    expect(indexOf(await concat(writeWebm(track, withAlpha)), alphaMode)).toBeGreaterThan(0);
+  });
+});

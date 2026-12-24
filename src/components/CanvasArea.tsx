@@ -1,5 +1,7 @@
 import React, { useState, useRef } from 'react';
-import { useDocumentStore, useUiStore, useWorkspaceStore } from '../stores';
+import { t } from '../i18n';
+import { useDocumentStore, useUiStore, useWorkspaceStore, uiStoreActions } from '../stores';
+import { isActiveLayerHiddenOnEmptyFrame } from '../utils/animationEngine';
 import { FloatingBrushPill } from './FloatingBrushPill';
 import { CanvasResizeMarqueeBackdrop } from './CanvasResizeOverlay';
 import {
@@ -293,6 +295,17 @@ export const CanvasArea: React.FC<CanvasAreaProps> = React.memo((props) => {
     onPointerUp,
     nativeCanvasActive: nativeActive,
     nativeStrokeOwned,
+    onNativeStrokeStart: () => {
+      if (
+        !useUiStore.getState().appSettings.autoCreateAnimationCels &&
+        animationTimeline &&
+        isActiveLayerHiddenOnEmptyFrame(animationTimeline, activeLayerId, layers)
+      ) {
+        uiStoreActions.showToast(
+          t('This frame is empty. Add a cel or select another layer to draw here')
+        );
+      }
+    },
     activeLayer,
     isMaskMode,
   });

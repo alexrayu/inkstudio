@@ -551,6 +551,26 @@ export const ES_MANGA_AND_3D: TranslationDictionary = {
   'Frame Rate: {fps} FPS': 'Velocidad de fotogramas: {fps} FPS',
   'Total Frames: {count}': 'Fotogramas totales: {count}',
   'Start Export': 'Iniciar la exportación',
+  'MP4 has no transparency: empty areas turn white':
+    'MP4 no admite transparencia: las zonas vacías quedan en blanco',
+  'Animation exported':
+    'Animación exportada',
+  'Could not render a frame of the animation':
+    'No se pudo generar un fotograma de la animación',
+  'The PNG sequence is larger than 4 GB. Export fewer frames at a time.':
+    'La secuencia PNG supera los 4 GB. Exporta menos fotogramas a la vez.',
+  'This system has no encoder for this video format. Try another one.':
+    'Este sistema no tiene codificador para este formato de vídeo. Prueba con otro.',
+  'New cel when drawing on an empty frame':
+    'Cel nuevo al dibujar en un fotograma vacío',
+  'None (Alt+C adds a cel)':
+    'Ninguno (Alt+C añade un cel)',
+  'This frame is empty. Add a cel or select another layer to draw here':
+    'Este fotograma está vacío. Añade un cel o selecciona otra capa para dibujar aquí',
+  'Cel name':
+    'Nombre del cel',
+  'Timeline zoom (Ctrl+wheel)':
+    'Zoom de la línea de tiempo (Ctrl+rueda)',
 
   // =========================================================================
   // Timelapse Studio, Watermark & Fullscreen Viewer

@@ -16,7 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { AnimationTimeline as TimelineData, LayerItem, AnimationExportFormat } from '../types/editor';
-import { useDocumentStore, useUiStore } from '../stores';
+import { useDocumentStore, useUiStore, uiStoreActions } from '../stores';
 import {
   AnimationCelInsertMode,
   AnimationCelSpan,
@@ -31,12 +31,16 @@ import {
   nudgeCelSpan,
   setCelSpanDuration,
   setCelSpansDuration,
+  hasDefaultCelName,
+  getAnimationExportSize,
   exportAnimationToGif,
   exportAnimationToApng,
   exportAnimationToVideo,
   exportAnimationToPngZip,
   saveAnimationBlob,
 } from '../utils/animationEngine';
+import { isVideoExportSupported } from '../utils/videoEncoder';
+import { useTimelineZoom } from '../hooks/useTimelineZoom';
 import { notifyOccludersDirty } from './focus/focusHudUtils';
 import { isImeComposing, useI18n } from '../i18n';
 import { displayLayerName } from '../hooks/layerManager/layerTreeOps';
@@ -56,6 +60,29 @@ interface CelActionsMenuState {
   left?: number;
 }
 
+interface CelRenameState {
+  layerId: string;
+  currentName: string;
+  left: number;
+}
+
+const CEL_MENU_WIDTH = 224;
+
+/** Ruler labels are at least this far apart, px */
+const MIN_RULER_LABEL_SPACING = 28;
+const RULER_LABEL_STEPS = [1, 5, 10, 25, 50, 100, 250, 500];
+
+/** Vertical line at the right edge of each of `count` equal columns, optionally with a center dot */
+function columnLines(count: number, color: string, dotColor?: string): React.CSSProperties {
+  const line = `linear-gradient(to left, ${color} 1px, transparent 1px)`;
+  return {
+    backgroundImage: dotColor
+      ? `radial-gradient(circle, ${dotColor} 1.5px, transparent 2px), ${line}`
+      : line,
+    backgroundSize: `${100 / count}% 100%`,
+  };
+}
+
 export interface AnimationTimelineProps {
   timeline: TimelineData;
   onChangeTimeline: (timeline: TimelineData) => void;
@@ -65,6 +92,7 @@ export interface AnimationTimelineProps {
   onCelAction?: (mode: AnimationCelInsertMode, targetFrame: number) => void;
   onDeleteCel: (frameIndex: number) => void;
   onSelectCelLayer?: (layerId: string) => void;
+  onRenameCel?: (layerId: string, name: string) => void;
   onClose?: () => void;
 }
 
@@ -77,6 +105,7 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
   onCelAction,
   onDeleteCel,
   onSelectCelLayer,
+  onRenameCel,
   onClose,
 }) => {
   const { t } = useI18n();
@@ -88,6 +117,14 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
   const [exportFormat, setExportFormat] = useState<AnimationExportFormat>('gif');
   const [isExporting, setIsExporting] = useState<boolean>(false);
   const [exportProgress, setExportProgress] = useState<string>('');
+  const [exportError, setExportError] = useState<string | null>(null);
+  const [unsupportedFormats, setUnsupportedFormats] = useState<AnimationExportFormat[]>([]);
+  const exportCancelledRef = useRef<boolean>(false);
+  const autoCreateCels = useUiStore((s) => s.appSettings.autoCreateAnimationCels);
+  const [celRename, setCelRename] = useState<CelRenameState | null>(null);
+  const celRenameInputRef = useRef<HTMLInputElement | null>(null);
+  const finishedCelRenameRef = useRef<CelRenameState | null>(null);
+  const [totalFramesDraft, setTotalFramesDraft] = useState<string | null>(null);
   const [dragPreview, setDragPreview] = useState<TimelineDragPreview | null>(null);
   const [durationDraft, setDurationDraft] = useState<string>('');
   const [selectedCelStarts, setSelectedCelStarts] = useState<number[]>([]);
@@ -116,8 +153,17 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
   const validLayerIdsRef = useRef<ReadonlySet<string>>(validLayerIds);
   validLayerIdsRef.current = validLayerIds;
   const layerNameById = useMemo(() => new Map(layers.map((l) => [l.id, displayLayerName(l.name)])), [layers, t]);
+  const renamedLayerIds = useMemo(
+    () => new Set(layers.filter((l) => !hasDefaultCelName(l.name)).map((l) => l.id)),
+    [layers]
+  );
 
   const displayTimeline = dragPreview ? dragPreview.previewTimeline : timeline;
+  const zoom = useTimelineZoom({
+    totalFrames: displayTimeline.totalFrames,
+    currentFrame: displayTimeline.currentFrame,
+    isPlaying,
+  });
   const celSpans = useMemo(
     () => getCelSpans(displayTimeline, validLayerIds),
     [displayTimeline, validLayerIds]
@@ -174,7 +220,42 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
 
   useEffect(() => {
     notifyOccludersDirty();
-  }, [showOnionSettings, Boolean(celActionsMenu), celActionsMenu?.anchor, celActionsMenu?.left]);
+  }, [
+    showOnionSettings,
+    Boolean(celActionsMenu),
+    celActionsMenu?.anchor,
+    celActionsMenu?.left,
+    celRename,
+  ]);
+
+  // The track keeps focus where it is on click, so the rename box can't rely on blur alone
+  useEffect(() => {
+    if (!celRename) return;
+    const input = celRenameInputRef.current;
+    input?.focus();
+    input?.select?.();
+    const handleOutside = (e: PointerEvent) => {
+      if (e.target !== celRenameInputRef.current) finishCelRenameRef.current(true);
+    };
+    window.addEventListener('pointerdown', handleOutside, true);
+    return () => window.removeEventListener('pointerdown', handleOutside, true);
+  }, [celRename]);
+
+  // Offer only the video formats this system can encode
+  useEffect(() => {
+    if (!showExportModal) return;
+    let active = true;
+    void Promise.all(
+      (['webm', 'mp4'] as const).map(async (format) =>
+        (await isVideoExportSupported(format)) ? [] : [format]
+      )
+    ).then((missing) => {
+      if (active) setUnsupportedFormats(missing.flat());
+    });
+    return () => {
+      active = false;
+    };
+  }, [showExportModal]);
 
   // Close cel actions popover/context menu on outside click or Escape
   useEffect(() => {
@@ -258,6 +339,7 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
     setIsPlaying(false);
     setSelectedCelStarts([]);
     setCelActionsMenu(null);
+    setCelRename(null);
   }, [activeDocumentId]);
 
   // Playback timer loop
@@ -754,6 +836,33 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
     window.addEventListener('keydown', onKeyDown, true);
   };
 
+  /** Horizontal position of a popup opened at the pointer, kept inside the timeline */
+  const popupLeft = (clientX: number): number => {
+    const rootRect = timelineRootRef.current?.getBoundingClientRect();
+    if (!rootRect) return 12;
+    const maxLeft = Math.max(8, rootRect.width - CEL_MENU_WIDTH - 8);
+    return Math.max(8, Math.min(maxLeft, Math.round(clientX - rootRect.left)));
+  };
+
+  const startCelRename = (layerId: string, left: number) => {
+    if (!onRenameCel) return;
+    setCelActionsMenu(null);
+    setCelRename({ layerId, currentName: layerNameById.get(layerId) ?? '', left });
+  };
+
+  const finishCelRename = (save: boolean) => {
+    // Enter, a click outside and the blur that follows can all end the same rename
+    if (!celRename || finishedCelRenameRef.current === celRename) return;
+    finishedCelRenameRef.current = celRename;
+    const name = celRenameInputRef.current?.value.trim() ?? '';
+    setCelRename(null);
+    if (save && name && name !== celRename.currentName) {
+      onRenameCel?.(celRename.layerId, name);
+    }
+  };
+  const finishCelRenameRef = useRef(finishCelRename);
+  finishCelRenameRef.current = finishCelRename;
+
   const handleCelContextMenu = (
     e: React.MouseEvent<HTMLDivElement>,
     span: AnimationCelSpan
@@ -761,17 +870,10 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
     e.preventDefault();
     e.stopPropagation();
     setShowOnionSettings(false);
-    const rootRect = timelineRootRef.current?.getBoundingClientRect();
-    const menuWidth = 224;
-    let left = 12;
-    if (rootRect) {
-      const relX = e.clientX - rootRect.left;
-      left = Math.max(8, Math.min(Math.max(8, rootRect.width - menuWidth - 8), Math.round(relX)));
-    }
     setCelActionsMenu({
       targetFrame: span.startFrame,
       anchor: 'context',
-      left,
+      left: popupLeft(e.clientX),
     });
   };
 
@@ -908,13 +1010,36 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [timeline, onChangeTimeline, handleNudgeActiveCel, celActionsMenu]);
 
+  const applyTotalFrames = (raw: string) => {
+    const parsed = parseInt(raw, 10);
+    setTotalFramesDraft(null);
+    if (!Number.isFinite(parsed)) return;
+    const nextTotal = Math.max(2, Math.min(MAX_ANIMATION_FRAMES, parsed));
+    if (nextTotal === timeline.totalFrames) return;
+    onChangeTimeline({
+      ...timeline,
+      totalFrames: nextTotal,
+      currentFrame: Math.min(timeline.currentFrame, nextTotal - 1),
+    });
+  };
+
+  // Closing the dialog during an export stops it
+  const closeExportModal = () => {
+    exportCancelledRef.current = true;
+    setShowExportModal(false);
+    setExportError(null);
+  };
+
   // Export Action
   const handleExport = async () => {
+    exportCancelledRef.current = false;
+    setExportError(null);
     setIsExporting(true);
     setExportProgress(t('Encoding frames...'));
 
     try {
       const onProgress = (current: number, total: number) => {
+        if (exportCancelledRef.current) throw new Error('Export cancelled');
         setExportProgress(t('Rendering {current}/{total}...', { current, total }));
       };
 
@@ -928,20 +1053,31 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
         blob = await exportAnimationToApng(timeline, layers, dimensions, onProgress, activeDocumentId);
         filename += '.png';
       } else if (exportFormat === 'webm' || exportFormat === 'mp4') {
-        blob = await exportAnimationToVideo(timeline, layers, dimensions, onProgress, activeDocumentId);
-        filename += exportFormat === 'mp4' ? '.mp4' : '.webm';
+        blob = await exportAnimationToVideo(
+          timeline,
+          layers,
+          dimensions,
+          onProgress,
+          activeDocumentId,
+          exportFormat
+        );
+        filename += `.${exportFormat}`;
       } else {
         blob = await exportAnimationToPngZip(timeline, layers, dimensions, onProgress, activeDocumentId);
         filename += '.zip';
       }
 
+      if (exportCancelledRef.current) return;
       const saveRes = await saveAnimationBlob(blob, filename);
       if (saveRes.canceled) {
         return;
       }
       setShowExportModal(false);
+      uiStoreActions.showToast(t('Animation exported'));
     } catch (err) {
+      if (exportCancelledRef.current) return;
       console.error('[Animation Export Failed]:', err);
+      setExportError(err instanceof Error && err.message ? err.message : String(err));
     } finally {
       setIsExporting(false);
       setExportProgress('');
@@ -957,10 +1093,20 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
       ) ?? null
     : null;
 
+  const frameWidth = zoom.frameWidth;
+  const rulerStep =
+    RULER_LABEL_STEPS.find((step) => step * frameWidth >= MIN_RULER_LABEL_SPACING) ?? 1000;
+  const rulerFrames: number[] = [];
+  for (let f = zoom.firstVisibleFrame; f < zoom.lastVisibleFrame; f++) {
+    if (rulerStep === 1 || f === 0 || (f + 1) % rulerStep === 0) rulerFrames.push(f);
+  }
+  const exportSize = getAnimationExportSize(exportFormat, dimensions);
+
   const canDecreaseSelectedCels = selectedSpans.some((s) => s.duration > 1);
 
   const renderCelActionsMenuItems = () => {
-    if (!menuAvailability) return null;
+    if (!menuAvailability || !celActionsMenu) return null;
+    const menuSpan = getCelSpanAtFrame(timeline, celActionsMenu.targetFrame, validLayerIds);
     const menuRowCls =
       'w-full px-3 py-1.5 text-left text-[11px] font-medium transition-colors text-ui-primary hover:bg-ui-control-hover disabled:text-ui-muted disabled:opacity-40 disabled:hover:bg-transparent disabled:cursor-not-allowed cursor-pointer';
     return (
@@ -1020,6 +1166,27 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
         >
           {t('Duplicate split at current frame')}
         </button>
+        {onRenameCel && (
+          <>
+            <div className="my-0.5 border-t border-ui-subtle" />
+            <button
+              type="button"
+              data-testid="animation-cel-action-rename"
+              disabled={!menuSpan}
+              onClick={() =>
+                menuSpan &&
+                startCelRename(
+                  menuSpan.layerId,
+                  celActionsMenu?.left ??
+                    popupLeft(celActionsWrapRef.current?.getBoundingClientRect().left ?? 0)
+                )
+              }
+              className={menuRowCls}
+            >
+              {t('Rename')}
+            </button>
+          </>
+        )}
       </>
     );
   };
@@ -1176,6 +1343,21 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
                 className="absolute bottom-full mb-2 right-0 w-56 bg-ui-elevated border border-ui-default rounded-ui-md py-1 shadow-ui-popover z-50 flex flex-col"
               >
                 {renderCelActionsMenuItems()}
+                <div className="my-0.5 border-t border-ui-subtle" />
+                <label className="px-3 py-1.5 flex items-center gap-2 text-[11px] font-medium text-ui-primary hover:bg-ui-control-hover cursor-pointer">
+                  <input
+                    type="checkbox"
+                    data-testid="animation-auto-create-cels"
+                    checked={autoCreateCels}
+                    onChange={(e) =>
+                      uiStoreActions.updateAppSettings({
+                        ...useUiStore.getState().appSettings,
+                        autoCreateAnimationCels: e.target.checked,
+                      })
+                    }
+                  />
+                  <span>{t('New cel when drawing on an empty frame')}</span>
+                </label>
               </div>
             )}
           </div>
@@ -1396,23 +1578,23 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
               type="number"
               min="2"
               max={MAX_ANIMATION_FRAMES}
-              value={timeline.totalFrames}
+              data-testid="animation-total-frames-input"
+              value={totalFramesDraft ?? timeline.totalFrames}
               onChange={(e) => {
-                const nextTotal = Math.max(
-                  2,
-                  Math.min(MAX_ANIMATION_FRAMES, parseInt(e.target.value, 10) || 24)
-                );
-                onChangeTimeline({
-                  ...timeline,
-                  totalFrames: nextTotal,
-                  currentFrame: Math.min(timeline.currentFrame, nextTotal - 1),
-                });
+                // Arrow buttons apply at once; a typed number only when it is complete
+                const step = Math.abs(parseInt(e.target.value, 10) - timeline.totalFrames);
+                if (step === 1) applyTotalFrames(e.target.value);
+                else setTotalFramesDraft(e.target.value);
+              }}
+              onBlur={() => {
+                if (totalFramesDraft !== null) applyTotalFrames(totalFramesDraft);
               }}
               onKeyDown={(e) => {
                 e.stopPropagation();
                 if (isImeComposing(e)) return;
+                if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
               }}
-              className="w-10 bg-transparent font-ui-mono tabular-nums text-ui-primary text-center text-[11px] outline-none"
+              className="w-12 bg-transparent font-ui-mono tabular-nums text-ui-primary text-center text-[11px] outline-none"
             />
           </div>
 
@@ -1442,11 +1624,15 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
 
       {/* 2. Interactive Scrubber & Rearrangeable Cel Timeline Track */}
       <div className="px-3 py-2 flex flex-col space-y-1.5 bg-ui-void">
-        <div className="overflow-x-auto rounded-ui-sm border border-ui-default bg-ui-input">
+        <div
+          ref={zoom.viewportRef}
+          onScroll={zoom.onScroll}
+          className="overflow-x-auto rounded-ui-sm border border-ui-default bg-ui-input"
+        >
           <div
             ref={scrubberRef}
             style={{
-              minWidth: `${displayTimeline.totalFrames * 30}px`,
+              minWidth: `${zoom.trackMinWidth}px`,
               width: '100%',
             }}
             className="relative h-[62px] overflow-hidden flex flex-col justify-between"
@@ -1455,15 +1641,18 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
             <div
               data-testid="animation-frame-ruler"
               onPointerDown={handleRulerPointerDown}
-              className="relative h-5 border-b border-ui-subtle bg-ui-header flex items-center shrink-0 cursor-pointer"
+              className="relative h-5 border-b border-ui-subtle bg-ui-header shrink-0 cursor-pointer"
             >
-              {Array.from({ length: displayTimeline.totalFrames }).map((_, f) => (
+              {rulerFrames.map((f) => (
                 <div
                   key={f}
                   style={{
-                    width: `${100 / displayTimeline.totalFrames}%`,
+                    left: `${(f / displayTimeline.totalFrames) * 100}%`,
+                    width: rulerStep === 1 ? `${100 / displayTimeline.totalFrames}%` : undefined,
                   }}
-                  className={`h-full border-r border-ui-subtle flex items-center justify-center text-[9px] font-ui-mono tabular-nums select-none ${
+                  className={`absolute inset-y-0 border-ui-subtle flex items-center text-[9px] font-ui-mono tabular-nums select-none ${
+                    rulerStep === 1 ? 'border-r justify-center' : 'border-l pl-0.5'
+                  } ${
                     f === 0 || (f + 1) % 5 === 0
                       ? 'text-ui-primary font-semibold'
                       : 'text-ui-muted text-[8px]'
@@ -1478,30 +1667,41 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
             <div
               data-testid="animation-cel-track"
               onPointerDown={handleTrackPointerDown}
-              className={`relative h-[42px] flex items-center shrink-0 ${
+              style={
+                frameWidth >= 6
+                  ? columnLines(
+                      displayTimeline.totalFrames,
+                      'var(--ui-border-subtle)',
+                      frameWidth >= 16 ? 'var(--ui-text-disabled)' : undefined
+                    )
+                  : undefined
+              }
+              className={`relative h-[42px] shrink-0 ${
                 isDragSelectMode ? 'cursor-crosshair' : 'cursor-pointer'
               }`}
             >
-              {/* Empty Frame Grid Slots */}
-              {Array.from({ length: displayTimeline.totalFrames }).map((_, f) => {
-                const isCurrent = displayTimeline.currentFrame === f;
-                return (
-                  <div
-                    key={f}
-                    style={{
-                      width: `${100 / displayTimeline.totalFrames}%`,
-                    }}
-                    className={`h-full border-r border-ui-subtle flex items-center justify-center transition-colors ${
-                      isCurrent ? 'bg-ui-accent-subtle/60' : ''
-                    }`}
-                  >
-                    <div className="w-1 h-1 rounded-full bg-ui-disabled" />
-                  </div>
-                );
-              })}
+              {/* Current Frame Highlight */}
+              <div
+                className="absolute inset-y-0 bg-ui-accent-subtle/60 pointer-events-none"
+                style={{
+                  left: `${(displayTimeline.currentFrame / displayTimeline.totalFrames) * 100}%`,
+                  width: `${100 / displayTimeline.totalFrames}%`,
+                }}
+              />
 
               {/* Contiguous Cel Span Blocks (draggable to rearrange, right-edge resizable, Shift/Select-mode drag-selectable, right-click to split/duplicate) */}
               {celSpans.map((span) => {
+                if (
+                  span.startFrame >= zoom.lastVisibleFrame ||
+                  span.startFrame + span.duration <= zoom.firstVisibleFrame
+                ) {
+                  return null;
+                }
+                const spanWidth = span.duration * frameWidth;
+                // Little room: a name the user gave matters more than the frame count
+                const isNarrow = spanWidth < 84;
+                const showName = !isNarrow || renamedLayerIds.has(span.layerId);
+                const showCount = !isNarrow || !showName || (span.duration > 1 && spanWidth >= 56);
                 const isCurrentSpan =
                   displayTimeline.currentFrame >= span.startFrame &&
                   displayTimeline.currentFrame < span.startFrame + span.duration;
@@ -1543,9 +1743,12 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
                       width: `${(span.duration / displayTimeline.totalFrames) * 100}%`,
                     }}
                     onPointerDown={(e) => handleCelBodyPointerDown(e, span)}
+                    onDoubleClick={(e) => startCelRename(span.layerId, popupLeft(e.clientX))}
                     onContextMenu={(e) => handleCelContextMenu(e, span)}
                     title={tooltip}
-                    className={`group absolute top-1 bottom-1 px-0.5 z-10 select-none ${
+                    className={`group absolute top-1 bottom-1 z-10 select-none ${
+                      spanWidth >= 12 ? 'px-0.5' : ''
+                    } ${
                       isDragSelectMode
                         ? 'cursor-crosshair'
                         : isBeingDragged
@@ -1554,7 +1757,9 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
                     }`}
                   >
                     <div
-                      className={`relative w-full h-full rounded-ui-xs flex items-center justify-between overflow-hidden px-1 pr-2 transition-colors border ${
+                      className={`relative w-full h-full rounded-ui-xs flex items-center justify-between overflow-hidden transition-colors border ${
+                        spanWidth >= 16 ? 'pl-1 pr-2' : ''
+                      } ${
                         isCurrentSpan
                           ? 'bg-ui-accent text-ui-accent-contrast border-transparent font-semibold shadow-sm'
                           : isSelectedSpan
@@ -1567,71 +1772,72 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
                       } ${isBeingDragged ? 'ring-2 ring-ui-accent-border brightness-110' : ''}`}
                     >
                       {/* Subtle internal frame-boundary ticks for multi-frame held cels */}
-                      {span.duration > 1 &&
-                        Array.from({ length: span.duration - 1 }).map((_, idx) => (
-                          <div
-                            key={idx}
-                            style={{ left: `${((idx + 1) / span.duration) * 100}%` }}
-                            className={`absolute top-1 bottom-1 w-px pointer-events-none ${
-                              isCurrentSpan ? 'bg-current opacity-20' : 'bg-ui-subtle opacity-80'
-                            }`}
-                          />
-                        ))}
+                      {span.duration > 1 && frameWidth >= 6 && (
+                        <div
+                          style={columnLines(span.duration, 'currentColor')}
+                          className={`absolute inset-x-0 top-1 bottom-1 pointer-events-none ${
+                            isCurrentSpan ? 'opacity-20' : 'opacity-10'
+                          }`}
+                        />
+                      )}
 
-                      {/* Drawing Label + Per-Cel Frame Count Badge */}
-                      {span.duration >= 2 ? (
-                        <>
-                          <div className="flex items-center gap-0.5 min-w-0 relative z-[1]">
-                            <GripVertical className="w-2.5 h-2.5 opacity-50 shrink-0" />
-                            <span className="text-[9px] truncate leading-none">
-                              {layerName}
-                            </span>
-                          </div>
+                      {/* Drawing Label + Per-Cel Frame Count Badge (as much as fits) */}
+                      {spanWidth >= 16 && showName && (
+                        <div className="flex items-center gap-0.5 min-w-0 relative z-[1]">
+                          {!isNarrow && <GripVertical className="w-2.5 h-2.5 opacity-50 shrink-0" />}
                           <span
-                            data-testid={`animation-cel-frame-count-${span.startFrame}`}
-                            className={`relative z-[1] shrink-0 ml-1 px-1 py-0.5 rounded-ui-xs font-ui-mono tabular-nums text-[9px] leading-none ${
-                              isCurrentSpan
-                                ? 'bg-black/20 text-current'
-                                : 'bg-ui-input text-ui-secondary border border-ui-subtle'
-                            }`}
+                            data-testid={`animation-cel-name-${span.startFrame}`}
+                            className="text-[9px] truncate leading-none"
                           >
-                            {span.duration}f
+                            {layerName}
                           </span>
-                        </>
-                      ) : (
+                        </div>
+                      )}
+                      {spanWidth >= 16 && showCount && (
                         <span
                           data-testid={`animation-cel-frame-count-${span.startFrame}`}
-                          className="relative z-[1] w-full text-center font-ui-mono tabular-nums text-[9px] leading-none truncate"
+                          className={`relative z-[1] font-ui-mono tabular-nums text-[9px] leading-none ${
+                            showName
+                              ? `shrink-0 ml-1 px-1 py-0.5 rounded-ui-xs ${
+                                  isCurrentSpan
+                                    ? 'bg-black/20 text-current'
+                                    : 'bg-ui-input text-ui-secondary border border-ui-subtle'
+                                }`
+                              : 'w-full text-center truncate'
+                          }`}
                         >
                           {span.duration}f
                         </span>
                       )}
 
                       {/* Right-edge Resize Handle for adjusting this cel's frame count (or all selected cels together) */}
-                      <div
-                        data-testid={`animation-cel-resize-handle-${span.startFrame}`}
-                        onPointerDown={(e) => handleCelResizePointerDown(e, span)}
-                        title={
-                          isMultiSelected && isSelectedSpan
-                            ? t('Drag edge to adjust frame count of all {count} selected cels', {
-                                count: selectedSpans.length,
-                              })
-                            : t('Drag edge to adjust frame count')
-                        }
-                        className={`absolute top-0 bottom-0 right-0 w-2 z-[2] cursor-ew-resize flex items-center justify-center ${
-                          isCurrentSpan
-                            ? 'hover:bg-black/20'
-                            : 'hover:bg-ui-accent/25'
-                        }`}
-                      >
+                      {spanWidth >= 16 && (
                         <div
-                          className={`w-[2px] h-3.5 rounded-full transition-opacity ${
+                          data-testid={`animation-cel-resize-handle-${span.startFrame}`}
+                          onDoubleClick={(e) => e.stopPropagation()}
+                          onPointerDown={(e) => handleCelResizePointerDown(e, span)}
+                          title={
+                            isMultiSelected && isSelectedSpan
+                              ? t('Drag edge to adjust frame count of all {count} selected cels', {
+                                  count: selectedSpans.length,
+                                })
+                              : t('Drag edge to adjust frame count')
+                          }
+                          className={`absolute top-0 bottom-0 right-0 w-2 z-[2] cursor-ew-resize flex items-center justify-center ${
                             isCurrentSpan
-                              ? 'bg-current opacity-40 group-hover:opacity-90'
-                              : 'bg-ui-muted opacity-40 group-hover:opacity-100'
+                              ? 'hover:bg-black/20'
+                              : 'hover:bg-ui-accent/25'
                           }`}
-                        />
-                      </div>
+                        >
+                          <div
+                            className={`w-[2px] h-3.5 rounded-full transition-opacity ${
+                              isCurrentSpan
+                                ? 'bg-current opacity-40 group-hover:opacity-90'
+                                : 'bg-ui-muted opacity-40 group-hover:opacity-100'
+                            }`}
+                          />
+                        </div>
+                      )}
                     </div>
                   </div>
                 );
@@ -1679,6 +1885,31 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
             className="absolute bottom-[78px] w-56 bg-ui-elevated border border-ui-default rounded-ui-md py-1 shadow-ui-popover z-50 flex flex-col"
           >
             {renderCelActionsMenuItems()}
+          </div>
+        )}
+
+        {celRename && (
+          <div
+            data-native-occluder="true"
+            style={{ left: `${celRename.left}px` }}
+            className="absolute bottom-[78px] w-56 bg-ui-elevated border border-ui-default rounded-ui-md p-1.5 shadow-ui-popover z-50"
+          >
+            <input
+              ref={celRenameInputRef}
+              type="text"
+              data-testid="animation-cel-rename-input"
+              aria-label={t('Cel name')}
+              defaultValue={celRename.currentName}
+              maxLength={120}
+              onBlur={() => finishCelRename(true)}
+              onKeyDown={(e) => {
+                e.stopPropagation();
+                if (isImeComposing(e)) return;
+                if (e.key === 'Enter') finishCelRename(true);
+                else if (e.key === 'Escape') finishCelRename(false);
+              }}
+              className="w-full bg-ui-input border border-ui-subtle rounded-ui-sm px-2 py-1 text-[11px] text-ui-primary outline-none focus:border-ui-accent-border"
+            />
           </div>
         )}
 
@@ -1773,11 +2004,13 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
                   {t('Active Cel:')}{' '}
                   {currentCelLayer ? (
                     <span className="text-ui-accent font-medium font-ui-mono">
-                      {currentCelLayer.name}
+                      {displayLayerName(currentCelLayer.name)}
                     </span>
                   ) : (
                     <span className="text-ui-muted italic">
-                      {t('None (Drawing creates new frame cel)')}
+                      {autoCreateCels
+                        ? t('None (Drawing creates new frame cel)')
+                        : t('None (Alt+C adds a cel)')}
                     </span>
                   )}
                 </span>
@@ -1930,6 +2163,41 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
                 <span>{t('Alt+Space: Play/Pause')}</span>
               </>
             )}
+            <div
+              className="flex items-center gap-0.5 bg-ui-input border border-ui-subtle rounded-ui-sm px-1 py-0.5"
+              title={t('Timeline zoom (Ctrl+wheel)')}
+            >
+              <button
+                type="button"
+                data-testid="animation-timeline-zoom-out"
+                aria-label={t('Zoom Out')}
+                disabled={!zoom.canZoomOut}
+                onClick={() => zoom.zoomBy(1 / 1.5)}
+                className="w-4 h-4 rounded-ui-xs flex items-center justify-center text-ui-secondary hover:text-ui-primary hover:bg-ui-control-hover disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer transition-colors"
+              >
+                <Minus className="w-2.5 h-2.5" />
+              </button>
+              <input
+                type="range"
+                min="0"
+                max="1"
+                step="0.01"
+                aria-label={t('Timeline zoom (Ctrl+wheel)')}
+                value={zoom.zoomPosition}
+                onChange={(e) => zoom.setZoomPosition(parseFloat(e.target.value))}
+                className="w-20"
+              />
+              <button
+                type="button"
+                data-testid="animation-timeline-zoom-in"
+                aria-label={t('Zoom In')}
+                disabled={!zoom.canZoomIn}
+                onClick={() => zoom.zoomBy(1.5)}
+                className="w-4 h-4 rounded-ui-xs flex items-center justify-center text-ui-secondary hover:text-ui-primary hover:bg-ui-control-hover disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer transition-colors"
+              >
+                <Plus className="w-2.5 h-2.5" />
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -1942,9 +2210,9 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
           className="fixed inset-0 z-50 bg-ui-overlay flex items-center justify-center"
           onKeyDown={(e) => {
             if (isImeComposing(e)) return;
-            if (e.key === 'Escape' && !isExporting) {
+            if (e.key === 'Escape') {
               e.preventDefault();
-              setShowExportModal(false);
+              closeExportModal();
             }
           }}
         >
@@ -1953,8 +2221,8 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
               <span className="text-xs font-medium text-ui-primary">{t('Export Animation')}</span>
               <button
                 type="button"
-                onClick={() => setShowExportModal(false)}
-                aria-label={t('Close')}
+                onClick={closeExportModal}
+                aria-label={isExporting ? t('Cancel') : t('Close')}
                 className="p-1 text-ui-icon-muted hover:text-ui-primary hover:bg-ui-control-hover rounded-ui-xs transition-colors cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
@@ -1968,6 +2236,7 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
                   [
                     ['gif', 'Animated GIF'],
                     ['apng', 'Animated PNG'],
+                    ['mp4', 'MP4 Video'],
                     ['webm', 'WebM Video'],
                     ['png-zip', 'PNG Sequence (.zip)'],
                   ] as Array<[AnimationExportFormat, string]>
@@ -1975,8 +2244,17 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
                   <button
                     key={fmt}
                     type="button"
-                    onClick={() => setExportFormat(fmt)}
-                    className={`py-1.5 px-2.5 rounded-ui-sm text-left border transition-colors cursor-pointer ${
+                    disabled={isExporting || unsupportedFormats.includes(fmt)}
+                    title={
+                      unsupportedFormats.includes(fmt)
+                        ? t('This system has no encoder for this video format. Try another one.')
+                        : undefined
+                    }
+                    onClick={() => {
+                      setExportFormat(fmt);
+                      setExportError(null);
+                    }}
+                    className={`py-1.5 px-2.5 rounded-ui-sm text-left border transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                       exportFormat === fmt
                         ? 'bg-ui-accent-subtle border-ui-accent-border text-ui-accent font-medium'
                         : 'bg-ui-input border-ui-subtle text-ui-secondary hover:text-ui-primary hover:bg-ui-control-hover'
@@ -1991,13 +2269,24 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
             <div className="text-[11px] text-ui-secondary space-y-1 bg-ui-input p-2.5 rounded-ui-sm border border-ui-subtle font-ui-mono tabular-nums">
               <div>
                 {t('Resolution: {width} × {height} px', {
-                  width: dimensions.width,
-                  height: dimensions.height,
+                  width: exportSize.width,
+                  height: exportSize.height,
                 })}
               </div>
               <div>{t('Frame Rate: {fps} FPS', { fps: timeline.fps })}</div>
               <div>{t('Total Frames: {count}', { count: timeline.totalFrames })}</div>
+              {exportFormat === 'mp4' && <div>{t('MP4 has no transparency: empty areas turn white')}</div>}
             </div>
+
+            {exportError && (
+              <div
+                role="alert"
+                data-testid="animation-export-error"
+                className="text-[11px] text-ui-danger bg-ui-danger/10 border border-ui-danger/30 rounded-ui-sm p-2.5 break-words select-text"
+              >
+                {t('Export failed')}: {exportError}
+              </div>
+            )}
 
             <button
               type="button"

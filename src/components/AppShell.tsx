@@ -38,6 +38,7 @@ import {
   ExternalFileDropTarget,
 } from '../utils/fileDropImport';
 import { HalftoneDotShape } from '../utils/screentoneEngine';
+import type { AnimationCelInsertMode } from '../utils/animationEngine';
 import { applyInterfaceScale, DEFAULT_INTERFACE_SCALE, getEffectivePhysicalDpr } from '../utils/interfaceScale';
 import { LinuxWindowIntegration } from './LinuxWindowIntegration';
 import { MacNativeMenuSync } from './MacNativeMenuSync';
@@ -221,8 +222,10 @@ interface CanvasAreaContainerProps {
   animationTimeline: AnimationTimeline | null;
   onUpdateAnimationTimeline: (timeline: AnimationTimeline | null) => void;
   onAddAnimationCel: (frameIndex: number) => void;
+  onAnimationCelAction: (mode: AnimationCelInsertMode, targetFrame: number) => void;
   onDeleteAnimationCel: (frameIndex: number) => void;
   onSelectCelLayer: (layerId: string) => void;
+  onRenameCelLayer: (layerId: string, name: string) => void;
   isExternalFileDropActive?: boolean;
   externalFileDropKind?: ExternalFileDropPayloadKind;
   onApplyResizeCanvas?: (options: ResizeCanvasOptions) => void;
@@ -430,8 +433,10 @@ const CanvasAreaContainer: React.FC<CanvasAreaContainerProps> = React.memo((prop
       animationTimeline={props.animationTimeline}
       onUpdateAnimationTimeline={props.onUpdateAnimationTimeline}
       onAddAnimationCel={props.onAddAnimationCel}
+      onAnimationCelAction={props.onAnimationCelAction}
       onDeleteAnimationCel={props.onDeleteAnimationCel}
       onSelectCelLayer={props.onSelectCelLayer}
+      onRenameCelLayer={props.onRenameCelLayer}
       softProofSettings={softProofSettings}
       valueCheckEnabled={valueCheckEnabled}
       isExternalFileDropActive={props.isExternalFileDropActive}

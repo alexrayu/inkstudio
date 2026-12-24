@@ -2,6 +2,7 @@ import React, { act, useState } from 'react';
 import { createRoot, Root } from 'react-dom/client';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { AnimationTimeline } from '../AnimationTimeline';
+import { uiStoreActions, useUiStore } from '../../stores';
 import { AnimationTimeline as TimelineData, LayerItem } from '../../types/editor';
 import {
   AnimationCelInsertMode,
@@ -372,6 +373,7 @@ describe('AnimationTimeline UI — Cel Rearrangement & Individual Frame Counts',
     makeLayer('pose-1', 'Pose 1'),
     makeLayer('pose-2', 'Pose 2'),
     makeLayer('pose-3', 'Pose 3'),
+    makeLayer('auto-named', 'Cel Frame 8'),
   ];
 
   function createHarness(
@@ -380,6 +382,7 @@ describe('AnimationTimeline UI — Cel Rearrangement & Individual Frame Counts',
     handlers?: {
       onAddCel?: (frameIndex: number) => void;
       onCelAction?: (mode: AnimationCelInsertMode, targetFrame: number) => void;
+      onRenameCel?: (layerId: string, name: string) => void;
     }
   ) {
     let latest = initial;
@@ -399,6 +402,7 @@ describe('AnimationTimeline UI — Cel Rearrangement & Individual Frame Counts',
           onAddCel={handlers?.onAddCel ?? (() => {})}
           onCelAction={handlers?.onCelAction}
           onDeleteCel={() => {}}
+          onRenameCel={handlers?.onRenameCel}
         />
       );
     };
@@ -423,7 +427,8 @@ describe('AnimationTimeline UI — Cel Rearrangement & Individual Frame Counts',
     // Individual cel blocks render their own frame counts
     expect(dom.container.findByTestId('animation-cel-frame-count-0')?.textContent).toBe('3f');
     expect(dom.container.findByTestId('animation-cel-frame-count-3')?.textContent).toBe('2f');
-    expect(dom.container.findByTestId('animation-cel-frame-count-5')?.textContent).toBe('1f');
+    // A single frame has room for one label: the name if the user gave one, else the count
+    expect(dom.container.findByTestId('animation-cel-name-5')?.textContent).toBe('Pose 3');
 
     // Increase Pose 1 frame count via '+' button (3f -> 4f, rippling Pose 2 & Pose 3 right)
     const incBtn = dom.container.findByTestId('animation-cel-duration-inc');
@@ -819,5 +824,104 @@ describe('AnimationTimeline UI — Cel Rearrangement & Individual Frame Counts',
       { startFrame: 1, duration: 1, layerId: 'pose-2', celIndex: 2 },
       { startFrame: 2, duration: 4, layerId: 'pose-3', celIndex: 3 },
     ]);
+  });
+
+  async function mount(element: React.ReactElement) {
+    await act(async () => {
+      root = createRoot(dom.container as unknown as Element);
+      root.render(element);
+      await Promise.resolve();
+    });
+  }
+
+  it('renames a cel on double-click: Enter saves once, Escape and an unchanged name do nothing', async () => {
+    const onRenameCel = vi.fn();
+    let initial = { ...createDefaultAnimationTimeline(), totalFrames: 24 };
+    initial = setFrameCel(setFrameCel(initial, 3, 'pose-2'), 7, 'auto-named');
+    const { Harness } = createHarness(initial, undefined, { onRenameCel });
+    await mount(<Harness />);
+    expect(dom.container.findByTestId('animation-cel-name-3')?.textContent).toBe('Pose 2');
+    expect(dom.container.findByTestId('animation-cel-frame-count-7')?.textContent).toBe('1f');
+
+    const openWith = (value: string) => {
+      act(() => {
+        invokeReactProp(dom.container.findByTestId('animation-cel-span-3'), 'onDoubleClick', {
+          clientX: 100,
+        });
+      });
+      const input = dom.container.findByTestId('animation-cel-rename-input')!;
+      input.value = value;
+      return input;
+    };
+    const press = (input: MiniEl, key: string) =>
+      act(() => {
+        invokeReactProp(input, 'onKeyDown', { key, stopPropagation: vi.fn() });
+      });
+
+    press(openWith('Jump'), 'Escape');
+    expect(dom.container.findByTestId('animation-cel-rename-input')).toBeNull();
+    press(openWith('Pose 2'), 'Enter');
+    press(openWith('   '), 'Enter');
+    expect(onRenameCel).not.toHaveBeenCalled();
+
+    const input = openWith('  Jump  ');
+    act(() => {
+      const blur = getReactProps(input).onBlur as () => void;
+      invokeReactProp(input, 'onKeyDown', { key: 'Enter', stopPropagation: vi.fn() });
+      blur();
+    });
+    expect(onRenameCel.mock.calls).toEqual([['pose-2', 'Jump']]);
+  });
+
+  it('draws only the visible part of a long timeline', async () => {
+    let initial: TimelineData = { ...createDefaultAnimationTimeline(), totalFrames: 3600 };
+    initial = setFrameCel(setFrameCel(initial, 2, 'pose-1'), 3000, 'pose-2');
+    const { Harness } = createHarness(initial);
+    await mount(<Harness />);
+
+    expect(dom.container.findByTestId('animation-cel-span-2')).not.toBeNull();
+    expect(dom.container.findByTestId('animation-cel-span-3000')).toBeNull();
+    expect(dom.container.findByTestId('animation-frame-ruler')!.childNodes.length).toBeLessThan(200);
+  });
+
+  it('applies a typed frame total only when it is complete', async () => {
+    const initial = { ...createDefaultAnimationTimeline(), totalFrames: 24, currentFrame: 20 };
+    const { Harness, getLatest } = createHarness(initial);
+    await mount(<Harness />);
+
+    const input = () => dom.container.findByTestId('animation-total-frames-input');
+    const type = (value: string) =>
+      act(() => {
+        invokeReactProp(input(), 'onChange', { target: { value } });
+      });
+    type('1');
+    type('12');
+    type('120');
+    expect(getLatest()).toMatchObject({ totalFrames: 24, currentFrame: 20 });
+    act(() => {
+      invokeReactProp(input(), 'onBlur');
+    });
+    expect(getLatest()).toMatchObject({ totalFrames: 120, currentFrame: 20 });
+    type('121');
+    expect(getLatest().totalFrames).toBe(121);
+  });
+
+  it('switches automatic cels off from the Add Cel menu', async () => {
+    const before = useUiStore.getState().appSettings;
+    const { Harness } = createHarness(createDefaultAnimationTimeline());
+    await mount(<Harness />);
+    try {
+      act(() => {
+        invokeReactProp(dom.container.findByTestId('animation-cel-actions-btn'), 'onClick');
+      });
+      act(() => {
+        invokeReactProp(dom.container.findByTestId('animation-auto-create-cels'), 'onChange', {
+          target: { checked: false },
+        });
+      });
+      expect(useUiStore.getState().appSettings.autoCreateAnimationCels).toBe(false);
+    } finally {
+      act(() => uiStoreActions.updateAppSettings(before));
+    }
   });
 });

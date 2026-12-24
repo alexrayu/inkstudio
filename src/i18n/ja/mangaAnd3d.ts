@@ -551,6 +551,26 @@ export const JA_MANGA_AND_3D: TranslationDictionary = {
   'Frame Rate: {fps} FPS': 'フレームレート: {fps} FPS',
   'Total Frames: {count}': '総フレーム数: {count}',
   'Start Export': '書き出し開始',
+  'MP4 has no transparency: empty areas turn white':
+    'MP4は透明に対応していません。空の部分は白になります',
+  'Animation exported':
+    'アニメーションを書き出しました',
+  'Could not render a frame of the animation':
+    'アニメーションのフレームを描画できませんでした',
+  'The PNG sequence is larger than 4 GB. Export fewer frames at a time.':
+    'PNG連番が4 GBを超えています。フレーム数を減らして書き出してください。',
+  'This system has no encoder for this video format. Try another one.':
+    'このシステムにはこの動画形式のエンコーダーがありません。別の形式をお試しください。',
+  'New cel when drawing on an empty frame':
+    '空のフレームに描くとセルを自動追加',
+  'None (Alt+C adds a cel)':
+    'なし（Alt+Cでセルを追加）',
+  'This frame is empty. Add a cel or select another layer to draw here':
+    'このフレームは空です。セルを追加するか、別のレイヤーを選んで描いてください',
+  'Cel name':
+    'セル名',
+  'Timeline zoom (Ctrl+wheel)':
+    'タイムラインのズーム（Ctrl+ホイール）',
 
   // =========================================================================
   // Timelapse Studio, Watermark & Fullscreen Viewer

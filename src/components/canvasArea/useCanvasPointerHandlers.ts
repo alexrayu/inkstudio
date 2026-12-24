@@ -238,6 +238,8 @@ export interface UseCanvasPointerHandlersParams {
   onPointerUp: (e: React.PointerEvent<HTMLElement>) => void;
   nativeCanvasActive?: boolean;
   nativeStrokeOwned?: boolean;
+  /** A brush or eraser stroke starts that the native engine draws by itself. */
+  onNativeStrokeStart?: () => void;
   activeLayer?: LayerItem;
   isMaskMode?: boolean;
 }
@@ -273,6 +275,7 @@ export function useCanvasPointerHandlers({
   onPointerUp,
   nativeCanvasActive = false,
   nativeStrokeOwned,
+  onNativeStrokeStart,
   activeLayer,
   isMaskMode = false,
 }: UseCanvasPointerHandlersParams) {
@@ -1811,6 +1814,7 @@ export function useCanvasPointerHandlers({
     // uiStoreActions.setIsDrawing so checkpoints pause AND Focus Mode fades immediately (#5.9).
     if (isNativeOwned) {
       recoveryService.notifyNativeStrokeStart();
+      if (!isSelectionNativeTool) onNativeStrokeStart?.();
       if (!useUiStore.getState().isDrawing) {
         uiStoreActions.setIsDrawing(true);
       }

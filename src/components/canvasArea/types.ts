@@ -258,6 +258,7 @@ export interface CanvasAreaProps {
   onAnimationCelAction?: (mode: AnimationCelInsertMode, targetFrame: number) => void;
   onDeleteAnimationCel?: (frameIndex: number) => void;
   onSelectCelLayer?: (layerId: string) => void;
+  onRenameCelLayer?: (layerId: string, name: string) => void;
   softProofSettings?: SoftProofSettings;
   valueCheckEnabled?: boolean;
   onViewportReady?: (viewport: HTMLDivElement) => void;

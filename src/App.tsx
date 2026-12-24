@@ -13,6 +13,7 @@ import {
 import {
   AnimationCelInsertMode,
   MAX_ANIMATION_FRAMES,
+  isActiveLayerHiddenOnEmptyFrame,
   applyCelInsertAction,
   createDefaultAnimationTimeline,
   createDisabledAnimationTimelineMarker,
@@ -115,14 +116,16 @@ function analyzeAnimationTimelineDiff(
   if (before && !after) return { changed: true, label: t('Disable Animation Timeline') };
   if (!before || !after) return { changed: false, label: '' };
 
-  if (JSON.stringify(before.cels) !== JSON.stringify(after.cels)) {
+  // Playback only moves the playhead: the same objects need no deep comparison
+  if (before.cels !== after.cels && JSON.stringify(before.cels) !== JSON.stringify(after.cels)) {
     return { changed: true, label: t('Update Animation Cels') };
   }
   if (
     before.fps !== after.fps ||
     before.totalFrames !== after.totalFrames ||
     Boolean(before.loop) !== Boolean(after.loop) ||
-    JSON.stringify(before.onionSkin) !== JSON.stringify(after.onionSkin)
+    (before.onionSkin !== after.onionSkin &&
+      JSON.stringify(before.onionSkin) !== JSON.stringify(after.onionSkin))
   ) {
     return {
       changed: true,
@@ -214,9 +217,14 @@ export function App() {
   const activeAnimationTimeline =
     activeDoc?.animation !== undefined ? activeDoc.animation : animationTimeline;
 
-  const lastSyncedNativeAnimSigRef = useRef<{ docId: string; sig: string }>({
+  const lastSyncedNativeAnimSigRef = useRef<{
+    docId: string;
+    sig: string;
+    timeline: AnimationTimeline | null;
+  }>({
     docId: '',
     sig: '',
+    timeline: null,
   });
 
   const applyAnimationTimelineState = useCallback(
@@ -236,7 +244,17 @@ export function App() {
         // without spamming IPC on playback frame ticks.
         // Turning the timeline off sends an explicit "disabled" marker: a plain `null` is
         // ignored natively, so the old timeline would otherwise be saved and come back on reopen.
-        if (isNativeCanvasActive()) {
+        const synced = lastSyncedNativeAnimSigRef.current;
+        const onlyPlayheadMoved =
+          synced.docId === docId &&
+          timeline !== null &&
+          synced.timeline !== null &&
+          synced.timeline.cels === timeline.cels &&
+          synced.timeline.onionSkin === timeline.onionSkin &&
+          synced.timeline.fps === timeline.fps &&
+          synced.timeline.totalFrames === timeline.totalFrames &&
+          synced.timeline.loop === timeline.loop;
+        if (isNativeCanvasActive() && !onlyPlayheadMoved) {
           const persistable = timeline
             ? { ...timeline, isPlaying: false }
             : createDisabledAnimationTimelineMarker();
@@ -249,11 +267,8 @@ export function App() {
                 onionSkin: persistable.onionSkin,
               })
             : 'disabled';
-          if (
-            lastSyncedNativeAnimSigRef.current.docId !== docId ||
-            lastSyncedNativeAnimSigRef.current.sig !== sig
-          ) {
-            lastSyncedNativeAnimSigRef.current = { docId, sig };
+          lastSyncedNativeAnimSigRef.current = { docId, sig, timeline };
+          if (synced.docId !== docId || synced.sig !== sig) {
             void syncNativeDocumentMeta(docId, { animationTimeline: persistable }).catch(() => {});
           }
         }
@@ -2178,7 +2193,19 @@ export function App() {
         const frameHasValidCel = Boolean(
           frameCelId && layerMgr.layersRef.current.some((l) => l.id === frameCelId)
         );
-        if (!frameHasValidCel) {
+        if (!useUiStore.getState().appSettings.autoCreateAnimationCels) {
+          if (
+            isActiveLayerHiddenOnEmptyFrame(
+              activeAnimationTimeline,
+              layerMgr.activeLayerId,
+              layerMgr.layersRef.current
+            )
+          ) {
+            activePointerToolRef.current = null;
+            showToast(t('This frame is empty. Add a cel or select another layer to draw here'));
+            return;
+          }
+        } else if (!frameHasValidCel) {
           const activeId = layerMgr.activeLayerId;
           const activeLayerObj = layerMgr.activeLayer;
           const isHiddenOtherCel = Object.values(activeAnimationTimeline.cels).includes(activeId);
@@ -2591,6 +2618,7 @@ export function App() {
       onAnimationCelAction: handleAnimationCelAction,
       onDeleteAnimationCel: handleDeleteAnimationCel,
       onSelectCelLayer: layerMgr.setActiveLayerId,
+      onRenameCelLayer: collab.handleRenameLayer,
       onApplyResizeCanvas: docLifecycle.handleResizeCanvas,
     }),
     [

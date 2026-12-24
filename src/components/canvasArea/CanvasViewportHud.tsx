@@ -594,6 +594,7 @@ export const CanvasViewportHud: React.FC<CanvasViewportHudProps> = ({
     onAnimationCelAction,
     onDeleteAnimationCel,
     onSelectCelLayer,
+    onRenameCelLayer,
     isExternalFileDropActive = false,
     externalFileDropKind,
   } = canvasProps;
@@ -979,6 +980,7 @@ export const CanvasViewportHud: React.FC<CanvasViewportHudProps> = ({
             onCelAction={onAnimationCelAction}
             onDeleteCel={onDeleteAnimationCel || (() => {})}
             onSelectCelLayer={onSelectCelLayer}
+            onRenameCel={onRenameCelLayer}
           />
         </React.Suspense>
       )}
