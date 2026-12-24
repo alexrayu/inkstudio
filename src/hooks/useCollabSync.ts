@@ -637,7 +637,13 @@ export function useCollabSync({
               hardness: 0.9,
               closed: Boolean(s.closed),
             }));
-          void nativeRasterizeVectorLayer(targetLayerId, nativePaths, false)
+          void nativeRasterizeVectorLayer(
+            targetLayerId,
+            nativePaths,
+            false,
+            useDocumentStore.getState().activeDocumentId,
+            { before: beforeStrokes, after: afterStrokes }
+          )
             .then(() => {
               updateLayerThumbnail(targetLayerId, true);
             })

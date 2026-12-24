@@ -10,7 +10,9 @@ import type {
   LayerItem,
   LayerType,
   ToolType,
+  VectorStroke,
 } from '../types/editor';
+import { applyStrokeListChange, strokeListChange, type StrokeListChange } from './vectorEngine';
 import type { PerspectiveRuler, StraightRuler } from '../types/perspective';
 import type {
   ModifierAction,
@@ -471,6 +473,8 @@ export interface NativeHistoryMutationResult {
   changedTiles?: Record<string, { tx: number; ty: number }[]>;
   /** Layers whose mask changed (peers need a mask packet, not raster tiles). */
   changedMaskLayerIds?: string[];
+  /** What changed in the stroke lists of vector layers, in the order it was applied. */
+  strokeChanges?: { layerId: string; change: StrokeListChange }[];
   /** Tiles where a collaborator's pixels were kept by the conflict-aware merge. */
   contestedTileCount?: number;
   preservedPeerEdits?: boolean;
@@ -1279,6 +1283,7 @@ export async function flattenNativeDocument(
   options?: NativeFlattenOptions
 ): Promise<NativeFlattenedImage | null> {
   if (!cachedNativeActive || !isTauriDesktopRuntime()) return null;
+  await whenNativeVectorRasterIdle();
   try {
     const raw = await invokeNative<ArrayBuffer | Uint8Array>('native_engine_flatten_document', {
       docId: docId ?? null,
@@ -2337,6 +2342,7 @@ export function setNativeCursorProOptions(options: NativeCursorProOptions): Prom
 export async function ensureNativeStrokeFlushedBeforeHistory(
   commitOrTimeout: boolean | number = true
 ): Promise<void> {
+  await whenNativeVectorRasterIdle();
   if (!cachedNativeActive || !isTauriDesktopRuntime()) return;
   const commit = typeof commitOrTimeout === 'boolean' ? commitOrTimeout : true;
   await flushNativeActiveStroke(commit);
@@ -2510,6 +2516,7 @@ export async function saveNativeInkDocument(
   docId: string,
   path: string
 ): Promise<NativeSaveInkResult> {
+  await whenNativeVectorRasterIdle();
   return invokeNative<NativeSaveInkResult>('native_engine_save_ink', {
     docId,
     path,
@@ -2536,6 +2543,7 @@ export async function saveNativeInkDocumentIncremental(
   docId: string,
   sourcePath: string
 ): Promise<NativeSaveInkResult> {
+  await whenNativeVectorRasterIdle();
   return invokeNative<NativeSaveInkResult>('native_engine_save_ink_incremental', {
     docId,
     sourcePath,
@@ -2547,6 +2555,7 @@ export async function saveNativeInkDocumentWithDialog(
   suggestedName: string,
   initialDir?: string
 ): Promise<NativeSaveInkResult> {
+  await whenNativeVectorRasterIdle();
   return invokeNative<NativeSaveInkResult>('native_engine_save_ink_with_dialog', {
     docId,
     suggestedName,
@@ -2632,11 +2641,13 @@ export async function deleteNativeLayer(
   recordHistory: boolean = true
 ): Promise<NativeDocumentMetaSnapshot | null> {
   if (!(await ensureNativeBridgeActive())) return null;
-  return invokeNative<NativeDocumentMetaSnapshot>('native_engine_delete_layer', {
-    docId,
-    layerId,
-    recordHistory,
-  });
+  return inVectorRasterOrder(() =>
+    invokeNative<NativeDocumentMetaSnapshot>('native_engine_delete_layer', {
+      docId,
+      layerId,
+      recordHistory,
+    })
+  );
 }
 
 export async function duplicateNativeLayer(
@@ -2646,12 +2657,14 @@ export async function duplicateNativeLayer(
   recordHistory: boolean = true
 ): Promise<NativeDocumentMetaSnapshot | null> {
   if (!(await ensureNativeBridgeActive())) return null;
-  return invokeNative<NativeDocumentMetaSnapshot>('native_engine_duplicate_layer', {
-    docId,
-    sourceLayerId,
-    newLayerId,
-    recordHistory,
-  });
+  return inVectorRasterOrder(() =>
+    invokeNative<NativeDocumentMetaSnapshot>('native_engine_duplicate_layer', {
+      docId,
+      sourceLayerId,
+      newLayerId,
+      recordHistory,
+    })
+  );
 }
 
 export async function reorderNativeLayers(
@@ -2675,11 +2688,14 @@ export async function updateNativeLayer(
   patch: NativeLayerPropsPatch
 ): Promise<NativeDocumentMetaSnapshot | null> {
   if (!(await ensureNativeBridgeActive())) return null;
-  return invokeNative<NativeDocumentMetaSnapshot>('native_engine_update_layer', {
-    docId,
-    layerId,
-    patch,
-  });
+  const update = () =>
+    invokeNative<NativeDocumentMetaSnapshot>('native_engine_update_layer', {
+      docId,
+      layerId,
+      patch,
+    });
+  // A lock would reject the strokes drawn before it
+  return inVectorRasterOrder(update);
 }
 
 export async function syncNativeLayers(
@@ -2694,14 +2710,16 @@ export async function syncNativeLayers(
   }
 ): Promise<NativeDocumentMetaSnapshot | null> {
   if (!(await ensureNativeBridgeActive())) return null;
-  return invokeNative<NativeDocumentMetaSnapshot>('native_engine_sync_layers', {
-    docId,
-    layers: layers.map(toNativeLayerNodeMeta),
-    activeLayerId: activeLayerId ?? null,
-    recordHistory: options?.recordHistory ?? false,
-    historyLabel: options?.historyLabel ?? null,
-    duplicates: options?.duplicates ?? [],
-  });
+  const sync = () =>
+    invokeNative<NativeDocumentMetaSnapshot>('native_engine_sync_layers', {
+      docId,
+      layers: layers.map(toNativeLayerNodeMeta),
+      activeLayerId: activeLayerId ?? null,
+      recordHistory: options?.recordHistory ?? false,
+      historyLabel: options?.historyLabel ?? null,
+      duplicates: options?.duplicates ?? [],
+    });
+  return options?.duplicates?.length ? inVectorRasterOrder(sync) : sync();
 }
 
 export function setNativeActiveLayer(
@@ -2776,10 +2794,13 @@ export async function clearNativeLayer(
   recordHistory: boolean = true
 ): Promise<NativeDocumentMetaSnapshot | null> {
   if (!cachedNativeActive || !isTauriDesktopRuntime()) return null;
-  return invokeNative<NativeDocumentMetaSnapshot>('native_engine_clear_layer', {
-    docId,
-    layerId,
-    recordHistory,
+  return inVectorRasterOrder(() => {
+    strokesBeforeFailure.delete(strokeListKey(docId, layerId));
+    return invokeNative<NativeDocumentMetaSnapshot>('native_engine_clear_layer', {
+      docId,
+      layerId,
+      recordHistory,
+    });
   });
 }
 
@@ -2803,10 +2824,12 @@ export async function mergeNativeDown(
   srcLayerId: string
 ): Promise<NativeDocumentMetaSnapshot | null> {
   if (!cachedNativeActive || !isTauriDesktopRuntime()) return null;
-  return invokeNative<NativeDocumentMetaSnapshot>('native_engine_merge_down', {
-    docId,
-    srcLayerId,
-  });
+  return inVectorRasterOrder(() =>
+    invokeNative<NativeDocumentMetaSnapshot>('native_engine_merge_down', {
+      docId,
+      srcLayerId,
+    })
+  );
 }
 
 export async function mergeNativeFolder(
@@ -2815,6 +2838,7 @@ export async function mergeNativeFolder(
   newLayerId: string
 ): Promise<NativeDocumentMetaSnapshot | null> {
   if (!cachedNativeActive || !isTauriDesktopRuntime()) return null;
+  await whenNativeVectorRasterIdle();
   return invokeNative<NativeDocumentMetaSnapshot>('native_engine_merge_folder', {
     docId,
     folderId,
@@ -2828,6 +2852,7 @@ export async function mergeNativeVisibleToNewLayer(
   name: string
 ): Promise<NativeDocumentMetaSnapshot | null> {
   if (!cachedNativeActive || !isTauriDesktopRuntime()) return null;
+  await whenNativeVectorRasterIdle();
   return invokeNative<NativeDocumentMetaSnapshot | null>(
     'native_engine_merge_visible_to_new_layer',
     {
@@ -2882,15 +2907,17 @@ export async function resizeNativeCanvas(params: {
   recordHistory?: boolean;
 }): Promise<NativeDocumentMetaSnapshot | null> {
   if (!cachedNativeActive || !isTauriDesktopRuntime()) return null;
-  return invokeNative<NativeDocumentMetaSnapshot>('native_engine_resize_canvas', {
-    docId: params.docId,
-    dimensions: params.dimensions,
-    offsetX: Math.round(params.offsetX ?? 0),
-    offsetY: Math.round(params.offsetY ?? 0),
-    scaleContent: Boolean(params.scaleContent),
-    bgHex: params.bgHex ?? '#ffffff',
-    recordHistory: params.recordHistory ?? true,
-  });
+  return inVectorRasterOrder(() =>
+    invokeNative<NativeDocumentMetaSnapshot>('native_engine_resize_canvas', {
+      docId: params.docId,
+      dimensions: params.dimensions,
+      offsetX: Math.round(params.offsetX ?? 0),
+      offsetY: Math.round(params.offsetY ?? 0),
+      scaleContent: Boolean(params.scaleContent),
+      bgHex: params.bgHex ?? '#ffffff',
+      recordHistory: params.recordHistory ?? true,
+    })
+  );
 }
 
 /**
@@ -2943,12 +2970,12 @@ export async function ingestNativeDirtyRect(params: {
 
 export async function nativeUndo(docId: string): Promise<NativeHistoryMutationResult | null> {
   if (!cachedNativeActive || !isTauriDesktopRuntime()) return null;
-  return invokeNative<NativeHistoryMutationResult>('native_engine_undo', { docId });
+  return invokeHistoryStep('native_engine_undo', { docId });
 }
 
 export async function nativeRedo(docId: string): Promise<NativeHistoryMutationResult | null> {
   if (!cachedNativeActive || !isTauriDesktopRuntime()) return null;
-  return invokeNative<NativeHistoryMutationResult>('native_engine_redo', { docId });
+  return invokeHistoryStep('native_engine_redo', { docId });
 }
 
 export async function nativeJumpHistory(
@@ -2956,7 +2983,7 @@ export async function nativeJumpHistory(
   targetIndex: number
 ): Promise<NativeHistoryMutationResult | null> {
   if (!cachedNativeActive || !isTauriDesktopRuntime()) return null;
-  return invokeNative<NativeHistoryMutationResult>('native_engine_jump_history', {
+  return invokeHistoryStep('native_engine_jump_history', {
     docId,
     targetIndex,
   });
@@ -2968,7 +2995,7 @@ export async function nativeSelectiveUndo(
   strokeId?: string | null
 ): Promise<NativeHistoryMutationResult | null> {
   if (!cachedNativeActive || !isTauriDesktopRuntime()) return null;
-  return invokeNative<NativeHistoryMutationResult>('native_engine_selective_undo', {
+  return invokeHistoryStep('native_engine_selective_undo', {
     docId,
     peerId: peerId !== undefined && peerId !== null ? String(peerId) : null,
     strokeId: strokeId ?? null,
@@ -2980,7 +3007,7 @@ export async function nativeSelectiveRedo(
   peerId?: string | number | null
 ): Promise<NativeHistoryMutationResult | null> {
   if (!cachedNativeActive || !isTauriDesktopRuntime()) return null;
-  return invokeNative<NativeHistoryMutationResult>('native_engine_selective_redo', {
+  return invokeHistoryStep('native_engine_selective_redo', {
     docId,
     peerId: peerId !== undefined && peerId !== null ? String(peerId) : null,
   });
@@ -3497,11 +3524,13 @@ export async function nativeSelectionClearPixels(
   targetMask: boolean = false
 ): Promise<NativeSelectionFillResult | null> {
   if (!isTauriDesktopRuntime()) return null;
-  return invokeNative<NativeSelectionFillResult>('native_selection_clear_pixels', {
-    docId: docId ?? null,
-    layerId: layerId ?? null,
-    targetMask,
-  });
+  return inVectorRasterOrder(() =>
+    invokeNative<NativeSelectionFillResult>('native_selection_clear_pixels', {
+      docId: docId ?? null,
+      layerId: layerId ?? null,
+      targetMask,
+    })
+  );
 }
 
 export async function nativeSelectionClearOutside(
@@ -3510,11 +3539,13 @@ export async function nativeSelectionClearOutside(
   targetMask: boolean = false
 ): Promise<NativeSelectionFillResult | null> {
   if (!isTauriDesktopRuntime()) return null;
-  return invokeNative<NativeSelectionFillResult>('native_selection_clear_outside', {
-    docId: docId ?? null,
-    layerId: layerId ?? null,
-    targetMask,
-  });
+  return inVectorRasterOrder(() =>
+    invokeNative<NativeSelectionFillResult>('native_selection_clear_outside', {
+      docId: docId ?? null,
+      layerId: layerId ?? null,
+      targetMask,
+    })
+  );
 }
 
 export async function nativeSelectionFillColor(params: {
@@ -3525,13 +3556,15 @@ export async function nativeSelectionFillColor(params: {
   targetMask?: boolean;
 }): Promise<NativeSelectionFillResult | null> {
   if (!isTauriDesktopRuntime()) return null;
-  return invokeNative<NativeSelectionFillResult>('native_selection_fill_color', {
-    targetMask: params.targetMask ?? false,
-    docId: params.docId ?? null,
-    layerId: params.layerId ?? null,
-    color: params.color,
-    opacity: params.opacity ?? 1.0,
-  });
+  return inVectorRasterOrder(() =>
+    invokeNative<NativeSelectionFillResult>('native_selection_fill_color', {
+      targetMask: params.targetMask ?? false,
+      docId: params.docId ?? null,
+      layerId: params.layerId ?? null,
+      color: params.color,
+      opacity: params.opacity ?? 1.0,
+    })
+  );
 }
 
 export async function nativeSelectionCopy(
@@ -4252,13 +4285,15 @@ export async function nativeImageOpApply(
   docId?: string | null
 ): Promise<{ modified: boolean; layerId: string; dirtyRect: NativeRectI32 } | null> {
   if (!isTauriDesktopRuntime()) return null;
-  return invokeNative<{ modified: boolean; layerId: string; dirtyRect: NativeRectI32 }>(
-    'native_image_op_apply',
-    {
-      docId: docId ?? null,
-      layerId: layerId ?? null,
-      op,
-    }
+  return inVectorRasterOrder(() =>
+    invokeNative<{ modified: boolean; layerId: string; dirtyRect: NativeRectI32 }>(
+      'native_image_op_apply',
+      {
+        docId: docId ?? null,
+        layerId: layerId ?? null,
+        op,
+      }
+    )
   );
 }
 
@@ -4306,22 +4341,89 @@ export interface NativeVectorStrokePath {
   closed?: boolean;
 }
 
+let vectorRasterChain: Promise<unknown> = Promise.resolve();
+
+let rastersInOrder = 0;
+
+/**
+ * Runs `op` after every vector stroke drawn before it, and before every one drawn later. Only
+ * strokes make others wait: without one, `op` starts at once and nothing can overtake it.
+ */
+function inVectorRasterOrder<T>(op: () => Promise<T>, isRaster = false): Promise<T> {
+  const run = isRaster || rastersInOrder > 0 ? vectorRasterChain.then(op) : op();
+  const holds = isRaster || rastersInOrder > 0 ? 1 : 0;
+  rastersInOrder += holds;
+  const done = () => {
+    rastersInOrder -= holds;
+  };
+  vectorRasterChain = Promise.all([vectorRasterChain, run.then(done, done)]);
+  return run;
+}
+
+/** Resolves once no vector stroke is on its way to Rust: undo, saving and export wait for it. */
+export async function whenNativeVectorRasterIdle(): Promise<void> {
+  let settled: Promise<unknown> | null = null;
+  while (settled !== vectorRasterChain) {
+    settled = vectorRasterChain;
+    await settled;
+  }
+}
+
+/** Stroke lists as Rust has them, for layers whose last drawing failed. */
+const strokesBeforeFailure = new Map<string, VectorStroke[]>();
+const strokeListKey = (docId: string | null | undefined, layerId: string) => `${docId}/${layerId}`;
+
+/** Runs an undo or redo in order and takes its stroke changes into the lists above. */
+function invokeHistoryStep(
+  cmd: string,
+  args: { docId: string } & Record<string, unknown>
+): Promise<NativeHistoryMutationResult> {
+  return inVectorRasterOrder(async () => {
+    const result = await invokeNative<NativeHistoryMutationResult>(cmd, args);
+    for (const { layerId, change } of result?.strokeChanges ?? []) {
+      const key = strokeListKey(args.docId, layerId);
+      const list = strokesBeforeFailure.get(key);
+      if (list) strokesBeforeFailure.set(key, applyStrokeListChange(list, change));
+    }
+    return result;
+  });
+}
+
+/**
+ * Draws `strokes`, all strokes of a vector layer, one call after the other: an older call must not
+ * finish last. Pass `edit` whenever the stroke list of the layer changed: Rust saves, undoes and
+ * recovers the list together with the pixels. The change of a failed call goes with the next one.
+ */
 export async function nativeRasterizeVectorLayer(
   layerId: string,
   strokes: NativeVectorStrokePath[],
   recordHistory: boolean = true,
-  docId?: string | null
+  docId?: string | null,
+  edit?: { before: VectorStroke[]; after: VectorStroke[] }
 ): Promise<{ modified: boolean; layerId: string; dirtyRect: NativeRectI32 } | null> {
   if (!isTauriDesktopRuntime()) return null;
-  return invokeNative<{ modified: boolean; layerId: string; dirtyRect: NativeRectI32 }>(
-    'native_rasterize_vector_layer',
-    {
-      docId: docId ?? null,
-      layerId,
-      strokes,
-      recordHistory,
+  return inVectorRasterOrder(async () => {
+    const key = strokeListKey(docId, layerId);
+    const before = strokesBeforeFailure.get(key) ?? edit?.before;
+    try {
+      const result = await invokeNative<{
+        modified: boolean;
+        layerId: string;
+        dirtyRect: NativeRectI32;
+      }>('native_rasterize_vector_layer', {
+        docId: docId ?? null,
+        layerId,
+        strokes,
+        strokeChange: edit && before ? strokeListChange(before, edit.after) : null,
+        recordHistory,
+      });
+      if (edit) strokesBeforeFailure.delete(key);
+      return result;
+    } catch (err) {
+      if (edit && before) strokesBeforeFailure.set(key, before);
+      throw err;
     }
-  );
+  }, true);
 }
 
 export async function nativeRasterizeBezier(
@@ -4630,6 +4732,7 @@ export async function exportNativeDocumentImage(params: {
   options?: NativeFlattenOptions;
 }): Promise<Uint8Array | null> {
   if (!isTauriDesktopRuntime()) return null;
+  await whenNativeVectorRasterIdle();
   const invoke = await getTauriInvoke();
   const raw = await invoke<ArrayBuffer>('native_engine_export_image', {
     docId: params.docId ?? null,
@@ -4652,6 +4755,7 @@ export async function exportNativeDocumentImageToPath(params: {
   options?: NativeFlattenOptions;
 }): Promise<number | null> {
   if (!isTauriDesktopRuntime()) return null;
+  await whenNativeVectorRasterIdle();
   const invoke = await getTauriInvoke();
   return invoke<number>('native_engine_export_image_to_path', {
     docId: params.docId ?? null,

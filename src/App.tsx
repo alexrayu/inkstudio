@@ -1979,9 +1979,17 @@ export function App() {
         clearLayer: (id) => {
           groupTargetLayerId = id;
           if (activeDocumentId) {
-            void clearNativeLayer(activeDocumentId, id, true).then(() => {
-              layerMgr.updateLayerThumbnail(id, true);
-            });
+            const layer = layerMgr.layersRef.current.find((l) => l.id === id);
+            // Rust refuses to clear a locked layer, so its strokes stay
+            const strokes = layer?.locked ? undefined : layer?.vectorStrokes;
+            if (layer && strokes) layer.vectorStrokes = [];
+            void clearNativeLayer(activeDocumentId, id, true)
+              .then(() => layerMgr.updateLayerThumbnail(id, true))
+              .catch(() => {
+                // The layer can have been replaced by a copy since
+                const kept = layerMgr.layersRef.current.find((l) => l.id === id);
+                if (kept && strokes) kept.vectorStrokes = [...strokes, ...(kept.vectorStrokes ?? [])];
+              });
           }
         },
         mergeDown: () => {

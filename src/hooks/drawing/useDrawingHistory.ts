@@ -22,6 +22,7 @@ import {
   nativeGetHistory,
   nativeJumpHistory,
   nativePushHistoryMeta,
+  nativeRasterizeVectorLayer,
   nativeRedo,
   nativeResetHistory,
   nativeSelectiveRedo,
@@ -36,6 +37,8 @@ import {
 import { recoveryService } from '../../services/recoveryService';
 import { flushLayerTreeDiffNow } from '../../utils/collabLayerTreeFlush';
 import { documentStoreActions, useUiStore } from '../../stores';
+import { applyStrokeListChange } from '../../utils/vectorEngine';
+import { toNativeVectorStrokes } from './useVectorDrawing';
 import {
   ApplyDocumentStateDeltaFn,
   ApplyLayerTreeDeltaFn,
@@ -247,6 +250,9 @@ export function useDrawingHistory({
     [resolveSnapshotIndex]
   );
 
+  /** Stroke lists when the running undo or redo was sent: a different list now means an edit. */
+  const strokeListsBeforeStepRef = useRef(new Map<string, VectorStroke[] | undefined>());
+
   const applyNativeMutationResult = useCallback(
     (
       res: NativeHistoryMutationResult | null,
@@ -296,6 +302,23 @@ export function useDrawingHistory({
           },
           'redo'
         );
+      }
+      // The rest of the layer tree stays as it is: replacing it would end solo mode
+      if (!res.layersChanged) {
+        const redraw = new Set<LayerItem>();
+        for (const { layerId, change } of res.strokeChanges ?? []) {
+          const layer = layersRef.current?.find((l) => l.id === layerId);
+          if (!layer) continue;
+          const edited = layer.vectorStrokes !== strokeListsBeforeStepRef.current.get(layerId);
+          layer.vectorStrokes = applyStrokeListChange(layer.vectorStrokes ?? [], change);
+          strokeListsBeforeStepRef.current.set(layerId, edited ? undefined : layer.vectorStrokes);
+          if (edited) redraw.add(layer);
+        }
+        // An edit made during the step was drawn with the strokes from before it
+        for (const layer of redraw) {
+          const paths = toNativeVectorStrokes(layer.vectorStrokes ?? []);
+          void nativeRasterizeVectorLayer(layer.id, paths, false, res.doc.id).catch(() => {});
+        }
       }
       if (res.changedLayerIds.length > 0) {
         void requestNativeThumbnails(res.doc.id, res.changedLayerIds);
@@ -481,6 +504,9 @@ export function useDrawingHistory({
             }
           }
           try {
+            strokeListsBeforeStepRef.current = new Map(
+              (layersRef.current ?? []).map((l) => [l.id, l.vectorStrokes])
+            );
             const result = await executor({ docId, opSeq, docGen });
             finish(result);
           } catch (err) {
@@ -496,7 +522,7 @@ export function useDrawingHistory({
         drainHistoryOpQueue();
       });
     },
-    [abortActiveStrokeRef, drainHistoryOpQueue, flushPendingHistoryTasks, isDrawingRef]
+    [abortActiveStrokeRef, drainHistoryOpQueue, flushPendingHistoryTasks, isDrawingRef, layersRef]
   );
 
   const emitHistoryActionToast = useCallback(
@@ -661,6 +687,10 @@ export function useDrawingHistory({
     if (dims.width <= 0 || dims.height <= 0) return;
     const docId = activeSessionIdRef.current;
     if (!docId) return;
+    // Rust empties the stroke list too: a kept one would bring the strokes back
+    const cleared = layersRef.current?.find((l) => l.id === activeLayerId);
+    const strokes = cleared?.vectorStrokes;
+    if (cleared && strokes) cleared.vectorStrokes = [];
     void clearNativeLayer(docId, activeLayerId, true)
       .then((snap) => {
         if (snap && activeSessionIdRef.current === docId) {
@@ -679,8 +709,13 @@ export function useDrawingHistory({
           }
         }
       })
-      .catch((err) => console.warn('[History] Native clearCanvas failed:', err));
-  }, [activeLayerId, activeLayerLocked, applyNativeHistorySnapshot, dimensionsRef]);
+      .catch((err) => {
+        // The layer can have been replaced by a copy since
+        const kept = layersRef.current?.find((l) => l.id === activeLayerId);
+        if (kept && strokes) kept.vectorStrokes = [...strokes, ...(kept.vectorStrokes ?? [])];
+        console.warn('[History] Native clearCanvas failed:', err);
+      });
+  }, [activeLayerId, activeLayerLocked, applyNativeHistorySnapshot, dimensionsRef, layersRef]);
 
   const resetHistory = useCallback(
     (targetDocumentId?: string) => {
