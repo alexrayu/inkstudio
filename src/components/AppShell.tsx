@@ -141,6 +141,8 @@ interface CanvasAreaContainerProps {
   navigation: CanvasNavigationHandle;
   isSpaceDown: boolean;
   isShiftDown: boolean;
+  isCtrlDown?: boolean;
+  isAltDown?: boolean;
   heldModifierAction?: ModifierAction;
   isRotateModifier: boolean;
   isPanning: boolean;
@@ -324,6 +326,8 @@ const CanvasAreaContainer: React.FC<CanvasAreaContainerProps> = React.memo((prop
       navigation={props.navigation}
       isSpaceDown={props.isSpaceDown}
       isShiftDown={props.isShiftDown}
+      isCtrlDown={props.isCtrlDown}
+      isAltDown={props.isAltDown}
       heldModifierAction={props.heldModifierAction}
       isRotateModifier={props.isRotateModifier}
       isPanning={props.isPanning}

@@ -2513,6 +2513,8 @@ export function App() {
       navigation: nav.navigation,
       isSpaceDown: nav.isSpaceDown,
       isShiftDown: nav.isShiftDown,
+      isCtrlDown: nav.isCtrlDown,
+      isAltDown: nav.isAltDown,
       heldModifierAction: nav.heldModifierAction,
       isRotateModifier: nav.isRotateModifier,
       isPanning: nav.isPanning,

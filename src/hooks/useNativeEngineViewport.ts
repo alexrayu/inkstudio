@@ -16,6 +16,7 @@ import {
   INTERFACE_SCALE_APPLIED_EVENT,
   getEffectivePhysicalDpr,
 } from '../utils/interfaceScale';
+import { getEffectiveModifierKeysForTool } from '../utils/shortcutManager';
 import {
   CURSOR_PRO_OPTIONS_CHANGE_EVENT,
   CURSOR_PRO_OPTIONS_STORAGE_KEY,
@@ -630,6 +631,7 @@ export function useNativeEngineViewport({
   const themePreset = useUiStore((s) => s.appSettings.themePreset);
   const appearance = useUiStore((s) => s.appSettings.appearance);
   const modifierKeys = useUiStore((s) => s.appSettings.modifierKeys);
+  const isResizeCanvasModalOpen = useUiStore((s) => s.isResizeCanvasModalOpen);
   const wheelModeRaw = modifierKeys?.mouseWheel ?? 'zoom';
   const globalPressureCurve = useUiStore((s) => s.appSettings.pressureCurve);
   const isUpdaterModalOpen = useUpdaterStore((s) => s.isModalOpen);
@@ -1561,6 +1563,10 @@ export function useNativeEngineViewport({
           ? 'brush-size'
           : 'zoom';
 
+    const effectiveModifierKeys = isResizeCanvasModalOpen
+      ? modifierKeys
+      : getEffectiveModifierKeysForTool(modifierKeys, tool);
+
     void setNativePolicy({
       activeTool: classifyNativeTool(tool),
       nativeStrokeEnabled: nativeStrokeOwned && !isResizingBrush,
@@ -1569,7 +1575,7 @@ export function useNativeEngineViewport({
       workspaceInteracting,
       // A dock popover is not a modal: it only blocks the canvas under itself (occluder rects).
       modalOpen: isModalOpen,
-      modifierKeys: extractNativeModifierKeyBindings(modifierKeys),
+      modifierKeys: extractNativeModifierKeyBindings(effectiveModifierKeys),
     });
   }, [
     nativeActive,
@@ -1579,6 +1585,7 @@ export function useNativeEngineViewport({
     isResizingBrush,
     wheelModeRaw,
     modifierKeys,
+    isResizeCanvasModalOpen,
     textInputFocused,
     workspaceInteracting,
     isModalOpen,
