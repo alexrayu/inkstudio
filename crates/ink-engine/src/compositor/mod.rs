@@ -207,6 +207,16 @@ impl FlattenView {
     }
 }
 
+/// Where everything is at one moment of a frame with motion blur.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FlattenMoment {
+    #[serde(default)]
+    pub view: Option<FlattenView>,
+    #[serde(default)]
+    pub layer_poses: HashMap<String, LayerPose>,
+}
+
 /// Options for headless document-space GPU flattening (`render_document_flattened`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -241,6 +251,10 @@ pub struct FlattenOptions {
     /// Same as [`CompositorDisplayConfig::layer_poses`]
     #[serde(default)]
     pub layer_poses: HashMap<String, LayerPose>,
+    /// Motion blur: `view` and `layer_poses` are taken from each of these in turn. One rendering
+    /// shows only one of them, see [`crate::io::moments::flatten_moments`].
+    #[serde(default)]
+    pub moments: Vec<FlattenMoment>,
     #[serde(default)]
     pub onion_skin_frames: Vec<OnionSkinFrame>,
 }

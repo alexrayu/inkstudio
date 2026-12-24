@@ -47,7 +47,7 @@ On Windows and Linux, if your graphics card can't run the canvas, the app draws 
 
 **3D Studio.** A separate panel for lighting and figure study. There are two built-in Asaro heads (male and female), or you can drop in your own `.glb`, `.gltf` or `.obj`. Up to 8 lights, PBR / ink / B&W shading, and the result goes straight onto a layer or into References. There's also a poseable mannequin and basic shapes for blocking out perspective.
 
-**Animation.** Frame-by-frame timeline with onion skin. Drag cels around, stretch them to hold longer, split and duplicate them at the playhead, select several at once. Move, scale and turn a layer or a whole folder between keys with easing. Add sound, and a camera that moves, zooms and rotates. Exports to GIF, APNG, WebM, MP4 or a PNG sequence.
+**Animation.** Frame-by-frame timeline with onion skin. Drag cels around, stretch them to hold longer, split and duplicate them at the playhead, select several at once. Move, scale and turn a layer or a whole folder between keys with easing. Add sound, and a camera that moves, zooms and rotates. Exports to GIF, APNG, WebM, MP4 or a PNG sequence, with motion blur if you want it.
 
 **Time-lapse.** Records while you draw. You can preview it in the app before exporting, pick the capture area (just the artwork, your view, or the whole window) and add a watermark.
 

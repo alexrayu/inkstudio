@@ -3,10 +3,12 @@ import { unzipSync } from 'fflate';
 
 const flatten = vi.fn();
 const exportImage = vi.fn();
+const contentBounds = vi.fn(async (..._args: unknown[]) => null);
 vi.mock('../nativeEngineBridge', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../nativeEngineBridge')>()),
   flattenNativeDocument: (...args: unknown[]) => flatten(...args),
   exportNativeDocumentImage: (...args: unknown[]) => exportImage(...args),
+  getNativeLayerContentBounds: (...args: unknown[]) => contentBounds(...args),
 }));
 
 import {
@@ -22,6 +24,8 @@ import {
 } from '../animationEngine';
 import { createAnimationCamera, setCameraKey } from '../animationCamera';
 import { createLayerMotion, setMotionKey } from '../layerMotion';
+import { SHUTTER_ANGLES } from '../motionBlur';
+import type { LayerItem } from '../../types/editor';
 import type { EncodedAudio } from '../audioEncoder';
 import { EncodedSample, writeMp4, writeWebm } from '../videoEncoder';
 
@@ -154,6 +158,19 @@ describe('animation export', () => {
     const poses = exportImage.mock.calls.map(([params]) => params.options.layerPoses.sky);
     expect(poses.map((pose) => pose.x)).toEqual([0, 4, 4, 4]);
     expect(poses[1]).toEqual({ x: 4, y: 0, scale: 1, rotation: 0, pivotX: 2, pivotY: 2 });
+  });
+
+  it('blurs only the frames on which something moves', async () => {
+    const sky = { id: 'sky', type: 'raster', parentId: null } as unknown as LayerItem;
+    const motion = setMotionKey(createLayerMotion('sky', 1, { x: 2, y: 2 }), 2, { x: 4 });
+    flatten.mockImplementation(async () => ({ ...size, rgba: new Uint8Array(64) }));
+    const timeline = { ...heldTimeline(), motions: [motion] };
+    await exportAnimationToGif(timeline, [sky], size, undefined, null, SHUTTER_ANGLES.normal);
+    expect(contentBounds.mock.calls).toEqual([[['sky'], null]]);
+    const moments = flatten.mock.calls.map(([, options]) => options.moments?.length ?? 0);
+    // F1 is still, F2 starts to move, F3 arrives, F4 and F5 are still again
+    expect(moments).toEqual([0, 2, 2, 0, 0]);
+    expect(flatten.mock.calls[0][1]).not.toHaveProperty('moments');
   });
 });
 

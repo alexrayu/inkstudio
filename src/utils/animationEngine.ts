@@ -5,12 +5,15 @@ import {
   OnionSkinSettings,
   LayerItem,
 } from '../types/editor';
+import { getFolderDescendantIds } from '../hooks/layerManager/layerTreeOps';
 import { t } from '../i18n';
 import { saveFileWithDialog, SaveFileDialogResult } from './fileSaveDialog';
 import {
   exportNativeDocumentImage,
   flattenNativeDocument,
+  getNativeLayerContentBounds,
   NativeFlattenOptions,
+  NativeRectI32,
 } from './nativeEngineBridge';
 import { encodeVideo, evenVideoSize, VideoContainer } from './videoEncoder';
 import { PcmAudio, writeWav } from './audioEncoder';
@@ -18,6 +21,7 @@ import { GifWriter } from './gifEncoder';
 import { sanitizeAudioClips } from './animationAudioClips';
 import { getActiveCamera, getCameraFlattenView, sanitizeAnimationCamera } from './animationCamera';
 import { getLayerPoses, sanitizeLayerMotions } from './layerMotion';
+import { getMotionBlurMoments } from './motionBlur';
 
 /** Every drawing is a layer, so memory runs out long before a higher limit would be useful. */
 export const MAX_ANIMATION_FRAMES = 3600;
@@ -1371,28 +1375,60 @@ export function getAnimationExportSize(
   return isVideoFormat(format) ? evenVideoSize(size.width, size.height) : size;
 }
 
-/** Renders frames through `render`, reusing the last result while nothing changes. */
+/** What is drawn on each layer that moves, folders with everything in them. */
+async function loadMotionBounds(
+  timeline: AnimationTimeline,
+  layers: LayerItem[],
+  docId: string | null | undefined
+): Promise<Map<string, NativeRectI32>> {
+  const found = new Map<string, NativeRectI32>();
+  await Promise.all(
+    (timeline.motions ?? []).map(async ({ layerId }) => {
+      const layerIds = [layerId, ...getFolderDescendantIds(layers, layerId)];
+      const bounds = await getNativeLayerContentBounds(layerIds, docId).catch(() => null);
+      if (bounds) found.set(layerId, bounds);
+    })
+  );
+  return found;
+}
+
+/**
+ * Renders frames through `render`, reusing the last result while nothing changes. `shutterAngle`
+ * blurs what moves, see `SHUTTER_ANGLES`.
+ */
 function createFrameSource<T>(
   format: AnimationExportFormat,
   timeline: AnimationTimeline,
+  layers: LayerItem[],
   dimensions: { width: number; height: number },
+  docId: string | null | undefined,
+  shutterAngle: number,
   render: (options: NativeFlattenOptions) => Promise<T | null>
 ): (frame: number) => Promise<T> {
   const camera = getActiveCamera(timeline);
-  const pictureSize = camera && getFrameSize(format, camera);
+  const pictureSize = getFrameSize(format, camera ?? dimensions);
+  const shot = { timeline, layers, canvas: dimensions, picture: pictureSize, shutterAngle };
+  let bounds: ReadonlyMap<string, NativeRectI32> | null = null;
   let last: { key: string; result: T } | null = null;
   return async (frame) => {
-    const view =
-      camera && pictureSize
-        ? getCameraFlattenView(camera, frame, dimensions, pictureSize)
-        : undefined;
+    if (shutterAngle > 0) bounds ??= await loadMotionBounds(timeline, layers, docId);
+    const view = camera
+      ? getCameraFlattenView(camera, frame, dimensions, pictureSize)
+      : undefined;
     const layerPoses = getLayerPoses(timeline.motions, frame);
-    const key = JSON.stringify([timeline.cels[frame], view, layerPoses]);
+    const celVisibilityOverrides = buildCelVisibilityOverrides(timeline, frame);
+    const moments = getMotionBlurMoments(
+      { ...shot, ...(bounds ? { bounds } : {}) },
+      frame,
+      (layerId) => celVisibilityOverrides[layerId] === false
+    );
+    const key = JSON.stringify([timeline.cels[frame], view, layerPoses, moments]);
     if (!last || last.key !== key) {
       const result = await render({
         ...(view ? { view } : {}),
-        celVisibilityOverrides: buildCelVisibilityOverrides(timeline, frame),
+        celVisibilityOverrides,
         layerPoses,
+        ...(moments.length > 0 ? { moments } : {}),
       });
       if (!result) throw frameRenderError();
       last = { key, result };
@@ -1407,11 +1443,12 @@ function createFrameSource<T>(
  */
 export async function exportAnimationToPngZip(
   timeline: AnimationTimeline,
-  _layers: LayerItem[],
+  layers: LayerItem[],
   dimensions: { width: number; height: number },
   onProgress?: (current: number, total: number) => void,
   docId?: string | null,
-  audio?: PcmAudio | null
+  audio?: PcmAudio | null,
+  shutterAngle = 0
 ): Promise<Blob> {
   const total = timeline.totalFrames;
   const parts: Blob[] = [];
@@ -1425,8 +1462,14 @@ export async function exportAnimationToPngZip(
     size += chunk.length;
     parts.push(new Blob([chunk as BlobPart]));
   });
-  const getFrame = createFrameSource('png-zip', timeline, dimensions, (options) =>
-    exportNativeDocumentImage({ docId: docId ?? null, format: 'png', options })
+  const getFrame = createFrameSource(
+    'png-zip',
+    timeline,
+    layers,
+    dimensions,
+    docId,
+    shutterAngle,
+    (options) => exportNativeDocumentImage({ docId: docId ?? null, format: 'png', options })
   );
 
   const addFile = (name: string, bytes: Uint8Array) => {
@@ -1455,12 +1498,13 @@ export async function exportAnimationToPngZip(
  */
 export async function exportAnimationToVideo(
   timeline: AnimationTimeline,
-  _layers: LayerItem[],
+  layers: LayerItem[],
   dimensions: { width: number; height: number },
   onProgress?: (current: number, total: number) => void,
   docId?: string | null,
   container: VideoContainer = 'webm',
-  audio?: PcmAudio | null
+  audio?: PcmAudio | null,
+  shutterAngle = 0
 ): Promise<Blob> {
   return encodeVideo({
     container,
@@ -1468,12 +1512,19 @@ export async function exportAnimationToVideo(
     fps: Math.max(1, Math.round(timeline.fps) || 12),
     frameCount: timeline.totalFrames,
     onProgress,
-    getFrame: createFrameSource(container, timeline, dimensions, (options) =>
-      flattenNativeDocument(docId ?? null, {
-        maxDim: VIDEO_MAX_DIM,
-        fillWhiteBackground: container === 'mp4',
-        ...options,
-      })
+    getFrame: createFrameSource(
+      container,
+      timeline,
+      layers,
+      dimensions,
+      docId,
+      shutterAngle,
+      (options) =>
+        flattenNativeDocument(docId ?? null, {
+          maxDim: VIDEO_MAX_DIM,
+          fillWhiteBackground: container === 'mp4',
+          ...options,
+        })
     ),
   });
 }
@@ -1481,16 +1532,23 @@ export async function exportAnimationToVideo(
 /** Animated GIF, encoded frame by frame so that only two frames are in memory at a time. */
 export async function exportAnimationToGif(
   timeline: AnimationTimeline,
-  _layers: LayerItem[],
+  layers: LayerItem[],
   dimensions: { width: number; height: number },
   onProgress?: (current: number, total: number) => void,
-  docId?: string | null
+  docId?: string | null,
+  shutterAngle = 0
 ): Promise<Blob> {
   const { fps, totalFrames } = timeline;
   // Browsers slow down frames shorter than 2 hundredths of a second
   const frameTime = Math.max(2, 100 / Math.max(1, Number.isFinite(fps) ? fps : 12));
-  const getFrame = createFrameSource('gif', timeline, dimensions, (options) =>
-    flattenNativeDocument(docId ?? null, { maxDim: GIF_MAX_DIM, ...options })
+  const getFrame = createFrameSource(
+    'gif',
+    timeline,
+    layers,
+    dimensions,
+    docId,
+    shutterAngle,
+    (options) => flattenNativeDocument(docId ?? null, { maxDim: GIF_MAX_DIM, ...options })
   );
 
   let gif: GifWriter | null = null;
@@ -1511,10 +1569,11 @@ export async function exportAnimationToGif(
  */
 export async function exportAnimationToApng(
   timeline: AnimationTimeline,
-  _layers: LayerItem[],
+  layers: LayerItem[],
   dimensions: { width: number; height: number },
   onProgress?: (current: number, total: number) => void,
-  docId?: string | null
+  docId?: string | null,
+  shutterAngle = 0
 ): Promise<Blob> {
   const { fps, totalFrames } = timeline;
   const safeFps = Math.max(1, Number.isFinite(fps) ? fps : 12);
@@ -1567,8 +1626,14 @@ export async function exportAnimationToApng(
   let seq = 0;
   let frameWidth = dimensions.width;
   let frameHeight = dimensions.height;
-  const getFrame = createFrameSource('apng', timeline, dimensions, (options) =>
-    exportNativeDocumentImage({ docId: docId ?? null, format: 'png', options })
+  const getFrame = createFrameSource(
+    'apng',
+    timeline,
+    layers,
+    dimensions,
+    docId,
+    shutterAngle,
+    (options) => exportNativeDocumentImage({ docId: docId ?? null, format: 'png', options })
   );
 
   for (let f = 0; f < numFrames; f++) {

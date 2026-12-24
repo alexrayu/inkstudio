@@ -68,6 +68,7 @@ import {
   getShownMotions,
   replaceMotion,
 } from '../utils/layerMotion';
+import { SHUTTER_ANGLES, type MotionBlurStrength } from '../utils/motionBlur';
 import { getNativeLayerContentBounds } from '../utils/nativeEngineBridge';
 import {
   AUDIO_FILE_ACCEPT,
@@ -81,7 +82,7 @@ import { useTimelineZoom } from '../hooks/useTimelineZoom';
 import { useTimelinePlayback } from '../hooks/useTimelinePlayback';
 import type { CanvasNavigationHandle } from '../hooks/useCanvasNavigation';
 import { CameraControls, CameraTrackHeader } from './AnimationCameraTrack';
-import { KeyTrackRow } from './AnimationKeyTrack';
+import { KeyTrackRow, trackSelectCls } from './AnimationKeyTrack';
 import { MotionControls, MotionTrackHeaders, MotionTrackRows } from './AnimationMotionTracks';
 import { CameraLookThrough } from './CameraLookThrough';
 import {
@@ -126,6 +127,12 @@ const CEL_AREA_HEIGHT = 62;
 const SCROLLBAR_HEIGHT = 10;
 /** Rows of the camera, layers and sounds; more of them scroll */
 const MAX_VISIBLE_ROWS = 6;
+const MOTION_BLUR_LABELS: Array<[MotionBlurStrength, string]> = [
+  ['off', 'Off'],
+  ['light', 'Light'],
+  ['normal', 'Normal'],
+  ['strong', 'Strong'],
+];
 const NO_AUDIO: readonly AnimationAudioClip[] = [];
 const NO_LAYERS: ReadonlySet<string> = new Set();
 
@@ -173,7 +180,7 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
   viewportRef,
   navigation,
 }) => {
-  const { t } = useI18n();
+  const { t, tc } = useI18n();
   const activeDocumentId = useDocumentStore((s) => s.activeDocumentId);
   const activeLayerId = useDocumentStore((s) => s.activeLayerId);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
@@ -187,6 +194,7 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
   const [unsupportedFormats, setUnsupportedFormats] = useState<AnimationExportFormat[]>([]);
   const [silentFormats, setSilentFormats] = useState<AnimationExportFormat[]>(['gif', 'apng']);
   const [includeAudio, setIncludeAudio] = useState<boolean>(true);
+  const [motionBlur, setMotionBlur] = useState<MotionBlurStrength>('off');
   const [selectedAudioId, setSelectedAudioId] = useState<string | null>(null);
   const [isImportingAudio, setIsImportingAudio] = useState<boolean>(false);
   const exportCancelledRef = useRef<boolean>(false);
@@ -243,6 +251,10 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
   const motions = useMemo(
     () => getShownMotions(timeline, validLayerIds),
     [timeline.motions, validLayerIds]
+  );
+  /** Whether motion blur would change anything */
+  const hasMovement = [...motions, ...(activeCamera ? [activeCamera] : [])].some(
+    (track) => track.keys.length > 1
   );
   const selectedMotionLayerId = useLayerMotionStore((s) => s.selectedLayerId);
   const selectedMotionIndex = motions.findIndex((m) => m.layerId === selectedMotionLayerId);
@@ -1355,14 +1367,29 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
         includeAudio && !silentFormats.includes(exportFormat)
           ? await renderAudioMix(timeline.audioClips, timeline.fps, timeline.totalFrames)
           : null;
+      const shutterAngle = SHUTTER_ANGLES[motionBlur];
       let blob: Blob;
       let filename = `animation_${Date.now()}`;
 
       if (exportFormat === 'gif') {
-        blob = await exportAnimationToGif(timeline, layers, dimensions, onProgress, activeDocumentId);
+        blob = await exportAnimationToGif(
+          timeline,
+          layers,
+          dimensions,
+          onProgress,
+          activeDocumentId,
+          shutterAngle
+        );
         filename += '.gif';
       } else if (exportFormat === 'apng') {
-        blob = await exportAnimationToApng(timeline, layers, dimensions, onProgress, activeDocumentId);
+        blob = await exportAnimationToApng(
+          timeline,
+          layers,
+          dimensions,
+          onProgress,
+          activeDocumentId,
+          shutterAngle
+        );
         filename += '.png';
       } else if (exportFormat === 'webm' || exportFormat === 'mp4') {
         blob = await exportAnimationToVideo(
@@ -1372,7 +1399,8 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
           onProgress,
           activeDocumentId,
           exportFormat,
-          audio
+          audio,
+          shutterAngle
         );
         filename += `.${exportFormat}`;
       } else {
@@ -1382,7 +1410,8 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
           dimensions,
           onProgress,
           activeDocumentId,
-          audio
+          audio,
+          shutterAngle
         );
         filename += '.zip';
       }
@@ -2780,6 +2809,26 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
               <div>{t('Total Frames: {count}', { count: timeline.totalFrames })}</div>
               {exportFormat === 'mp4' && <div>{t('MP4 has no transparency: empty areas turn white')}</div>}
             </div>
+
+            {hasMovement && (
+              <label className="flex items-center justify-between gap-2 text-[11px] text-ui-primary">
+                <span>{t('Motion Blur')}</span>
+                <select
+                  data-testid="animation-export-motion-blur"
+                  title={t('Blurs layers and the camera while they move between keys')}
+                  value={motionBlur}
+                  disabled={isExporting}
+                  onChange={(e) => setMotionBlur(e.target.value as MotionBlurStrength)}
+                  className={trackSelectCls}
+                >
+                  {MOTION_BLUR_LABELS.map(([strength, label]) => (
+                    <option key={strength} value={strength}>
+                      {tc('motionBlur', label)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
 
             {audioClips.some(isAudible) &&
               (silentFormats.includes(exportFormat) ? (

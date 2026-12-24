@@ -266,6 +266,12 @@ export interface NativeFlattenView {
   };
 }
 
+/** Where everything is at one moment of a frame with motion blur */
+export interface NativeFlattenMoment {
+  view?: NativeFlattenView;
+  layerPoses: Record<string, NativeLayerPose>;
+}
+
 export interface NativeFlattenOptions {
   view?: NativeFlattenView;
   maxDim?: number;
@@ -277,6 +283,8 @@ export interface NativeFlattenOptions {
   applyValueCheck?: boolean;
   celVisibilityOverrides?: Record<string, boolean>;
   layerPoses?: Record<string, NativeLayerPose>;
+  /** The frame is the mean of these, which replace `view` and `layerPoses` */
+  moments?: NativeFlattenMoment[];
   onionSkinFrames?: NativeOnionSkinFrame[];
 }
 

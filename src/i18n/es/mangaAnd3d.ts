@@ -614,6 +614,11 @@ export const ES_MANGA_AND_3D: TranslationDictionary = {
   "This system can't add sound to this format": 'Este sistema no puede añadir sonido a este formato',
   'This format has no sound': 'Este formato no tiene sonido',
   'Include sound': 'Incluir sonido',
+  'Blurs layers and the camera while they move between keys':
+    'Desenfoca las capas y la cámara mientras se mueven entre claves',
+  'motionBlur::Light': 'Ligero',
+  'motionBlur::Normal': 'Normal',
+  'motionBlur::Strong': 'Fuerte',
   'Add the sound as audio.wav': 'Añadir el sonido como audio.wav',
   'None (Alt+C adds a cel)':
     'Ninguno (Alt+C añade un cel)',

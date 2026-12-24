@@ -1424,6 +1424,7 @@ async fn native_engine_render_navigator_preview(
         apply_value_check: apply_value_check.unwrap_or(false),
         cel_visibility_overrides: std::collections::HashMap::new(),
         layer_poses: std::collections::HashMap::new(),
+        moments: Vec::new(),
         onion_skin_frames: Vec::new(),
     };
     let (w, h, rgba) = tokio::task::spawn_blocking(move || {

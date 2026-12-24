@@ -19,8 +19,8 @@ use ink_engine::document::{
 };
 use ink_engine::history::{HistoryItemMeta, HistoryStateSnapshot, SelectiveUndoOutcome};
 use ink_engine::io::{
-    camera_view::sample_view_rgba, compositor_cpu, encode_document_checkpoint, encode_rgba8_to_png, parse_ink_document,
-    png_bytes_to_data_url, replay_recovery_into_document, serialize_ink_document,
+    camera_view::sample_view_rgba, compositor_cpu, encode_document_checkpoint, encode_rgba8_to_png,
+    moments::flatten_moments, parse_ink_document, png_bytes_to_data_url, replay_recovery_into_document, serialize_ink_document,
     write_ink_document_to_file, SerializedInkResult, StreamedInkSaveResult, WalRawEntry,
 };
 use ink_engine::memory::{MemoryBudgetConfig, MemoryStats, ScratchBackend, ScratchTileWrite};
@@ -1735,6 +1735,13 @@ where
 /// adjustments, layer styles, comic frames, soft proof, and value check), falling back cleanly
 /// to CPU compositing if the DX12 engine is inactive (e.g. headless unit tests).
 pub fn flatten_document_rgba(
+    doc_id: Option<String>,
+    options: FlattenOptions,
+) -> Result<(u32, u32, Vec<u8>), String> {
+    flatten_moments(options, |options| flatten_one_moment(doc_id.clone(), options))
+}
+
+fn flatten_one_moment(
     doc_id: Option<String>,
     options: FlattenOptions,
 ) -> Result<(u32, u32, Vec<u8>), String> {

@@ -614,6 +614,11 @@ export const JA_MANGA_AND_3D: TranslationDictionary = {
   "This system can't add sound to this format": 'このシステムではこの形式に音声を追加できません',
   'This format has no sound': 'この形式には音声がありません',
   'Include sound': '音声を含める',
+  'Blurs layers and the camera while they move between keys':
+    'キーの間で動いているレイヤーとカメラをぼかします',
+  'motionBlur::Light': '弱',
+  'motionBlur::Normal': '標準',
+  'motionBlur::Strong': '強',
   'Add the sound as audio.wav': '音声を audio.wav として追加',
   'None (Alt+C adds a cel)':
     'なし（Alt+Cでセルを追加）',
