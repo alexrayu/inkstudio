@@ -6,6 +6,7 @@ import { PenPathOverlay } from '../PenPathOverlay';
 import { FrameEditOverlay } from '../FrameEditOverlay';
 import { QuickShapeOverlay } from '../QuickShapeOverlay';
 import { CanvasResizeOverlay } from '../CanvasResizeOverlay';
+import { CameraFrameOverlay } from '../CameraFrameOverlay';
 import { RemotePeerCursorsOverlay } from './RemotePeerCursorsOverlay';
 import { CanvasAreaProps, formatArtboardTransform } from './types';
 
@@ -683,6 +684,12 @@ export const CanvasArtboardOverlays: React.FC<CanvasArtboardOverlaysProps> = ({
           />
         </React.Suspense>
       )}
+
+      <CameraFrameOverlay
+        timeline={canvasProps.animationTimeline}
+        dimensions={dimensions}
+        zoom={liveZoom}
+      />
 
       {/* Interactive Resize Canvas / Manual Crop Overlay */}
       <CanvasResizeOverlay

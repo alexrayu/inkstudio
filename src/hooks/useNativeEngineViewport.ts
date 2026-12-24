@@ -5,6 +5,7 @@ import { CanvasNavigationHandle } from './useCanvasNavigation';
 import {
   selectIsAnyModalOpen,
   uiStoreActions,
+  useAnimationCameraStore,
   useDocumentStore,
   useToolStore,
   useUiStore,
@@ -632,6 +633,8 @@ export function useNativeEngineViewport({
   const appearance = useUiStore((s) => s.appSettings.appearance);
   const modifierKeys = useUiStore((s) => s.appSettings.modifierKeys);
   const isResizeCanvasModalOpen = useUiStore((s) => s.isResizeCanvasModalOpen);
+  // The pointer moves the camera frame instead of drawing
+  const isEditingCamera = useAnimationCameraStore((s) => s.isSelected && !s.isLookingThrough);
   const wheelModeRaw = modifierKeys?.mouseWheel ?? 'zoom';
   const globalPressureCurve = useUiStore((s) => s.appSettings.pressureCurve);
   const isUpdaterModalOpen = useUpdaterStore((s) => s.isModalOpen);
@@ -1508,6 +1511,7 @@ export function useNativeEngineViewport({
     if (!nativeActive || !hasOpenDocument) return;
     const hideCursor =
       isModalOpen ||
+      isEditingCamera ||
       isSpaceDown ||
       isPanning ||
       isRotating ||
@@ -1545,6 +1549,7 @@ export function useNativeEngineViewport({
     cursorRotationSpec.source,
     cursorRotationSpec.orientationOffsetDeg,
     isModalOpen,
+    isEditingCamera,
     isSpaceDown,
     isPanning,
     isRotating,
@@ -1569,7 +1574,7 @@ export function useNativeEngineViewport({
 
     void setNativePolicy({
       activeTool: classifyNativeTool(tool),
-      nativeStrokeEnabled: nativeStrokeOwned && !isResizingBrush,
+      nativeStrokeEnabled: nativeStrokeOwned && !isResizingBrush && !isEditingCamera,
       wheelMode,
       textInputFocused,
       workspaceInteracting,
@@ -1583,6 +1588,7 @@ export function useNativeEngineViewport({
     tool,
     nativeStrokeOwned,
     isResizingBrush,
+    isEditingCamera,
     wheelModeRaw,
     modifierKeys,
     isResizeCanvasModalOpen,

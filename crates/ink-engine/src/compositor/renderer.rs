@@ -2482,6 +2482,8 @@ struct FrameRenderView {
     lod: u8,
     camera_sig: u64,
     force_nearest: bool,
+    /// Exports only what is on the canvas, for cameras that see past its edges.
+    clip_to_canvas: bool,
 }
 
 impl FrameRenderView {
@@ -2565,6 +2567,7 @@ impl FrameRenderView {
             lod,
             camera_sig: h.finish(),
             force_nearest,
+            clip_to_canvas: false,
         }
     }
 
@@ -5216,8 +5219,13 @@ impl WgpuCompositor {
         let export_pipes = self.export_pipelines_arc(device);
         let doc_w = doc.dimensions.width.max(1);
         let doc_h = doc.dimensions.height.max(1);
+        if options.view.is_some_and(|view| !view.is_valid()) {
+            return Err("Invalid flatten view".to_string());
+        }
 
-        let (src_x, src_y, src_w, src_h) = if let Some(reg) = options.region {
+        let (src_x, src_y, src_w, src_h) = if let Some(view) = options.view {
+            (0.0, 0.0, view.width, view.height)
+        } else if let Some(reg) = options.region {
             let x0 = reg.x.clamp(0, doc_w as i32);
             let y0 = reg.y.clamp(0, doc_h as i32);
             let x1 = reg.x.saturating_add(reg.width as i32).clamp(x0, doc_w as i32);
@@ -5232,7 +5240,8 @@ impl WgpuCompositor {
             (0.0, 0.0, doc_w, doc_h)
         };
 
-        let (out_w, out_h) = if let Some(max_d) = options.max_dim {
+        let max_dim = options.max_dim.filter(|_| options.view.is_none());
+        let (out_w, out_h) = if let Some(max_d) = max_dim {
             let max_d = max_d.max(1);
             if src_w <= max_d && src_h <= max_d {
                 (src_w, src_h)
@@ -5249,7 +5258,10 @@ impl WgpuCompositor {
 
         // Use min(scale_x, scale_y) centered on the source region so extreme aspect ratios
         // (e.g. tall webtoons) never suffer X/Y scale aspect drift or edge clipping!
-        let scale = (out_w as f32 / src_w as f32).min(out_h as f32 / src_h as f32);
+        let scale = match options.view {
+            Some(view) => view.camera.zoom,
+            None => (out_w as f32 / src_w as f32).min(out_h as f32 / src_h as f32),
+        };
         let max_style_doc_margin = doc
             .layers
             .iter()
@@ -5281,8 +5293,22 @@ impl WgpuCompositor {
             1.0,
         );
 
-        let src_center_x = src_x + src_w as f32 * 0.5;
-        let src_center_y = src_y + src_h as f32 * 0.5;
+        // Centered aspect-preserving orthographic camera mapping source region onto (out_w, out_h)
+        let full_cam = match options.view {
+            Some(view) => view.camera,
+            None => CameraState {
+                pan_x: (out_w as f32 - (src_x * 2.0 + src_w as f32 - doc_w as f32) * scale) * 0.5,
+                pan_y: (out_h as f32 - (src_y * 2.0 + src_h as f32 - doc_h as f32) * scale) * 0.5,
+                zoom: scale,
+                rotation: 0.0,
+                flip_x: false,
+                flip_y: false,
+            },
+        };
+        let is_1to1 = match options.view {
+            Some(view) => view.is_pixel_aligned(doc_w, doc_h),
+            None => (scale - 1.0).abs() < 1e-4,
+        };
         let active_id_ref = doc.active_layer_id.as_deref();
 
         // Scope export GPU targets locally so ALL export VRAM is released immediately on return!
@@ -5317,21 +5343,14 @@ impl WgpuCompositor {
                 });
                 readback_surf.ensure_size(device, "ink-export-readback-rgba8", chunk_w, chunk_h);
 
-                // Centered aspect-preserving orthographic camera mapping source region onto (out_w, out_h)
                 let cam = CameraState {
-                    pan_x: (out_w as f32 * 0.5)
-                        - (cx as f32 - pad_l as f32)
-                        - (src_center_x - doc_w as f32 * 0.5) * scale,
-                    pan_y: (out_h as f32 * 0.5)
-                        - (cy as f32 - pad_t as f32)
-                        - (src_center_y - doc_h as f32 * 0.5) * scale,
-                    zoom: scale,
-                    rotation: 0.0,
-                    flip_x: false,
-                    flip_y: false,
+                    pan_x: full_cam.pan_x - (cx as f32 - pad_l as f32),
+                    pan_y: full_cam.pan_y - (cy as f32 - pad_t as f32),
+                    ..full_cam
                 };
-                let is_1to1 = (scale - 1.0).abs() < 1e-4;
-                let view = FrameRenderView::new(doc, cam, chunk_w, chunk_h, 1.0, is_1to1, is_1to1);
+                let mut view =
+                    FrameRenderView::new(doc, cam, chunk_w, chunk_h, 1.0, is_1to1, is_1to1);
+                view.clip_to_canvas = options.view.is_some();
                 let full_scissor = ScissorRect::full(chunk_w, chunk_h);
 
                 tile_pool.begin_frame();
@@ -11438,7 +11457,7 @@ fn present_scene_to_view(
             targets.width as f32,
             targets.height as f32,
             scene_scale,
-            0.0,
+            f32::from(u8::from(view.clip_to_canvas)),
         ],
     };
     let u_off = arenas.push_uniform(device, queue, encoder, &uniforms);

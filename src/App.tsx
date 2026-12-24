@@ -126,6 +126,9 @@ function analyzeAnimationTimelineDiff(
   if (before.audioClips !== after.audioClips) {
     return { changed: true, label: t('Update Animation Sound') };
   }
+  if (before.camera !== after.camera) {
+    return { changed: true, label: t('Update Animation Camera') };
+  }
   if (
     before.fps !== after.fps ||
     before.totalFrames !== after.totalFrames ||
@@ -257,6 +260,7 @@ export function App() {
           synced.timeline !== null &&
           synced.timeline.cels === timeline.cels &&
           synced.timeline.audioClips === timeline.audioClips &&
+          synced.timeline.camera === timeline.camera &&
           synced.timeline.onionSkin === timeline.onionSkin &&
           synced.timeline.fps === timeline.fps &&
           synced.timeline.totalFrames === timeline.totalFrames &&
@@ -272,6 +276,7 @@ export function App() {
                 loop: persistable.loop,
                 cels: persistable.cels,
                 audioClips: persistable.audioClips,
+                camera: persistable.camera,
                 onionSkin: persistable.onionSkin,
               })
             : 'disabled';
@@ -1215,6 +1220,7 @@ export function App() {
     resetZoomAndCenter: nav.resetZoomAndCenter,
     resetHistory: drawing.resetHistory,
     pushHistoryStep: drawing.pushHistoryStep,
+    applyAnimationTimeline: applyAnimationTimelineState,
     showToast,
   });
 

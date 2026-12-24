@@ -4,6 +4,7 @@ import { useDocumentStore, useUiStore, useWorkspaceStore, uiStoreActions } from 
 import { isActiveLayerHiddenOnEmptyFrame } from '../utils/animationEngine';
 import { FloatingBrushPill } from './FloatingBrushPill';
 import { CanvasResizeMarqueeBackdrop } from './CanvasResizeOverlay';
+import { CameraFrameBackdrop } from './CameraFrameOverlay';
 import {
   CanvasAreaProps,
   SelectionCombineCursorMode,
@@ -357,6 +358,15 @@ export const CanvasArea: React.FC<CanvasAreaProps> = React.memo((props) => {
       (effectiveTool === 'fill' && fillSettings?.method === 'paint-unfilled'));
 
   const canvasCursorStyle = getCursorStyle({ ...cursorStyleBase, isOverCanvas: true });
+  const isNavigationActive =
+    isSpaceDown ||
+    isPanning ||
+    isRotating ||
+    isZoomDragging ||
+    effectiveIsRotateModifier ||
+    effectiveHeldModifierAction === 'pan' ||
+    effectiveHeldModifierAction === 'rotate' ||
+    effectiveHeldModifierAction === 'zoom-drag';
 
   return (
     <main
@@ -420,16 +430,23 @@ export const CanvasArea: React.FC<CanvasAreaProps> = React.memo((props) => {
         flipX={liveFlipX}
         flipY={liveFlipY}
         isSpaceDown={isSpaceDown}
-        isNavigationActive={
-          isSpaceDown ||
-          isPanning ||
-          isRotating ||
-          isZoomDragging ||
-          effectiveIsRotateModifier ||
-          effectiveHeldModifierAction === 'pan' ||
-          effectiveHeldModifierAction === 'rotate' ||
-          effectiveHeldModifierAction === 'zoom-drag'
-        }
+        isNavigationActive={isNavigationActive}
+      />
+
+      <CameraFrameBackdrop
+        timeline={animationTimeline}
+        onUpdateTimeline={props.onUpdateAnimationTimeline}
+        dimensions={dimensions}
+        viewportRef={viewportRef}
+        navigation={navigation}
+        view={{
+          pan: livePan,
+          zoom: liveZoom,
+          rotation: liveRotation,
+          flipX: liveFlipX,
+          flipY: liveFlipY,
+        }}
+        isNavigationActive={isNavigationActive}
       />
 
       {/* Artboard Container with 2D Affine Transformation (Pan, Zoom, Rotation, and Non-Destructive View Flip) */}

@@ -21,6 +21,7 @@ import {
 import { PerspectiveRuler, StraightRuler, VanishingPoint } from '../types/perspective';
 import { AnchorPosition, ResizeCanvasOptions } from '../types/settings';
 import { sanitizeAudioClips } from './animationAudioClips';
+import { sanitizeAnimationCamera } from './animationCamera';
 import { normalizeLayerColorLabel } from './layerOrganization';
 import { MAX_TONE_FREQUENCY, isToneDotShape } from './toneCatalog';
 
@@ -554,6 +555,7 @@ export function sanitizeAnimationTimeline(raw: unknown): AnimationTimeline | nul
     : {}) as Record<string, unknown>;
 
   const audioClips = sanitizeAudioClips(t.audioClips);
+  const camera = sanitizeAnimationCamera(t.camera);
 
   return {
     fps: Math.round(clampFinite(t.fps, 1, 120, 12)),
@@ -561,6 +563,7 @@ export function sanitizeAnimationTimeline(raw: unknown): AnimationTimeline | nul
     currentFrame: Math.round(clampFinite(t.currentFrame, 0, totalFrames - 1, 0)),
     cels,
     ...(audioClips ? { audioClips } : {}),
+    ...(camera ? { camera } : {}),
     onionSkin: {
       enabled: Boolean(os.enabled),
       prevFrames: Math.round(clampFinite(os.prevFrames, 0, 10, 1)),

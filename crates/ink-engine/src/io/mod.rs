@@ -3,6 +3,7 @@
 //! and in-process crash recovery WAL/checkpoint codecs.
 
 pub mod audio_sources;
+pub mod camera_view;
 pub mod compositor_cpu;
 pub mod image_codec;
 pub mod ink_format;

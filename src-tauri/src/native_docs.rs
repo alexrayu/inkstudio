@@ -19,7 +19,7 @@ use ink_engine::document::{
 };
 use ink_engine::history::{HistoryItemMeta, HistoryStateSnapshot, SelectiveUndoOutcome};
 use ink_engine::io::{
-    compositor_cpu, encode_document_checkpoint, encode_rgba8_to_png, parse_ink_document,
+    camera_view::sample_view_rgba, compositor_cpu, encode_document_checkpoint, encode_rgba8_to_png, parse_ink_document,
     png_bytes_to_data_url, replay_recovery_into_document, serialize_ink_document,
     write_ink_document_to_file, SerializedInkResult, StreamedInkSaveResult, WalRawEntry,
 };
@@ -1196,6 +1196,7 @@ pub fn remove_mask(
     Ok(res)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn resize_canvas(
     doc_id: &str,
     new_dims: CanvasDimensions,
@@ -1204,6 +1205,7 @@ pub fn resize_canvas(
     scale_content: bool,
     bg_hex: &str,
     record_history: bool,
+    document_state_delta: Option<serde_json::Value>,
 ) -> Result<DocumentMetaSnapshot, String> {
     native_engine::barrier_flush_active_stroke(true);
     let docs = documents_handle();
@@ -1220,6 +1222,7 @@ pub fn resize_canvas(
             scale_content,
             bg_hex,
             record_history,
+            document_state_delta,
             Some(scratch.as_ref()),
         )?;
         let _ = mgr.enforce_memory_budget();
@@ -1753,7 +1756,10 @@ pub fn flatten_document_rgba(
         (doc.clone_cow_snapshot(), scratch)
     };
 
-    if let Some(max_dim) = options.max_dim {
+    if options.view.is_some_and(|view| !view.is_valid()) {
+        return Err("Invalid flatten view".to_string());
+    }
+    if let Some(max_dim) = options.max_dim.filter(|_| options.view.is_none()) {
         compositor_cpu::composite_document_downscaled_rgba(
             &snapshot,
             max_dim.max(1),
@@ -1783,7 +1789,13 @@ pub fn flatten_document_rgba(
                 snapshot.canvas_texture.as_ref(),
             );
         }
-        Ok((snapshot.dimensions.width, snapshot.dimensions.height, rgba))
+        let (w, h) = (snapshot.dimensions.width, snapshot.dimensions.height);
+        if let Some(view) = options.view {
+            let picture =
+                sample_view_rgba(&rgba, w, h, &view, options.fill_white_background);
+            return Ok((view.width, view.height, picture));
+        }
+        Ok((w, h, rgba))
     }
 }
 

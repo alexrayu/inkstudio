@@ -14,15 +14,23 @@ import {
   GripVertical,
   BoxSelect,
   Music,
+  Video,
   X,
 } from 'lucide-react';
 import {
   AnimationAudioClip,
+  AnimationCamera,
   AnimationTimeline as TimelineData,
   LayerItem,
   AnimationExportFormat,
 } from '../types/editor';
-import { useDocumentStore, useUiStore, uiStoreActions } from '../stores';
+import {
+  useAnimationCameraStore,
+  useDocumentStore,
+  useToolStore,
+  useUiStore,
+  uiStoreActions,
+} from '../stores';
 import {
   AnimationCelInsertMode,
   AnimationCelSpan,
@@ -47,6 +55,7 @@ import {
 } from '../utils/animationEngine';
 import { getVideoExportSupport } from '../utils/videoEncoder';
 import { MAX_AUDIO_CLIPS, getFramesForAudioClip } from '../utils/animationAudioClips';
+import { createAnimationCamera, getActiveCamera, removeCameraKey } from '../utils/animationCamera';
 import {
   AUDIO_FILE_ACCEPT,
   importAudioFile,
@@ -57,6 +66,9 @@ import {
 } from '../services/animationAudio';
 import { useTimelineZoom } from '../hooks/useTimelineZoom';
 import { useTimelinePlayback } from '../hooks/useTimelinePlayback';
+import type { CanvasNavigationHandle } from '../hooks/useCanvasNavigation';
+import { CameraControls, CameraTrackHeader, CameraTrackRow } from './AnimationCameraTrack';
+import { CameraLookThrough } from './CameraLookThrough';
 import {
   AUDIO_ROW_HEIGHT,
   AudioClipControls,
@@ -122,6 +134,8 @@ export interface AnimationTimelineProps {
   onSelectCelLayer?: (layerId: string) => void;
   onRenameCel?: (layerId: string, name: string) => void;
   onClose?: () => void;
+  viewportRef?: React.RefObject<HTMLDivElement | null>;
+  navigation?: CanvasNavigationHandle;
 }
 
 export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
@@ -135,6 +149,8 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
   onSelectCelLayer,
   onRenameCel,
   onClose,
+  viewportRef,
+  navigation,
 }) => {
   const { t } = useI18n();
   const activeDocumentId = useDocumentStore((s) => s.activeDocumentId);
@@ -195,6 +211,14 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
   const audioSources = useAudioSources(audioClips);
   const selectedAudio = audioClips.find((c) => c.id === selectedAudioId) ?? null;
   const visibleAudioRows = Math.min(audioClips.length, MAX_VISIBLE_AUDIO_ROWS);
+
+  const activeCamera = getActiveCamera(timeline);
+  const cameraDraft = useAnimationCameraStore((s) => s.draft);
+  const camera = activeCamera && (cameraDraft ?? activeCamera);
+  const hasCamera = camera !== null;
+  const isCameraSelected = useAnimationCameraStore((s) => s.isSelected) && hasCamera;
+  const isLookingThrough = useAnimationCameraStore((s) => s.isLookingThrough);
+  const visibleRows = visibleAudioRows + (hasCamera ? 1 : 0);
 
   const displayTimeline = dragPreview ? dragPreview.previewTimeline : timeline;
   const zoom = useTimelineZoom({
@@ -264,7 +288,7 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
     celActionsMenu?.anchor,
     celActionsMenu?.left,
     celRename,
-    visibleAudioRows,
+    visibleRows,
   ]);
 
   // The track keeps focus where it is on click, so the rename box can't rely on blur alone
@@ -317,6 +341,54 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
       window.removeEventListener('keydown', handleKeyDown, true);
     };
   }, [hasSelectedAudio]);
+
+  // The camera can also be dragged on the canvas, so it stays selected there; another tool or panel
+  // ends the editing
+  useEffect(() => {
+    if (!isCameraSelected) return;
+    const deselect = () => useAnimationCameraStore.setState({ isSelected: false });
+    const handleOutside = (e: PointerEvent) => {
+      const target = e.target as Node;
+      if (!timelineRootRef.current?.contains(target) && !viewportRef?.current?.contains(target)) {
+        deselect();
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        isImeComposing(e) ||
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target?.isContentEditable ||
+        document.querySelector('[role="dialog"]') ||
+        useAnimationCameraStore.getState().draft
+      ) {
+        return;
+      }
+      if (e.key === 'Delete' || e.key === 'Backspace') deleteCameraKeyRef.current();
+      else if (e.key === 'Escape') deselect();
+      else return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    const { tool } = useToolStore.getState();
+    const unsubscribe = useToolStore.subscribe(() => {
+      if (useToolStore.getState().tool !== tool) deselect();
+    });
+    window.addEventListener('pointerdown', handleOutside, true);
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => {
+      unsubscribe();
+      window.removeEventListener('pointerdown', handleOutside, true);
+      window.removeEventListener('keydown', handleKeyDown, true);
+    };
+  }, [isCameraSelected, viewportRef]);
+
+  // Nothing of the camera stays behind when it is turned off, with another document or without
+  // the timeline
+  useEffect(() => {
+    if (hasCamera) return () => useAnimationCameraStore.reset();
+  }, [hasCamera, activeDocumentId]);
 
   // Offer only the video formats this system can encode
   useEffect(() => {
@@ -496,7 +568,13 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
       (timelineRef.current.audioClips ?? []).map((c) => (c.id === clip.id ? clip : c))
     );
 
+  const deselectTracks = () => {
+    setSelectedAudioId(null);
+    useAnimationCameraStore.setState({ isSelected: false });
+  };
+
   const selectAudioClip = (id: string | null) => {
+    deselectTracks();
     setSelectedAudioId(id);
     setSelectedCelStarts([]);
     setCelActionsMenu(null);
@@ -509,6 +587,31 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
   };
   const deleteSelectedAudioRef = useRef(deleteSelectedAudio);
   deleteSelectedAudioRef.current = deleteSelectedAudio;
+
+  const changeCamera = (next: AnimationCamera) => {
+    if (next !== timelineRef.current.camera) {
+      onChangeTimelineRef.current({ ...timelineRef.current, camera: next });
+    }
+  };
+
+  const selectCamera = () => {
+    selectAudioClip(null);
+    useAnimationCameraStore.setState({ isSelected: true });
+  };
+
+  const toggleCamera = () => {
+    const saved = timelineRef.current.camera;
+    changeCamera(
+      saved ? { ...saved, enabled: !saved.enabled } : createAnimationCamera(dimensions)
+    );
+    if (!saved?.enabled) selectCamera();
+  };
+
+  const deleteCameraKey = () => {
+    if (activeCamera) changeCamera(removeCameraKey(activeCamera, timelineRef.current.currentFrame));
+  };
+  const deleteCameraKeyRef = useRef(deleteCameraKey);
+  deleteCameraKeyRef.current = deleteCameraKey;
 
   /** Adds each file as its own row, starting at the playhead; all of them are one undo step. */
   const handleImportAudio = async (files: File[]) => {
@@ -657,7 +760,7 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
     e.preventDefault();
     e.stopPropagation();
     setCelActionsMenu(null);
-    setSelectedAudioId(null);
+    deselectTracks();
 
     const downFrame = clientXToFrame(e.clientX, timelineRef.current.totalFrames);
     startMarqueeSelection(e.clientX, downFrame, {
@@ -678,7 +781,7 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
     e.preventDefault();
     e.stopPropagation();
     setCelActionsMenu(null);
-    setSelectedAudioId(null);
+    deselectTracks();
 
     const startTl = timelineRef.current;
     const downFrame = clientXToFrame(e.clientX, startTl.totalFrames);
@@ -1207,7 +1310,7 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
       ) ?? null
     : null;
 
-  const popupBottom = 78 + visibleAudioRows * AUDIO_ROW_HEIGHT;
+  const popupBottom = 78 + visibleRows * AUDIO_ROW_HEIGHT;
   const frameWidth = zoom.frameWidth;
   const rulerStep =
     RULER_LABEL_STEPS.find((step) => step * frameWidth >= MIN_RULER_LABEL_SPACING) ?? 1000;
@@ -1215,7 +1318,7 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
   for (let f = zoom.firstVisibleFrame; f < zoom.lastVisibleFrame; f++) {
     if (rulerStep === 1 || f === 0 || (f + 1) % rulerStep === 0) rulerFrames.push(f);
   }
-  const exportSize = getAnimationExportSize(exportFormat, dimensions);
+  const exportSize = getAnimationExportSize(exportFormat, timeline, dimensions);
 
   const canDecreaseSelectedCels = selectedSpans.some((s) => s.duration > 1);
 
@@ -1313,6 +1416,17 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
       tabIndex={-1}
       className="absolute inset-x-0 bottom-0 z-40 bg-ui-panel border-t border-ui-default shadow-ui-floating flex flex-col select-none text-xs text-ui-primary outline-none"
     >
+      {camera && isLookingThrough && viewportRef && navigation && (
+        <CameraLookThrough
+          camera={camera}
+          frame={timeline.currentFrame}
+          dimensions={dimensions}
+          viewportRef={viewportRef}
+          timelineRef={timelineRootRef}
+          navigation={navigation}
+        />
+      )}
+
       {/* 1. Header & Transport Controls Dock */}
       <div className="flex items-center justify-between px-3 py-1.5 border-b border-ui-subtle bg-ui-header">
         {/* Playback Transport */}
@@ -1491,6 +1605,26 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
               void handleImportAudio(files);
             }}
           />
+
+          <button
+            type="button"
+            data-testid="animation-camera-toggle"
+            aria-pressed={hasCamera}
+            onClick={toggleCamera}
+            className={`px-2 py-1 rounded-ui-sm text-[11px] flex items-center gap-1 transition-colors cursor-pointer ${
+              hasCamera
+                ? 'bg-ui-accent-subtle text-ui-accent ring-1 ring-ui-accent-border'
+                : 'bg-ui-input border border-ui-subtle text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover'
+            }`}
+            title={
+              hasCamera
+                ? t('Turn the camera off (its keys are kept)')
+                : t('Animate a camera: move, zoom and rotate the picture')
+            }
+          >
+            <Video className="w-3 h-3" />
+            <span>{t('Camera')}</span>
+          </button>
 
           {/* Drag-Select Cels Mode Toggle */}
           <button
@@ -1755,16 +1889,19 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
       {/* 2. Interactive Scrubber & Rearrangeable Cel Timeline Track */}
       <div className="px-3 py-2 flex flex-col space-y-1.5 bg-ui-void">
         <div className="flex rounded-ui-sm border border-ui-default bg-ui-input overflow-hidden">
-          {audioClips.length > 0 && (
+          {visibleRows > 0 && (
             <div
               ref={audioHeadersRef}
-              style={{ maxHeight: CEL_AREA_HEIGHT + visibleAudioRows * AUDIO_ROW_HEIGHT }}
+              style={{ maxHeight: CEL_AREA_HEIGHT + visibleRows * AUDIO_ROW_HEIGHT }}
               className="w-28 shrink-0 border-r border-ui-default overflow-hidden flex flex-col"
             >
               <div
                 style={{ height: CEL_AREA_HEIGHT }}
                 className="sticky top-0 z-10 bg-ui-input shrink-0"
               />
+              {hasCamera && (
+                <CameraTrackHeader isSelected={isCameraSelected} onSelect={selectCamera} />
+              )}
               <AudioTrackHeaders
                 clips={audioClips}
                 selectedId={selectedAudioId}
@@ -1785,7 +1922,7 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
               audioClips.length > MAX_VISIBLE_AUDIO_ROWS
                 ? {
                     maxHeight:
-                      CEL_AREA_HEIGHT + visibleAudioRows * AUDIO_ROW_HEIGHT + SCROLLBAR_HEIGHT,
+                      CEL_AREA_HEIGHT + visibleRows * AUDIO_ROW_HEIGHT + SCROLLBAR_HEIGHT,
                   }
                 : undefined
             }
@@ -1796,7 +1933,8 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
               style={{
                 minWidth: `${zoom.trackMinWidth}px`,
                 width: '100%',
-                height: CEL_AREA_HEIGHT + audioClips.length * AUDIO_ROW_HEIGHT,
+                height:
+                  CEL_AREA_HEIGHT + (audioClips.length + (hasCamera ? 1 : 0)) * AUDIO_ROW_HEIGHT,
               }}
               className="relative overflow-clip"
             >
@@ -2029,6 +2167,20 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
                 </div>
               </div>
 
+              {activeCamera && (
+                <CameraTrackRow
+                  camera={activeCamera}
+                  isSelected={isCameraSelected}
+                  currentFrame={displayTimeline.currentFrame}
+                  totalFrames={displayTimeline.totalFrames}
+                  frameWidth={frameWidth}
+                  firstVisibleFrame={zoom.firstVisibleFrame}
+                  lastVisibleFrame={zoom.lastVisibleFrame}
+                  onSelect={selectCamera}
+                  onChange={changeCamera}
+                  onSeek={seekToFrame}
+                />
+              )}
               {audioClips.length > 0 && (
                 <AudioTrackRows
                   clips={audioClips}
@@ -2113,6 +2265,13 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
                   applyTotalFrames(String(getFramesForAudioClip(selectedAudio, timeline.fps)))
                 }
                 onDelete={deleteSelectedAudio}
+              />
+            ) : isCameraSelected && camera ? (
+              <CameraControls
+                camera={camera}
+                frame={timeline.currentFrame}
+                canvas={dimensions}
+                onChange={changeCamera}
               />
             ) : isMultiSelected ? (
               <>

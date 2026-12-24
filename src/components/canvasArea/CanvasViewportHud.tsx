@@ -981,6 +981,8 @@ export const CanvasViewportHud: React.FC<CanvasViewportHudProps> = ({
             onDeleteCel={onDeleteAnimationCel || (() => {})}
             onSelectCelLayer={onSelectCelLayer}
             onRenameCel={onRenameCelLayer}
+            viewportRef={viewportRef}
+            navigation={navigation}
           />
         </React.Suspense>
       )}

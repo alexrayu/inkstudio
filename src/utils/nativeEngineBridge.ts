@@ -4,6 +4,7 @@ import type {
   CanvasColorMode,
   CanvasDimensions,
   CanvasTextureSettings,
+  DocumentStateDelta,
   ExpressionColor,
   HistoryItemMeta,
   LayerColorLabel,
@@ -240,7 +241,22 @@ export interface NativeCompositorDisplayConfig {
   renderScale?: number;
 }
 
+/** Renders the canvas as seen by this camera, in place of the whole canvas or a region. */
+export interface NativeFlattenView {
+  width: number;
+  height: number;
+  camera: {
+    panX: number;
+    panY: number;
+    zoom: number;
+    rotation: number;
+    flipX: boolean;
+    flipY: boolean;
+  };
+}
+
 export interface NativeFlattenOptions {
+  view?: NativeFlattenView;
   maxDim?: number;
   region?: { x: number; y: number; width: number; height: number };
   fillWhiteBackground?: boolean;
@@ -2908,6 +2924,8 @@ export async function resizeNativeCanvas(params: {
   scaleContent?: boolean;
   bgHex?: string;
   recordHistory?: boolean;
+  /** What undo has to restore in the app together with the canvas */
+  documentStateDelta?: DocumentStateDelta;
 }): Promise<NativeDocumentMetaSnapshot | null> {
   if (!cachedNativeActive || !isTauriDesktopRuntime()) return null;
   return inVectorRasterOrder(() =>
@@ -2919,6 +2937,7 @@ export async function resizeNativeCanvas(params: {
       scaleContent: Boolean(params.scaleContent),
       bgHex: params.bgHex ?? '#ffffff',
       recordHistory: params.recordHistory ?? true,
+      documentStateDelta: params.documentStateDelta ?? null,
     })
   );
 }

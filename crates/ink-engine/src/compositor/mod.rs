@@ -169,10 +169,46 @@ impl Default for CompositorDisplayConfig {
     }
 }
 
+/// A picture of `width × height` px taken by a camera that can be moved, zoomed and rotated.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FlattenView {
+    pub width: u32,
+    pub height: u32,
+    pub camera: crate::types::CameraState,
+}
+
+impl FlattenView {
+    pub fn is_valid(&self) -> bool {
+        let sides = 1..=crate::MAX_CANVAS_DIM;
+        let cam = &self.camera;
+        sides.contains(&self.width)
+            && sides.contains(&self.height)
+            && [cam.pan_x, cam.pan_y, cam.zoom, cam.rotation].iter().all(|v| v.is_finite())
+            && cam.zoom > 0.0
+    }
+
+    /// Canvas pixels fall exactly onto picture pixels.
+    pub(crate) fn is_pixel_aligned(&self, doc_w: u32, doc_h: u32) -> bool {
+        let cam = &self.camera;
+        let is_whole = |v: f32| (v - v.round()).abs() < 1e-3;
+        !cam.flip_x
+            && !cam.flip_y
+            && cam.rotation % 360.0 == 0.0
+            && (cam.zoom - 1.0).abs() < 1e-5
+            && is_whole(cam.pan_x - doc_w as f32 * 0.5)
+            && is_whole(cam.pan_y - doc_h as f32 * 0.5)
+    }
+}
+
 /// Options for headless document-space GPU flattening (`render_document_flattened`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FlattenOptions {
+    /// Renders what this camera sees instead of the canvas; `max_dim` and `region` are ignored.
+    /// Everything outside the canvas stays empty.
+    #[serde(default)]
+    pub view: Option<FlattenView>,
     /// Optional maximum output dimension in pixels (preserving aspect ratio).
     /// `None` renders at full document resolution (`width × height`).
     #[serde(default)]

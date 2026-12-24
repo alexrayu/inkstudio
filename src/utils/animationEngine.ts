@@ -10,10 +10,12 @@ import { saveFileWithDialog, SaveFileDialogResult } from './fileSaveDialog';
 import {
   exportNativeDocumentImage,
   flattenNativeDocument,
+  NativeFlattenOptions,
 } from './nativeEngineBridge';
 import { encodeVideo, evenVideoSize, VideoContainer } from './videoEncoder';
 import { PcmAudio, writeWav } from './audioEncoder';
 import { sanitizeAudioClips } from './animationAudioClips';
+import { getActiveCamera, getCameraFlattenView, sanitizeAnimationCamera } from './animationCamera';
 
 /** Every drawing is a layer, so memory runs out long before a higher limit would be useful. */
 export const MAX_ANIMATION_FRAMES = 3600;
@@ -260,12 +262,14 @@ export function sanitizeLoadedAnimationTimeline(
       : baseOnion;
 
   const audioClips = sanitizeAudioClips(raw.audioClips);
+  const camera = sanitizeAnimationCamera(raw.camera);
   return {
     fps,
     totalFrames,
     currentFrame,
     cels,
     ...(audioClips ? { audioClips } : {}),
+    ...(camera ? { camera } : {}),
     onionSkin,
     isPlaying: false,
     loop: raw.loop !== false,
@@ -1338,34 +1342,54 @@ function frameRenderError(): Error {
   return new Error(t('Could not render a frame of the animation'));
 }
 
-/** Pixel size of the exported file: GIF and video are scaled down to fit their size limit. */
-export function getAnimationExportSize(
+const isVideoFormat = (format: AnimationExportFormat) => format === 'webm' || format === 'mp4';
+
+/** GIF and video are scaled down to fit their size limit. */
+function getFrameSize(
   format: AnimationExportFormat,
-  dimensions: { width: number; height: number }
+  { width, height }: { width: number; height: number }
 ): { width: number; height: number } {
-  const { width, height } = dimensions;
-  const isVideo = format === 'webm' || format === 'mp4';
-  const maxDim = isVideo ? VIDEO_MAX_DIM : format === 'gif' ? GIF_MAX_DIM : Infinity;
+  const maxDim = isVideoFormat(format) ? VIDEO_MAX_DIM : format === 'gif' ? GIF_MAX_DIM : Infinity;
   const scale = Math.min(1, maxDim / Math.max(1, width, height));
-  const scaled = {
+  return {
     width: Math.max(1, Math.round(width * scale)),
     height: Math.max(1, Math.round(height * scale)),
   };
-  return isVideo ? evenVideoSize(scaled.width, scaled.height) : scaled;
 }
 
-/** Renders frames through `render`, reusing the last result while the same cel is held. */
+/** Pixel size of the exported file. With a camera it shows the camera picture, not the canvas. */
+export function getAnimationExportSize(
+  format: AnimationExportFormat,
+  timeline: Pick<AnimationTimeline, 'camera'>,
+  dimensions: { width: number; height: number }
+): { width: number; height: number } {
+  const size = getFrameSize(format, getActiveCamera(timeline) ?? dimensions);
+  return isVideoFormat(format) ? evenVideoSize(size.width, size.height) : size;
+}
+
+/** Renders frames through `render`, reusing the last result while nothing changes. */
 function createFrameSource<T>(
+  format: AnimationExportFormat,
   timeline: AnimationTimeline,
-  render: (celVisibilityOverrides: Record<string, boolean>) => Promise<T | null>
+  dimensions: { width: number; height: number },
+  render: (options: NativeFlattenOptions) => Promise<T | null>
 ): (frame: number) => Promise<T> {
-  let last: { cel: string | undefined; result: T } | null = null;
+  const camera = getActiveCamera(timeline);
+  const pictureSize = camera && getFrameSize(format, camera);
+  let last: { key: string; result: T } | null = null;
   return async (frame) => {
-    const cel = timeline.cels[frame];
-    if (!last || last.cel !== cel) {
-      const result = await render(buildCelVisibilityOverrides(timeline, frame));
+    const view =
+      camera && pictureSize
+        ? getCameraFlattenView(camera, frame, dimensions, pictureSize)
+        : undefined;
+    const key = JSON.stringify([timeline.cels[frame], view]);
+    if (!last || last.key !== key) {
+      const result = await render({
+        ...(view ? { view } : {}),
+        celVisibilityOverrides: buildCelVisibilityOverrides(timeline, frame),
+      });
       if (!result) throw frameRenderError();
-      last = { cel, result };
+      last = { key, result };
     }
     return last.result;
   };
@@ -1378,7 +1402,7 @@ function createFrameSource<T>(
 export async function exportAnimationToPngZip(
   timeline: AnimationTimeline,
   _layers: LayerItem[],
-  _dimensions: { width: number; height: number },
+  dimensions: { width: number; height: number },
   onProgress?: (current: number, total: number) => void,
   docId?: string | null,
   audio?: PcmAudio | null
@@ -1395,12 +1419,8 @@ export async function exportAnimationToPngZip(
     size += chunk.length;
     parts.push(new Blob([chunk as BlobPart]));
   });
-  const getFrame = createFrameSource(timeline, (celVisibilityOverrides) =>
-    exportNativeDocumentImage({
-      docId: docId ?? null,
-      format: 'png',
-      options: { celVisibilityOverrides },
-    })
+  const getFrame = createFrameSource('png-zip', timeline, dimensions, (options) =>
+    exportNativeDocumentImage({ docId: docId ?? null, format: 'png', options })
   );
 
   const addFile = (name: string, bytes: Uint8Array) => {
@@ -1430,7 +1450,7 @@ export async function exportAnimationToPngZip(
 export async function exportAnimationToVideo(
   timeline: AnimationTimeline,
   _layers: LayerItem[],
-  _dimensions: { width: number; height: number },
+  dimensions: { width: number; height: number },
   onProgress?: (current: number, total: number) => void,
   docId?: string | null,
   container: VideoContainer = 'webm',
@@ -1442,11 +1462,11 @@ export async function exportAnimationToVideo(
     fps: Math.max(1, Math.round(timeline.fps) || 12),
     frameCount: timeline.totalFrames,
     onProgress,
-    getFrame: createFrameSource(timeline, (celVisibilityOverrides) =>
+    getFrame: createFrameSource(container, timeline, dimensions, (options) =>
       flattenNativeDocument(docId ?? null, {
         maxDim: VIDEO_MAX_DIM,
         fillWhiteBackground: container === 'mp4',
-        celVisibilityOverrides,
+        ...options,
       })
     ),
   });
@@ -1471,7 +1491,11 @@ export async function exportAnimationToGif(
 
   const gifChunks: Uint8Array[] = [];
   let headerWritten = false;
-  let { width: canvasWidth, height: canvasHeight } = getAnimationExportSize('gif', dimensions);
+  let { width: canvasWidth, height: canvasHeight } = getAnimationExportSize(
+    'gif',
+    timeline,
+    dimensions
+  );
 
   const writeHeader = (w: number, h: number) => {
     const hdr = new Uint8Array(13 + 19);
@@ -1499,8 +1523,8 @@ export async function exportAnimationToGif(
   const minCodeSize = 7;
   const clearCode = 1 << minCodeSize;
   const eoiCode = clearCode + 1;
-  const getFrame = createFrameSource(timeline, (celVisibilityOverrides) =>
-    flattenNativeDocument(docId ?? null, { maxDim: GIF_MAX_DIM, celVisibilityOverrides })
+  const getFrame = createFrameSource('gif', timeline, dimensions, (options) =>
+    flattenNativeDocument(docId ?? null, { maxDim: GIF_MAX_DIM, ...options })
   );
 
   for (let f = 0; f < safeTotalFrames; f++) {
@@ -1660,12 +1684,8 @@ export async function exportAnimationToApng(
   let seq = 0;
   let frameWidth = dimensions.width;
   let frameHeight = dimensions.height;
-  const getFrame = createFrameSource(timeline, (celVisibilityOverrides) =>
-    exportNativeDocumentImage({
-      docId: docId ?? null,
-      format: 'png',
-      options: { celVisibilityOverrides },
-    })
+  const getFrame = createFrameSource('apng', timeline, dimensions, (options) =>
+    exportNativeDocumentImage({ docId: docId ?? null, format: 'png', options })
   );
 
   for (let f = 0; f < numFrames; f++) {

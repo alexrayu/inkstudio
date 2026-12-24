@@ -5326,3 +5326,135 @@ fn test_cpu_viewport_redraws_after_folder_changes() {
         doc = FolderCase { doc }.masked("f").doc;
     }
 }
+
+/// Frames of a 2D camera (`FlattenOptions::view`)
+mod camera_picture {
+    use super::*;
+    use crate::compositor::FlattenView;
+    use crate::io::camera_view::sample_view_rgba;
+
+    const RED: [u8; 4] = [255, 0, 0, 255];
+    const BLUE: [u8; 4] = [0, 0, 255, 255];
+
+    /// Red with a blue top left quarter
+    fn quarter_doc(w: u32, h: u32) -> Document {
+        let mut doc = make_empty_doc("doc-camera", w, h);
+        doc.layers.push(LayerNode {
+            meta: LayerNodeMeta::new_raster("art", "Art"),
+            grid: SparseLayerGrid::new(TileFormat::Color32Bit),
+        });
+        fill_layer_rect(&mut doc, "art", RectI32::new(0, 0, w, h), RED);
+        fill_layer_rect(&mut doc, "art", RectI32::new(0, 0, w / 2, h / 2), BLUE);
+        doc
+    }
+
+    fn view(width: u32, height: u32, zoom: f32, rotation: f32) -> FlattenView {
+        let (pan_x, pan_y) = (width as f32 / 2.0, height as f32 / 2.0);
+        let camera = CameraState { pan_x, pan_y, zoom, rotation, ..Default::default() };
+        FlattenView { width, height, camera }
+    }
+
+    #[test]
+    fn shows_what_the_camera_sees() {
+        let _dx12_guard = crate::lock_dx12_test();
+        let Some(mut renderer) = try_headless_renderer(64, 64) else {
+            return;
+        };
+        let doc = quarter_doc(200, 100);
+        let mut shot = |view: FlattenView, fill_white_background: bool| {
+            let options = FlattenOptions {
+                view: Some(view),
+                fill_white_background,
+                // Only for pictures of the whole canvas
+                max_dim: Some(10),
+                ..Default::default()
+            };
+            let (w, h, rgba) = renderer.render_document_flattened(&doc, None, &options).unwrap();
+            assert_eq!((w, h), (view.width, view.height));
+            rgba
+        };
+
+        // The whole canvas is exactly the usual picture
+        let whole = shot(view(200, 100, 1.0, 0.0), false);
+        for (x, y, color) in [(0, 0, BLUE), (99, 49, BLUE), (100, 49, RED), (99, 50, RED), (199, 99, RED)] {
+            assert_eq!(pixel_at(&whole, 200, x, y), color, "{x},{y}");
+        }
+
+        // Turned clockwise by a quarter: the top left quarter is now at the top right
+        let turned = shot(view(100, 200, 1.0, 90.0), false);
+        assert_eq!(pixel_at(&turned, 100, 75, 50), BLUE);
+        assert_eq!(pixel_at(&turned, 100, 25, 50), RED);
+        assert_eq!(pixel_at(&turned, 100, 75, 150), RED);
+
+        // Zoomed out: nothing next to the canvas, or white
+        let small = view(200, 100, 0.5, 0.0);
+        let far = shot(small, false);
+        assert_eq!(pixel_at(&far, 200, 49, 50), [0; 4]);
+        assert_eq!(pixel_at(&far, 200, 75, 40), BLUE);
+        assert_eq!(pixel_at(&shot(small, true), 200, 40, 50), [255; 4]);
+
+        // Zoomed in
+        let near = shot(view(200, 100, 4.0, 0.0), false);
+        assert_eq!(pixel_at(&near, 200, 90, 40), BLUE);
+        assert_eq!(pixel_at(&near, 200, 110, 40), RED);
+
+        assert!(renderer
+            .render_document_flattened(
+                &doc,
+                None,
+                &FlattenOptions { view: Some(view(0, 100, 1.0, 0.0)), ..Default::default() },
+            )
+            .is_err());
+    }
+
+    /// Paint that reaches past the canvas is not part of the picture.
+    #[test]
+    fn cuts_the_picture_at_the_canvas_edge() {
+        let _dx12_guard = crate::lock_dx12_test();
+        let Some(mut renderer) = try_headless_renderer(64, 64) else {
+            return;
+        };
+        let mut doc = quarter_doc(100, 100);
+        let paint = vec![255u8; 300 * 300 * 4];
+        doc.layers[0]
+            .grid
+            .write_rgba8_rect(&paint, RectI32::new(-100, -100, 300, 300), 0, None)
+            .unwrap();
+        for rotation in [0.0, 30.0] {
+            let options = FlattenOptions {
+                view: Some(view(300, 300, 1.0, rotation)),
+                ..Default::default()
+            };
+            let (w, _, rgba) = renderer.render_document_flattened(&doc, None, &options).unwrap();
+            assert_eq!(pixel_at(&rgba, w, 150, 150)[3], 255);
+            assert_eq!(pixel_at(&rgba, w, 60, 150)[3], 0);
+            let covered = rgba.chunks_exact(4).map(|p| f64::from(p[3])).sum::<f64>() / 255.0;
+            assert!((covered - 10_000.0).abs() < 60.0, "{rotation}°: {covered} px");
+        }
+    }
+
+    /// Large pictures are put together from several parts.
+    #[test]
+    fn has_no_seams_and_matches_the_cpu_version() {
+        let _dx12_guard = crate::lock_dx12_test();
+        let Some(mut renderer) = try_headless_renderer(64, 64) else {
+            return;
+        };
+        let doc = quarter_doc(1200, 600);
+        let canvas = crate::io::compositor_cpu::composite_document_full_rgba(&doc, None).unwrap();
+        for (zoom, rotation) in [(2.0, 17.0), (1.0, -45.0), (0.6, 200.0)] {
+            let mut view = view(2400, 900, zoom, rotation);
+            view.camera.pan_x += 33.3;
+            let options = FlattenOptions { view: Some(view), ..Default::default() };
+            let (_, _, gpu) = renderer.render_document_flattened(&doc, None, &options).unwrap();
+            let cpu = sample_view_rgba(&canvas, 1200, 600, &view, false);
+            let differing = gpu
+                .chunks_exact(4)
+                .zip(cpu.chunks_exact(4))
+                .filter(|(a, b)| a[3].abs_diff(b[3]) > 60 || (b[3] == 255 && a[0].abs_diff(b[0]) > 60))
+                .count();
+            // Only edges are smoothed a little differently
+            assert!(differing < 2_500, "zoom {zoom}, {rotation}°: {differing} px differ");
+        }
+    }
+}

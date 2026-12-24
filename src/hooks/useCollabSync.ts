@@ -924,10 +924,15 @@ export function useCollabSync({
 
   const handleRemoteAnimationSync = useCallback((timeline: AnimationTimeline | null) => {
     let normalized = normalizeAnimForSync(timeline, null);
-    // App versions without sound send no list at all; that must not delete the sounds here
+    // App versions without sound or camera don't send them at all; that must not delete them here
     const { animationTimeline: local, activeDocumentId: localDocId } = useDocumentStore.getState();
-    if (normalized && !normalized.audioClips && local?.audioClips) {
-      normalized = { ...normalized, audioClips: local.audioClips };
+    if (normalized && local) {
+      const { audioClips = local.audioClips, camera = local.camera } = normalized;
+      normalized = {
+        ...normalized,
+        ...(audioClips ? { audioClips } : {}),
+        ...(camera ? { camera } : {}),
+      };
     }
     if (!normalized && local && localDocId) parkAnimationTimeline(localDocId, local);
     lastSyncedAnimationRef.current = normalized;

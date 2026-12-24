@@ -1414,6 +1414,7 @@ async fn native_engine_render_navigator_preview(
     apply_value_check: Option<bool>,
 ) -> Result<tauri::ipc::Response, String> {
     let opts = ink_engine::FlattenOptions {
+        view: None,
         max_dim: Some(max_dim.unwrap_or(512).clamp(64, 1024)),
         region: None,
         fill_white_background: !show_checkerboard.unwrap_or(false),
@@ -2515,6 +2516,7 @@ async fn native_engine_resize_canvas(
     scale_content: Option<bool>,
     bg_hex: Option<String>,
     record_history: Option<bool>,
+    document_state_delta: Option<serde_json::Value>,
 ) -> Result<ink_engine::DocumentMetaSnapshot, String> {
     let rec = record_history.unwrap_or(true);
     let doc_id_emit = doc_id.clone();
@@ -2527,6 +2529,7 @@ async fn native_engine_resize_canvas(
             scale_content.unwrap_or(false),
             bg_hex.as_deref().unwrap_or("#ffffff"),
             rec,
+            document_state_delta,
         )
     })
     .await

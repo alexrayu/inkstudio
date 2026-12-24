@@ -1,9 +1,11 @@
 import React, { useRef, useEffect, useCallback } from 'react';
 import {
+  AnimationTimeline,
   CanvasColorMode,
   CanvasDimensions,
   CanvasSelection,
   CanvasTextureSettings,
+  DocumentStateDelta,
   DocumentTab,
   LayerItem,
   LoadedDocument,
@@ -86,6 +88,7 @@ import {
   takePendingOpenFiles,
 } from '../utils/osFileOpen';
 import { extractFilenameFromPath, getExtensionLower } from '../utils/fileDropImport';
+import { transformCameraForResize } from '../utils/animationCamera';
 import {
   isDisabledAnimationTimelineMarker,
   parkLoadedAnimationTimeline,
@@ -397,6 +400,8 @@ export interface UseDocumentLifecycleParams {
   resetZoomAndCenter: (dims?: CanvasDimensions, options?: { silent?: boolean }) => void;
   resetHistory: (targetDocumentId?: string) => void;
   pushHistoryStep: PushHistoryStepFn;
+  /** Sets the timeline as part of another history step */
+  applyAnimationTimeline?: (timeline: AnimationTimeline) => void;
   showToast: (msg: string) => void;
 }
 
@@ -427,6 +432,7 @@ export function useDocumentLifecycle({
   resetZoomAndCenter,
   resetHistory,
   pushHistoryStep,
+  applyAnimationTimeline,
   showToast,
 }: UseDocumentLifecycleParams) {
   const activeDocumentId = useDocumentStore((s) => s.activeDocumentId);
@@ -804,24 +810,6 @@ export function useDocumentLifecycle({
         else offsetY = Math.round(dh / 2);
       }
 
-      if (useNativeResize && activeId) {
-        void resizeNativeCanvas({
-          docId: activeId,
-          dimensions: newDims,
-          offsetX,
-          offsetY,
-          scaleContent,
-          bgHex: options.backgroundColor || '#ffffff',
-          recordHistory: true,
-        });
-      }
-
-      if (clearSelectionWithoutHistory) {
-        clearSelectionWithoutHistory();
-      } else {
-        onDeselectAfterPaste?.();
-      }
-
       const scaleX = resizeRes ? resizeRes.scaleX : newDims.width / Math.max(1, curDims.width);
       const scaleY = resizeRes ? resizeRes.scaleY : newDims.height / Math.max(1, curDims.height);
       const afterPersp = transformPerspectiveRulerForResize(
@@ -840,6 +828,49 @@ export function useDocumentLifecycle({
         scaleX,
         scaleY
       );
+      const beforeTimeline = storeState.animationTimeline;
+      const afterTimeline = beforeTimeline?.camera && {
+        ...beforeTimeline,
+        camera: transformCameraForResize(
+          beforeTimeline.camera,
+          newDims,
+          scaleContent,
+          offsetX,
+          offsetY,
+          scaleX,
+          scaleY
+        ),
+      };
+      const documentStateDelta: DocumentStateDelta = {
+        ...(beforePersp
+          ? { beforePerspectiveRuler: beforePersp, afterPerspectiveRuler: afterPersp }
+          : {}),
+        ...(beforeStraight
+          ? { beforeStraightRuler: beforeStraight, afterStraightRuler: afterStraight }
+          : {}),
+        ...(afterTimeline
+          ? { beforeAnimationTimeline: beforeTimeline, afterAnimationTimeline: afterTimeline }
+          : {}),
+      };
+
+      if (useNativeResize && activeId) {
+        void resizeNativeCanvas({
+          docId: activeId,
+          dimensions: newDims,
+          offsetX,
+          offsetY,
+          scaleContent,
+          bgHex: options.backgroundColor || '#ffffff',
+          recordHistory: true,
+          ...(Object.keys(documentStateDelta).length > 0 ? { documentStateDelta } : {}),
+        });
+      }
+
+      if (clearSelectionWithoutHistory) {
+        clearSelectionWithoutHistory();
+      } else {
+        onDeselectAfterPaste?.();
+      }
 
       documentStoreActions.setDimensions(newDims, activeId);
       if (beforePersp) {
@@ -848,6 +879,7 @@ export function useDocumentLifecycle({
       if (beforeStraight) {
         documentStoreActions.setStraightRuler(afterStraight, { recordHistory: false });
       }
+      if (afterTimeline) applyAnimationTimeline?.(afterTimeline);
       documentStoreActions.markDocumentDirty(activeId, true);
 
       pendingFitDimsRef.current = newDims;
@@ -879,12 +911,7 @@ export function useDocumentLifecycle({
           {
             beforeDimensions: beforeDims,
             afterDimensions: { ...newDims },
-            ...(beforePersp
-              ? { beforePerspectiveRuler: beforePersp, afterPerspectiveRuler: afterPersp }
-              : {}),
-            ...(beforeStraight
-              ? { beforeStraightRuler: beforeStraight, afterStraightRuler: afterStraight }
-              : {}),
+            ...documentStateDelta,
             ...(beforeSelection ? { beforeSelection, afterSelection: null } : {}),
           }
         );
@@ -902,6 +929,7 @@ export function useDocumentLifecycle({
     },
     [
       activeLayerId,
+      applyAnimationTimeline,
       clearSelectionWithoutHistory,
       flushPendingHistoryTasks,
       getSelection,

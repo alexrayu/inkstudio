@@ -20,6 +20,7 @@ import {
   setCelSpanDuration,
   setFrameCel,
 } from '../animationEngine';
+import { createAnimationCamera, setCameraKey } from '../animationCamera';
 import type { EncodedAudio } from '../audioEncoder';
 import { EncodedSample, writeMp4, writeWebm } from '../videoEncoder';
 
@@ -103,10 +104,35 @@ describe('animation export', () => {
 
   it('reports the real size of the exported file', () => {
     const big = { width: 4001, height: 2001 };
-    expect(getAnimationExportSize('png-zip', big)).toEqual(big);
-    expect(getAnimationExportSize('gif', big)).toEqual({ width: 1280, height: 640 });
-    expect(getAnimationExportSize('mp4', big)).toEqual({ width: 1920, height: 960 });
-    expect(getAnimationExportSize('webm', { width: 101, height: 77 })).toEqual({ width: 100, height: 76 });
+    expect(getAnimationExportSize('png-zip', {}, big)).toEqual(big);
+    expect(getAnimationExportSize('gif', {}, big)).toEqual({ width: 1280, height: 640 });
+    expect(getAnimationExportSize('mp4', {}, big)).toEqual({ width: 1920, height: 960 });
+    expect(getAnimationExportSize('webm', {}, { width: 101, height: 77 })).toEqual({
+      width: 100,
+      height: 76,
+    });
+    const camera = { ...createAnimationCamera(big), width: 1280, height: 720 };
+    expect(getAnimationExportSize('png-zip', { camera }, big)).toEqual({ width: 1280, height: 720 });
+    const off = { camera: { ...camera, enabled: false } };
+    expect(getAnimationExportSize('png-zip', off, big)).toEqual(big);
+  });
+
+  it('renders every frame through a moving camera, and a still one once', async () => {
+    let camera = createAnimationCamera(size);
+    camera = setCameraKey(camera, 1, { easing: 'linear' }, size);
+    camera = setCameraKey(camera, 3, { x: 3, zoom: 2 }, size);
+    exportImage.mockImplementation(async () => new Uint8Array([1]));
+    // F1–F3 hold one cel, but the camera already moves on F3; F4 and F5 differ in the cel
+    await exportAnimationToPngZip({ ...heldTimeline(), camera }, [], size);
+
+    const views = exportImage.mock.calls.map(([params]) => params.options.view);
+    expect(views.map((view) => view.camera.zoom)).toEqual([1, Math.SQRT2, 2, 2].map((zoom) => expect.closeTo(zoom, 6)));
+    expect(views[0]).toEqual({
+      width: 4,
+      height: 4,
+      camera: { panX: 2, panY: 2, zoom: 1, rotation: -0, flipX: false, flipY: false },
+    });
+    expect(views[3].camera).toMatchObject({ panX: 0, panY: 2 });
   });
 });
 

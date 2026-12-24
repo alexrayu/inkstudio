@@ -752,12 +752,43 @@ export interface AnimationAudioClip {
   muted?: boolean;
 }
 
+/** How the camera moves from a key to the next one. `hold` stays and then jumps. */
+export type CameraEasing = 'linear' | 'ease' | 'ease-in' | 'ease-out' | 'hold';
+
+export interface CameraPose {
+  /** Center of the picture in canvas px */
+  x: number;
+  y: number;
+  /** Picture pixels per canvas pixel */
+  zoom: number;
+  /** Degrees clockwise, not wrapped: 360 is a full turn */
+  rotation: number;
+}
+
+export interface AnimationCameraKey extends CameraPose {
+  frame: number;
+  /** Movement towards the next key */
+  easing: CameraEasing;
+}
+
+/** What the exported picture shows of the canvas, frame by frame. */
+export interface AnimationCamera {
+  /** Turning the camera off keeps its keys */
+  enabled: boolean;
+  /** Size of the exported picture in px */
+  width: number;
+  height: number;
+  /** At least one, sorted by frame */
+  keys: AnimationCameraKey[];
+}
+
 export interface AnimationTimeline {
   fps: number;
   totalFrames: number;
   currentFrame: number;
   cels: Record<number, string>; // Mapping frame index to layer ID
   audioClips?: AnimationAudioClip[];
+  camera?: AnimationCamera;
   onionSkin: OnionSkinSettings;
   isPlaying?: boolean;
   loop?: boolean;

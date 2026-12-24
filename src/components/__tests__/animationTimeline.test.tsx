@@ -2,7 +2,7 @@ import React, { act, useState } from 'react';
 import { createRoot, Root } from 'react-dom/client';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { AnimationTimeline } from '../AnimationTimeline';
-import { uiStoreActions, useUiStore } from '../../stores';
+import { uiStoreActions, useAnimationCameraStore, useUiStore } from '../../stores';
 import { AnimationTimeline as TimelineData, LayerItem } from '../../types/editor';
 import {
   AnimationCelInsertMode,
@@ -968,6 +968,89 @@ describe('AnimationTimeline UI — Cel Rearrangement & Individual Frame Counts',
     expect(getLatest().audioClips!.map((c) => c.id)).toEqual(['steps']);
     send('keydown', { key: 'Delete' });
     expect(getLatest().audioClips).toHaveLength(1);
+  });
+
+  it('adds camera keys on the playhead, moves and deletes them, and keeps them while it is off', async () => {
+    let commits = 0;
+    const { Harness, getLatest } = createHarness(
+      { ...createDefaultAnimationTimeline(), totalFrames: 32 },
+      () => commits++
+    );
+    await mount(<Harness />);
+    const find = (testId: string) => dom.container.findByTestId(testId);
+    // The track is 960 px wide: 30 px per frame
+    const press = (testId: string, clientX: number) =>
+      act(() => {
+        invokeReactProp(find(testId), 'onPointerDown', {
+          button: 0,
+          clientX,
+          preventDefault: () => {},
+          stopPropagation: () => {},
+        });
+      });
+    const send = (type: string, init: Record<string, unknown> = {}) =>
+      act(() => {
+        dom.window.dispatchEvent({
+          type,
+          target: null,
+          preventDefault: () => {},
+          stopPropagation: () => {},
+          ...init,
+        });
+      });
+    const click = (testId: string) => act(() => invokeReactProp(find(testId), 'onClick'));
+    const type = (testId: string, value: string) => {
+      act(() => invokeReactProp(find(testId), 'onChange', { target: { value } }));
+      act(() => invokeReactProp(find(testId), 'onBlur'));
+    };
+    const frames = () => getLatest().camera!.keys.map((k) => k.frame);
+
+    expect(find('animation-camera-row')).toBeNull();
+    click('animation-camera-toggle');
+    expect(getLatest().camera).toMatchObject({ enabled: true, width: 800, height: 600 });
+    expect(useAnimationCameraStore.getState().isSelected).toBe(true);
+
+    // A change on a frame without a key adds one there
+    press('animation-camera-row', 10 * 30 + 5);
+    expect(getLatest().currentFrame).toBe(10);
+    type('animation-camera-zoom', '200');
+    expect(getLatest().camera!.keys[1]).toMatchObject({ frame: 10, x: 400, y: 300, zoom: 2 });
+    const before = commits;
+    type('animation-camera-zoom', '200');
+    type('animation-camera-zoom', 'abc');
+    expect(commits).toBe(before);
+
+    press('animation-camera-key-10', 315);
+    send('pointermove', { clientX: 315 + 90 });
+    expect(frames()).toEqual([0, 10]);
+    send('pointerup');
+    expect(frames()).toEqual([0, 13]);
+    expect(commits).toBe(before + 1);
+
+    press('animation-camera-key-13', 405);
+    send('pointermove', { clientX: 600 });
+    send('keydown', { key: 'Escape' });
+    expect(frames()).toEqual([0, 13]);
+
+    // A click goes to the key, Delete removes it, the last one stays
+    press('animation-camera-key-13', 405);
+    send('pointerup');
+    expect(getLatest().currentFrame).toBe(13);
+    send('keydown', { key: 'Delete' });
+    expect(frames()).toEqual([0]);
+    press('animation-camera-key-0', 15);
+    send('pointerup');
+    send('keydown', { key: 'Delete' });
+    expect(frames()).toEqual([0]);
+
+    act(() => useAnimationCameraStore.setState({ isLookingThrough: true }));
+    click('animation-camera-toggle');
+    expect(getLatest().camera).toMatchObject({ enabled: false, keys: [{ frame: 0 }] });
+    expect(find('animation-camera-row')).toBeNull();
+    expect(useAnimationCameraStore.getState()).toMatchObject({
+      isSelected: false,
+      isLookingThrough: false,
+    });
   });
 
   it('switches automatic cels off from the Add Cel menu', async () => {

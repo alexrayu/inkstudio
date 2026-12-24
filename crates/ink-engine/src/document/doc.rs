@@ -2007,6 +2007,7 @@ impl Document {
     }
 
     /// Resizes or crops the entire document across all layers with an atomic CoW undo step.
+    /// `document_state_delta` is what the app has to restore together with the canvas.
     #[allow(clippy::too_many_arguments)]
     pub fn resize_canvas(
         &mut self,
@@ -2016,6 +2017,7 @@ impl Document {
         scale_content: bool,
         bg_hex: &str,
         record_history: bool,
+        document_state_delta: Option<serde_json::Value>,
         scratch: Option<&dyn ScratchBackend>,
     ) -> Result<(), String> {
         if new_dims.width == 0 || new_dims.height == 0 {
@@ -2088,7 +2090,7 @@ impl Document {
                     before_grids,
                     after_grids,
                 }),
-                document_state_delta: None,
+                document_state_delta,
                 selection_delta: None,
                 stroke_list_delta: None,
                 peer_id: None,
