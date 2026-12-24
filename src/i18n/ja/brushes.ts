@@ -1502,7 +1502,9 @@ export const JA_BRUSHES: TranslationDictionary = {
   Studio: 'スタジオ',
   Stab: '補正',
   Stabilization: '手ブレ補正',
-  'Stabilization & Stroke': '手ブレ補正・ストローク',
+  'Steadies the line while you draw. 0 turns it off, except in Pull-String mode (status bar).':
+    '描画中の線のブレを補正します。0でオフになります(ステータスバーの糸引き補正モードを除く)。',
+  Stroke: 'ストローク',
   'Brush Tip': 'ブラシ先端',
   'Texture & Spray': '紙質・散布効果',
   'Dynamics & Jitter': '筆圧・ジッター',

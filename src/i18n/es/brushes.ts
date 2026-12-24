@@ -1502,7 +1502,9 @@ export const ES_BRUSHES: TranslationDictionary = {
   Studio: 'Estudio',
   Stab: 'Estab',
   Stabilization: 'Estabilización',
-  'Stabilization & Stroke': 'Estabilización y trazo',
+  'Steadies the line while you draw. 0 turns it off, except in Pull-String mode (status bar).':
+    'Estabiliza la línea mientras dibujas. 0 la desactiva, salvo en el modo Cuerda tensa (barra de estado).',
+  Stroke: 'Trazo',
   'Brush Tip': 'Punta del pincel',
   'Texture & Spray': 'Textura y pulverización',
   'Dynamics & Jitter': 'Dinámica y vibración',
