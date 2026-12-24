@@ -15,6 +15,7 @@ use crate::timelapse;
 use ink_engine::document::{
     BlendMode, CanvasColorMode, CanvasDimensions, CanvasTextureConfig, Document, DocumentManager,
     DocumentMetaSnapshot, ExpressionColor, LayerNode, LayerNodeMeta, LayerPropsPatch, LayerType,
+    ToneDensityType,
 };
 use ink_engine::history::{HistoryItemMeta, HistoryStateSnapshot, SelectiveUndoOutcome};
 use ink_engine::io::{
@@ -374,6 +375,19 @@ pub fn hydrate_assembled_document(
             meta.layer_color_enabled = al.layer_color_enabled;
             meta.layer_color = al.layer_color.clone();
             meta.layer_sub_color = al.layer_sub_color.clone();
+            if let Some(tone) = al.tone {
+                meta.tone_enabled = Some(true);
+                meta.is_tone_layer = Some(tone.density.is_some());
+                meta.tone_frequency = Some(tone.frequency);
+                meta.tone_angle = Some(tone.angle);
+                meta.tone_dot_shape = Some(tone.dot_shape);
+                meta.tone_density_type = Some(match tone.density {
+                    Some(_) => ToneDensityType::Specified,
+                    None => ToneDensityType::Image,
+                });
+                meta.tone_density = tone.density;
+                meta.tone_white = Some(tone.white);
+            }
 
             let mut grid = SparseLayerGrid::new(tile_fmt);
 
@@ -2542,6 +2556,7 @@ mod tests {
                 mask: None,
                 comic_frames: Some(vec![frame.clone()]),
                 text_data: None,
+                tone: None,
             }],
         };
 
@@ -2587,6 +2602,7 @@ mod tests {
                 mask: None,
                 comic_frames: None,
                 text_data: Some(text_data.clone()),
+                tone: None,
             }],
         };
 
@@ -2653,6 +2669,7 @@ mod tests {
                     mask: None,
                     comic_frames: None,
                     text_data: None,
+                    tone: None,
                 },
                 AssembledLayer {
                     id: "csp-mono".to_string(),
@@ -2681,6 +2698,7 @@ mod tests {
                     mask: None,
                     comic_frames: None,
                     text_data: None,
+                    tone: None,
                 },
             ],
         };

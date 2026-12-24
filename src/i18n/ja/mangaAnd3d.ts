@@ -154,6 +154,9 @@ export const JA_MANGA_AND_3D: TranslationDictionary = {
   'Offset X': 'X方向のずれ',
   'Offset Y': 'Y方向のずれ',
   'Reflect layer opacity': 'レイヤーの不透明度を反映',
+  'White between dots': 'ドットの間を白にする',
+  'On: light paint covers the layers below. Off: only the dots are drawn.':
+    'オン:明るい部分が下のレイヤーを覆います。オフ:ドットだけを描画します。',
   'On: layer opacity lowers tone density. Off: opacity fades the 1-bit tone instead.': 'オン：レイヤーの不透明度でトーン濃度を下げます。オフ：1bitのトーンを半透明にします。',
 
   // =========================================================================

@@ -154,6 +154,9 @@ export const ES_MANGA_AND_3D: TranslationDictionary = {
   'Offset X': 'Desplazamiento X',
   'Offset Y': 'Desplazamiento Y',
   'Reflect layer opacity': 'Reflejar opacidad de la capa',
+  'White between dots': 'Blanco entre los puntos',
+  'On: light paint covers the layers below. Off: only the dots are drawn.':
+    'Activado: la pintura clara cubre las capas de abajo. Desactivado: solo se dibujan los puntos.',
   'On: layer opacity lowers tone density. Off: opacity fades the 1-bit tone instead.': 'Activado: la opacidad de la capa reduce la densidad de la trama. Desactivado: la opacidad atenúa la trama de 1 bit.',
 
   // =========================================================================

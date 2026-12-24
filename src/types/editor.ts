@@ -1404,6 +1404,7 @@ export type ToneLayerSettings = Pick<
   | 'toneAngle'
   | 'toneDotShape'
   | 'toneDensity'
+  | 'toneDensityType'
   | 'toneNoiseSize'
   | 'toneNoiseFactor'
   | 'toneOffsetX'
@@ -1413,6 +1414,7 @@ export type ToneLayerSettings = Pick<
   | 'toneTextureMix'
   | 'toneTextureInvert'
   | 'toneReflectOpacity'
+  | 'toneWhite'
 >;
 
 export type LayerColorLabel =
@@ -1480,6 +1482,8 @@ export interface LayerItem {
   toneTextureInvert?: boolean;
   /** CSP "Reflect layer opacity" (default true). */
   toneReflectOpacity?: boolean;
+  /** White between the dots where the layer has light paint (default false). */
+  toneWhite?: boolean;
   // Clip Studio Paint Style Layer Color (Tint Effect)
   layerColorEnabled?: boolean;
   layerColor?: string; // Primary tint color (default: '#1c73c2')

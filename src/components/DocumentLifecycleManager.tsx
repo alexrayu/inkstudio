@@ -159,6 +159,7 @@ function hasMeaningfulLayerEdit(prev: LayerItem[], next: LayerItem[]): boolean {
       a.toneTextureMix !== b.toneTextureMix ||
       a.toneTextureInvert !== b.toneTextureInvert ||
       a.toneReflectOpacity !== b.toneReflectOpacity ||
+      a.toneWhite !== b.toneWhite ||
       a.layerColorEnabled !== b.layerColorEnabled ||
       a.layerColor !== b.layerColor ||
       a.expressionColor !== b.expressionColor ||

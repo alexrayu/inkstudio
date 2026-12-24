@@ -601,7 +601,7 @@ struct LiveStrokeMergeUniforms {{
     brush_params: vec4<f32>,
     // tone_ext = [offset_x, offset_y, texel_px, texture_mix]
     tone_ext: vec4<f32>,
-    // tone_ext_flags = [map_mode, invert_texture, reflect_opacity, _]
+    // tone_ext_flags = [map_mode, invert_texture, reflect_opacity, white_between_dots]
     tone_ext_flags: vec4<u32>,
 }};
 

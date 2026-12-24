@@ -396,6 +396,15 @@ export const ToneSettingsPanel: React.FC<ToneSettingsPanelProps> = ({
   const docDpi = useDocumentStore((s) => s.dimensions?.dpi);
   const dpi = dpiProp ?? docDpi ?? 600;
   const [showAdvanced, setShowAdvanced] = useState(false);
+  // Imported tones can be outside the usual range. The wider range stays while the slider moves.
+  const [frequencyRange, setFrequencyRange] = useState({ min: 5, max: 85 });
+  const frequency = value.toneFrequency ?? 60;
+  if (frequency < frequencyRange.min || frequency > frequencyRange.max) {
+    setFrequencyRange({
+      min: Math.min(frequencyRange.min, Math.floor(frequency)),
+      max: Math.max(frequencyRange.max, Math.ceil(frequency)),
+    });
+  }
   const shape = value.toneDotShape ?? 'circle';
   const isTexture = shape === 'texture';
   const isNoise = shape === 'noise';
@@ -432,19 +441,19 @@ export const ToneSettingsPanel: React.FC<ToneSettingsPanelProps> = ({
           <ScrubSlider
             label={t('Frequency')}
             size="xs"
-            min={5}
-            max={85}
+            min={frequencyRange.min}
+            max={frequencyRange.max}
             step={0.5}
             defaultValue={60}
             unit=" LPI"
-            value={value.toneFrequency ?? 60}
+            value={frequency}
             onChange={(v) => onChange({ toneFrequency: v })}
           />
           <ScrubSlider
             label={t('Angle')}
             size="xs"
             min={0}
-            max={90}
+            max={179}
             step={1}
             defaultValue={45}
             unit="°"
@@ -568,6 +577,15 @@ export const ToneSettingsPanel: React.FC<ToneSettingsPanelProps> = ({
             checked={value.toneReflectOpacity !== false}
             onChange={(c) => onChange({ toneReflectOpacity: c })}
           />
+          {value.toneDensityType !== 'specified' && (
+            <ToggleSwitch
+              size="xs"
+              label={t('White between dots')}
+              title={t('On: light paint covers the layers below. Off: only the dots are drawn.')}
+              checked={Boolean(value.toneWhite)}
+              onChange={(c) => onChange({ toneWhite: c })}
+            />
+          )}
         </div>
       )}
     </div>

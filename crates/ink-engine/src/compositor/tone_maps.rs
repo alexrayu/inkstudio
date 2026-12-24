@@ -1108,6 +1108,8 @@ pub struct ResolvedTone {
     pub invert: bool,
     pub offset: [f32; 2],
     pub reflect_opacity: bool,
+    /// Light parts of the layer are white between the dots instead of transparent.
+    pub white: bool,
 }
 
 /// Quantized noise factor key (`noise:<0..=100 step 5>`).
@@ -1192,6 +1194,7 @@ impl ToneParams {
             invert,
             offset,
             reflect_opacity: true,
+            white: false,
         };
         match shape {
             ToneDotShape::Noise => {
@@ -1245,6 +1248,7 @@ pub fn hash_tone_extras<H: std::hash::Hasher>(m: &LayerNodeMeta, h: &mut H) {
     r.offset[0].to_bits().hash(h);
     r.offset[1].to_bits().hash(h);
     r.reflect_opacity.hash(h);
+    r.white.hash(h);
     if let Some(k) = r.texture_key.as_deref() {
         texture_key_available(k).hash(h);
     }
@@ -1254,6 +1258,7 @@ pub fn hash_tone_extras<H: std::hash::Hasher>(m: &LayerNodeMeta, h: &mut H) {
 pub fn resolve_layer_tone(meta: &LayerNodeMeta) -> ResolvedTone {
     let mut r = ToneParams::from_meta(meta).resolve();
     r.reflect_opacity = meta.tone_reflect_opacity.unwrap_or(true);
+    r.white = meta.tone_white.unwrap_or(false);
     r
 }
 

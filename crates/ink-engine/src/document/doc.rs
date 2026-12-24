@@ -715,6 +715,10 @@ impl Document {
             node.meta.tone_reflect_opacity = Some(v);
             visual_changed = true;
         }
+        if let Some(v) = patch.tone_white {
+            node.meta.tone_white = Some(v);
+            visual_changed = true;
+        }
         if let Some(v) = patch.layer_color_enabled {
             node.meta.layer_color_enabled = Some(v);
             visual_changed = true;
