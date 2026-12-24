@@ -1530,8 +1530,8 @@ pub fn parse_clip_with_skipped(
         let raw_h = get_f64(c, &["CanvasHeight"], 900.0);
         let px_w = convert_csp_canvas_dim_to_px(raw_w, canvas_unit, raw_dpi);
         let px_h = convert_csp_canvas_dim_to_px(raw_h, canvas_unit, raw_dpi);
-        width = (px_w.round() as i64).clamp(1, MAX_CANVAS_DIM as i64) as u32;
-        height = (px_h.round() as i64).clamp(1, MAX_CANVAS_DIM as i64) as u32;
+        width = (px_w.round() as i64).clamp(1, u32::MAX as i64) as u32;
+        height = (px_h.round() as i64).clamp(1, u32::MAX as i64) as u32;
         root_folder_id = get_opt_i64(c, &["CanvasRootFolder"]);
     }
 
@@ -1756,6 +1756,13 @@ pub fn parse_clip_with_skipped(
                 }
             }
         }
+    }
+
+    let max_side = ink_engine::MAX_CANVAS_DIM;
+    if width > max_side || height > max_side {
+        return Err(format!(
+            "The canvas is {width} x {height} px. Ink Studio opens canvases of up to {max_side} px per side."
+        ));
     }
 
     // Collect flattened layer plan in Ink Studio's top-to-bottom stack order first,
@@ -7105,6 +7112,18 @@ pub(crate) mod tests {
         let frame = &doc.layers[0].comic_frames.as_ref().expect("comic frames")[0];
         assert_eq!((frame.polygon[0].x, frame.polygon[0].y), (60.0, 80.0));
         assert_eq!((frame.polygon[2].x, frame.polygon[2].y), (260.0, 230.0));
+    }
+
+    #[test]
+    fn test_canvas_larger_than_the_engine_limit_is_refused() {
+        let vectors = build_frame_vector_object(&[(1.0, 1.0), (9.0, 1.0), (9.0, 9.0)], 1.0);
+        let open = |sql| parse_clip_assembled(&build_clip(FrameClip { sql, ..FrameClip::new(&vectors) }));
+        assert_eq!(open("UPDATE Canvas SET CanvasHeight = 20000").unwrap().height, 20000);
+        let error = open("UPDATE Canvas SET CanvasHeight = 36292").err().unwrap();
+        assert!(error.contains("512 x 36292 px"), "{error}");
+        // 100 cm at 600 dpi
+        let error = open("UPDATE Canvas SET CanvasWidth = 100, CanvasHeight = 1, CanvasUnit = 1");
+        assert!(error.err().unwrap().contains("23622 x 236 px"));
     }
 
     #[test]
