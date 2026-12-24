@@ -2119,7 +2119,7 @@ impl EngineThreadState {
                     folder,
                 });
                 let is_mono = color_mode == CanvasColorMode::Monochrome;
-                (doc_id_owned, added_meta.id, doc_w, doc_h, is_mono, false, None)
+                (doc_id_owned, added_meta.id, doc_w, doc_h, is_mono, false, false, None)
             } else {
                 let Some((layer_id, layer)) = active_layer_opt else {
                     return;
@@ -2151,13 +2151,22 @@ impl EngineThreadState {
                     doc.dimensions.height.max(1),
                     is_mono,
                     is_mask_stroke,
+                    layer.meta.layer_type == crate::document::LayerType::Vector,
                     layer_impasto_light,
                 )
             }
         };
 
-        let (doc_id, layer_id, doc_w, doc_h, mono_layer, is_mask_stroke, layer_impasto_light) =
-            target_info;
+        let (
+            doc_id,
+            layer_id,
+            doc_w,
+            doc_h,
+            mono_layer,
+            is_mask_stroke,
+            is_vector_layer,
+            layer_impasto_light,
+        ) = target_info;
 
         let mut stroke_brush = self.full_brush.clone();
         if inverted_eraser && !is_selection_stroke {
@@ -2198,6 +2207,17 @@ impl EngineThreadState {
             stroke_brush.impasto = None;
             stroke_brush.render_mode = crate::brush::BrushRenderMode::Stamp;
             stroke_brush.brush_combine_mode = crate::brush::CspBrushCombineMode::Normal;
+        }
+
+        // Only paint on a raster layer mixes as pigment: the strokes of a vector layer are drawn again
+        // from their paths, each on its own.
+        if is_selection_stroke
+            || is_mask_stroke
+            || (is_vector_layer
+                && !stroke_brush.is_natural_paint_brush()
+                && !stroke_brush.color_mixing)
+        {
+            stroke_brush.perceptual_mixing = false;
         }
 
         // Impasto relief is lit per layer, not per stroke: keep painting with the light the layer

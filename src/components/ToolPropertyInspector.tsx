@@ -30,6 +30,7 @@ import {
   BrushDynamics,
   DEFAULT_BRUSH_DYNAMICS,
   DEFAULT_NATURAL_PAINT_SETTINGS,
+  DEFAULT_PIGMENT_STRENGTH,
   LiquifyMode,
   LIQUIFY_TARGET_OPTIONS,
   resolveLiquifyTarget,
@@ -447,6 +448,7 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
             blendTipsMode: brushSettings.blendTipsMode,
             brushCombineMode: brushSettings.brushCombineMode,
             adjustDensityByGap: brushSettings.adjustDensityByGap,
+            cspRules: brushSettings.cspRules,
             antiAlias: brushSettings.antiAlias,
             pressureCurve: brushSettings.pressureCurve,
             pressureCurveGamma: brushSettings.pressureCurveGamma,
@@ -3295,7 +3297,7 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
                   perceptualMixing: enabled,
                 })
               }
-              strength={brushSettings.naturalPaint?.pigmentMixingStrength ?? 1.0}
+              strength={brushSettings.naturalPaint?.pigmentMixingStrength ?? DEFAULT_PIGMENT_STRENGTH}
               onStrengthChange={(s) =>
                 handleUpdateBrushSettings({
                   perceptualMixing: true,
@@ -3525,7 +3527,10 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
                     <option value="color-burn">{tc('blendMode', 'Color Burn')}</option>
                     <option value="linear-burn">{tc('blendMode', 'Linear Burn')}</option>
                     <option value="height">{tc('textureMode', 'Height')}</option>
+                    <option value="height-linear">{tc('textureMode', 'Height (Linear)')}</option>
                     <option value="outline">{tc('textureMode', 'Outline')}</option>
+                    <option value="color-dodge">{tc('blendMode', 'Color Dodge')}</option>
+                    <option value="hard-mix">{tc('blendMode', 'Hard Mix')}</option>
                   </select>
                 </div>
                 <ScrubSlider

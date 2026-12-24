@@ -321,6 +321,7 @@ struct LiveStrokeMergeUniforms {
     brush_params: [f32; 4],
     tone_ext: [f32; 4],
     tone_ext_flags: [u32; 4],
+    pigment: [f32; 4],
 }
 
 // ============================================================================
@@ -4652,6 +4653,7 @@ impl WgpuCompositor {
                                 ab.opacity.clamp(0.0, 1.0)
                             },
                             bg_color: ab.bg_color,
+                            pigment_strength: ab.stroke_pigment_strength(),
                             // Keep ActiveUnit un-attenuated when layer styles are active so Stroke
                             // coverage (alpha >= 0.5) never disappears at layer.meta.opacity <= 0.5!
                             unattenuated_layer_opacity: active_has_styles,
@@ -4801,6 +4803,7 @@ impl WgpuCompositor {
                                 is_bg_eraser: false,
                                 brush_opacity: 1.0,
                                 bg_color: [1.0, 1.0, 1.0],
+                                pigment_strength: 0.0,
                                 unattenuated_layer_opacity: active_has_styles,
                             };
                             merge_live_stroke_layer(
@@ -10477,6 +10480,7 @@ struct LiveMergeParams {
     is_bg_eraser: bool,
     brush_opacity: f32,
     bg_color: [f32; 3],
+    pigment_strength: f32,
     unattenuated_layer_opacity: bool,
 }
 
@@ -10935,6 +10939,8 @@ fn merge_live_stroke_layer(
         ],
         tone_ext: tone_gpu.ext,
         tone_ext_flags: tone_gpu.ext_flags,
+        // Same as the commit: 1-bit layers have no colours to mix.
+        pigment: [if expr_mode == 2 { 0.0 } else { merge.pigment_strength }, 0.0, 0.0, 0.0],
     };
     let u_off = arenas.push_uniform(device, queue, encoder, &uniforms);
 

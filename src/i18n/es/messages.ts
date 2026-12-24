@@ -64,8 +64,6 @@ export const ES_MESSAGES: TranslationDictionary = {
     'Falta la textura de papel ({materials}): no está incluida en el archivo; se desactivó el grano del papel.',
   'Missing external brush tip material ({materials}): not embedded in MaterialFile; using procedural tip fallback.':
     'Falta el material de la punta ({materials}): no está incluido en el archivo; se usa una punta generada.',
-  'This brush blends in the color of its second tip, which is not supported yet: the dual brush was turned off.':
-    'Este pincel mezcla el color de su segunda punta, algo que todavía no es compatible: se ha desactivado el pincel doble.',
   'Missing external dual brush tip material ({materials}): not embedded in MaterialFile; using procedural fallback.':
     'Falta el material de la punta del pincel dual ({materials}): no está incluido en el archivo; se usa una forma generada.',
 

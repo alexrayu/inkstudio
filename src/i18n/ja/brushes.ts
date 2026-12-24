@@ -34,6 +34,7 @@ export const JA_BRUSHES: TranslationDictionary = {
   'grainMap::Flow': 'ストローク追従',
   'textureMode::Compare': '濃度比較',
   'textureMode::Height': '高さ',
+  'textureMode::Height (Linear)': '高さ（リニア）',
   'textureMode::Outline': '輪郭',
   'dualBlend::Lin Burn': 'リニア焼込',
   'dualBlend::Col Burn': '焼込カラー',

@@ -1915,6 +1915,16 @@ function mapDynamicsToNative(dyn: BrushSettings['dynamics']): Record<string, unk
     saturationJitterSensor: mapSensorToNative(dyn?.saturationJitterSensor),
     luminanceJitterSensor: mapSensorToNative(dyn?.luminanceJitterSensor),
     fgBgJitterSensor: mapSensorToNative(dyn?.subColorMixSensor),
+    hueShift: dyn?.hueShift ?? 0,
+    saturationShift: dyn?.saturationShift ?? 0,
+    luminanceShift: dyn?.brightnessShift ?? 0,
+    colorChangeTarget: dyn?.colorChangeTarget ?? 'main',
+    strokeJitter: [
+      dyn?.strokeSubColorJitter ?? 0,
+      dyn?.strokeHueJitter ?? 0,
+      dyn?.strokeSaturationJitter ?? 0,
+      dyn?.strokeBrightnessJitter ?? 0,
+    ],
   };
 }
 
@@ -2039,6 +2049,13 @@ export async function buildNativeBrushConfigPayload(
         : 1.0;
     const rawDualRotRand = rawDual.rotationRandomScale ?? dualExt.rotationRandomScale;
 
+    const dualPaperKey = dualCfg.paper
+      ? await ensureNativeTextureUploaded(
+          dualCfg.paperTexture || dualCfg.paperTextureImage?.src,
+          'paper'
+        )
+      : null;
+
     dualPayload = {
       enabled: true,
       combineMode: dualCfg.compositeMode ?? 'multiply',
@@ -2071,6 +2088,31 @@ export async function buildNativeBrushConfigPayload(
       intervalSensor: mapSensorToNative(rawDual.intervalSensor ?? dualExt.intervalSensor),
       dynamics: dualDynamicsInput ? mapDynamicsToNative(dualDynamicsInput) : null,
       spray: mapSprayToNative(dualCfg.spray),
+      blendColor: Boolean(dualCfg.blendColor),
+      antiAlias:
+        typeof dualCfg.antiAlias === 'number'
+          ? Math.max(0, Math.min(3, Math.round(dualCfg.antiAlias)))
+          : null,
+      blendTipsMode: dualCfg.blendTipsMode ?? 'normal',
+      isColorTip: Boolean(dualCfg.isColorTip),
+      isDualToneTip: Boolean(dualCfg.isDualToneTip),
+      paper:
+        dualCfg.paper && dualPaperKey
+          ? {
+              textureKey: dualPaperKey,
+              density: dualCfg.paper.density,
+              densitySensor: mapSensorToNative(dualCfg.paper.densitySensor),
+              mode: dualCfg.paper.mode ?? 'normal',
+              mappingMode: dualCfg.paper.mappingMode ?? 'canvas-locked',
+              scale: dualCfg.paper.scale ?? 1,
+              rotate: dualCfg.paper.rotate ?? 0,
+              brightness: dualCfg.paper.brightness ?? 0,
+              contrast: dualCfg.paper.contrast ?? 0,
+              invert: Boolean(dualCfg.paper.inverted),
+              applyEachPlot: Boolean(dualCfg.paper.applyEachPlot),
+              emphasizeDensity: Boolean(dualCfg.paper.emphasizeDensity),
+            }
+          : null,
     };
   }
 
@@ -2110,9 +2152,10 @@ export async function buildNativeBrushConfigPayload(
     flow: Math.max(0.01, Math.min(1, safeBs.flow ?? 1.0)),
     brushDensity: Math.max(0.01, Math.min(1, safeBs.brushDensity ?? 1.0)),
     adjustDensityByGap: Boolean(safeBs.adjustDensityByGap),
+    cspRules: Boolean(safeBs.cspRules),
     hardness: Math.max(0, Math.min(1, safeBs.hardness ?? 0.9)),
     antiAlias: Math.max(0, Math.min(3, Math.round(safeBs.antiAlias ?? 2))),
-    spacing: Math.max(0.02, Math.min(4.0, safeBs.spacing || 0.1)),
+    spacing: Math.max(safeBs.cspRules ? 0.01 : 0.02, Math.min(4.0, safeBs.spacing || 0.1)),
     stabilization: Math.max(0, Math.min(50, safeBs.stabilization ?? 0)),
     sharpCorners: Boolean(safeBs.sharpCorners),
     postCorrection: Math.max(0, Math.min(5, Math.round(safeBs.postCorrection ?? 0))),

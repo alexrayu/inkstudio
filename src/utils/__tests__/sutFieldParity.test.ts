@@ -87,7 +87,9 @@ describe('.sut fields reach the brush (real CSP column names)', () => {
     expect(dyn.colorJitterPerStroke).toBeFalsy();
     expect(dyn.hueJitter).toBeCloseTo(0.5, 5); // 180° of the 360° range
     expect(dyn.saturationJitter).toBeCloseTo(0.2, 5);
-    expect(dyn.brightnessJitter).toBeCloseTo(0.1, 5);
+    // Driven by pressure without Random: a fixed shift with its sign, not a jitter
+    expect(dyn.brightnessJitter).toBe(0);
+    expect(dyn.brightnessShift).toBeCloseTo(-0.1, 5);
     expect(dyn.foregroundBackgroundJitter).toBeCloseTo(0.4, 5);
     expect(dyn.hueJitterSensor?.useRandom).toBe(true);
     expect(dyn.luminanceJitterSensor?.usePressure).toBe(true);

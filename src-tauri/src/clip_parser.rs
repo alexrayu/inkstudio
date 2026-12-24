@@ -5774,11 +5774,11 @@ fn map_sut_texture_mode(n: i64) -> &'static str {
         1 => "multiply",
         2 => "subtract",
         3 => "compare",
-        4 => "overlay",
-        5 => "color-burn",
-        6 => "linear-burn",
-        7 => "height",
-        8 => "outline",
+        4 => "outline",
+        5 => "overlay",
+        6 => "color-dodge",
+        7 => "hard-mix",
+        8 | 9 => "height-linear",
         _ => "multiply",
     }
 }
@@ -5835,36 +5835,19 @@ fn map_sut_pattern_order(n: i64) -> &'static str {
 
 fn map_sut_dual_composite(n: i64) -> &'static str {
     match n {
-        0 => "multiply",
-        1 => "subtract",
-        2 => "darken",
-        3 => "lighten",
-        4 => "screen",
-        5 => "color-burn",
-        6 => "linear-burn",
-        7 => "color-dodge",
-        8 => "color-dodge-glow",
-        9 => "add",
-        10 => "add-glow",
-        11 => "overlay",
-        12 => "soft-light",
-        13 => "hard-light",
-        14 => "vivid-light",
-        15 => "linear-light",
-        16 => "pin-light",
-        17 => "hard-mix",
-        18 => "difference",
-        19 => "exclusion",
-        20 => "darker-color",
-        21 => "lighter-color",
-        22 => "divide",
-        23 => "hue",
-        24 => "saturation",
-        25 => "color",
-        26 => "luminosity",
-        27 => "normal",
-        28 => "height",
-        29 => "compare-density",
+        0 => "normal",
+        1 => "multiply",
+        2 => "add-glow",
+        3 => "subtract",
+        4 => "darken",
+        5 => "lighten",
+        6 => "screen",
+        7 => "overlay",
+        8 => "color-dodge",
+        9 => "color-burn",
+        10 => "linear-burn",
+        11 => "hard-mix",
+        12 => "height-linear",
         _ => "multiply",
     }
 }
@@ -5999,9 +5982,9 @@ fn map_variant_column_to_ink_studio(
         )),
         "brushautointervaltype" => {
             let mapped = match as_i64.unwrap_or(0) {
-                1 => serde_json::json!(0.04),
+                1 => serde_json::json!(0.22),
                 2 => serde_json::json!(0.10),
-                3 => serde_json::json!(0.22),
+                3 => serde_json::json!(0.04),
                 _ => serde_json::json!("fixed"),
             };
             Some((if prefix_is_dual { "dualSpacing(auto)" } else { "spacing(auto)" }, mapped))
@@ -7416,7 +7399,7 @@ pub(crate) mod tests {
         let pv = report.primary_variant.as_ref().expect("primary variant missing");
         assert!(pv.mapped_columns.iter().any(|c| c.column == "BrushSize" && c.parsed_value == serde_json::json!(32.0)));
         assert!(pv.mapped_columns.iter().any(|c| c.column == "BrushCombineMode" && c.parsed_value == serde_json::json!("multiply")));
-        assert!(pv.mapped_columns.iter().any(|c| c.column == "TextureCompositeMode" && c.parsed_value == serde_json::json!("height")));
+        assert!(pv.mapped_columns.iter().any(|c| c.column == "TextureCompositeMode" && c.parsed_value == serde_json::json!("hard-mix")));
         assert_eq!(pv.unmapped_non_default_columns.len(), 1);
         assert_eq!(pv.unmapped_non_default_columns[0].column, "CustomUnmappedExperimentalFlag");
         assert_eq!(pv.unmapped_non_default_columns[0].value, serde_json::json!(777));

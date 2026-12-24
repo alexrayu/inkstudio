@@ -196,6 +196,9 @@ export interface NaturalPaintSettings {
   penetrationCurve?: [number, number][]; // Pressure-to-canvas-valley penetration curve
 }
 
+/** Pigment Strength of a brush without natural paint settings (as in `effective_pigment_strength`). */
+export const DEFAULT_PIGMENT_STRENGTH = 0.85;
+
 export const DEFAULT_NATURAL_PAINT_SETTINGS: NaturalPaintSettings = {
   enabled: false,
   spatialMixing: false,
@@ -319,7 +322,10 @@ export type CspPaperTextureMode =
   | 'color-burn'
   | 'linear-burn'
   | 'height'
-  | 'outline';
+  | 'outline'
+  | 'color-dodge'
+  | 'hard-mix'
+  | 'height-linear';
 
 export type CspBlendTipsMode = 'normal' | 'darken' | 'compare';
 
@@ -361,7 +367,10 @@ export type DualBrushCompositeMode =
   | 'screen'
   | 'lighten'
   | 'hard-mix'
-  | 'normal';
+  | 'normal'
+  | 'add-glow'
+  | 'color-dodge'
+  | 'height-linear';
 
 export interface CspDualBrushConfig {
   enabled: boolean;
@@ -394,6 +403,32 @@ export interface CspDualBrushConfig {
   subTipOrder?: CspSubTipOrder;
   isRibbon?: boolean;
   ribbonRepeatMode?: 'repeat' | 'reverse' | 'once';
+  /** CSP "Apply RGB value": the second brush blends its color into the stroke, not its opacity. */
+  blendColor?: boolean;
+  /** Anti-aliasing of the second brush (default: same as the main brush). */
+  antiAlias?: number;
+  blendTipsMode?: CspBlendTipsMode;
+  isColorTip?: boolean;
+  isDualToneTip?: boolean;
+  /** Paper image of the second brush; `paper` holds its settings. */
+  paperTexture?: string;
+  paperTextureImage?: HTMLImageElement;
+  paper?: CspDualBrushPaper;
+}
+
+/** Paper texture settings of the second brush, same meaning as the main brush's `paperTexture*`. */
+export interface CspDualBrushPaper {
+  density: number; // 0.0 to 1.0
+  densitySensor?: CspSensorConfig;
+  mode?: CspPaperTextureMode;
+  mappingMode?: GrainMappingMode;
+  scale?: number;
+  rotate?: number;
+  brightness?: number; // -100 to 100
+  contrast?: number; // -100 to 100
+  inverted?: boolean;
+  applyEachPlot?: boolean;
+  emphasizeDensity?: boolean;
 }
 
 export interface CspSensorConfig {
@@ -439,6 +474,20 @@ export interface BrushDynamics {
   hueJitterSensor?: CspSensorConfig;
   saturationJitterSensor?: CspSensorConfig;
   luminanceJitterSensor?: CspSensorConfig;
+  /**
+   * CSP "Change brush tip color" without "Random": a fixed shift from -1 to 1 instead of a random
+   * range (hue: 1 = 360°). The channel's *JitterSensor scales it.
+   */
+  hueShift?: number;
+  saturationShift?: number;
+  brightnessShift?: number;
+  /** Which color changes; the sub color only shows in two-color tips (default: main). */
+  colorChangeTarget?: 'both' | 'main' | 'sub';
+  /** CSP "Randomize per stroke" ranges used together with the per-dab change. */
+  strokeHueJitter?: number;
+  strokeSaturationJitter?: number;
+  strokeBrightnessJitter?: number;
+  strokeSubColorJitter?: number;
 }
 
 export const DEFAULT_BRUSH_DYNAMICS: BrushDynamics = {
@@ -509,6 +558,11 @@ export interface CspBrush {
   // CSP Ink & Density Controls
   brushDensity?: number; // 0.0 to 1.0 (CSP Brush Density)
   adjustDensityByGap?: boolean; // CSP Adjust brush density by gap
+  /**
+   * Imported from Clip Studio Paint: strokes start without the pointed tip that InkStudio adds,
+   * opacity only limits the stroke, and textured tips keep their grays at every anti-aliasing level.
+   */
+  cspRules?: boolean;
   blendTipsMode?: CspBlendTipsMode; // normal | darken | compare
   brushCombineMode?: CspBrushCombineMode;
   sizeSensor?: CspSensorConfig;
@@ -608,6 +662,11 @@ export interface BrushSettings {
   flow: number; // Ink flow rate / CSP Brush Density (0.0 to 1.0)
   brushDensity?: number; // Explicit CSP Brush Density alias (0.0 to 1.0)
   adjustDensityByGap?: boolean; // CSP Adjust brush density by gap
+  /**
+   * Imported from Clip Studio Paint: strokes start without the pointed tip that InkStudio adds,
+   * opacity only limits the stroke, and textured tips keep their grays at every anti-aliasing level.
+   */
+  cspRules?: boolean;
   blendTipsMode?: CspBlendTipsMode; // CSP Blend brush tips with darken / compare
   brushCombineMode?: CspBrushCombineMode;
   spacing: number; // Spacing between stamps (0.01 to 1.0)

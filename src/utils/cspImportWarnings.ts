@@ -13,8 +13,6 @@ export const CSP_IMPORT_WARNINGS = {
     'Missing external brush tip material ({materials}): not embedded in MaterialFile; using procedural tip fallback.',
   missingDualTip:
     'Missing external dual brush tip material ({materials}): not embedded in MaterialFile; using procedural fallback.',
-  dualColorUnsupported:
-    'This brush blends in the color of its second tip, which is not supported yet: the dual brush was turned off.',
 } as const;
 
 const TEMPLATES = Object.values(CSP_IMPORT_WARNINGS);
