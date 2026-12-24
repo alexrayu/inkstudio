@@ -14,6 +14,7 @@ import {
 } from './nativeEngineBridge';
 import { encodeVideo, evenVideoSize, VideoContainer } from './videoEncoder';
 import { PcmAudio, writeWav } from './audioEncoder';
+import { GifWriter } from './gifEncoder';
 import { sanitizeAudioClips } from './animationAudioClips';
 import { getActiveCamera, getCameraFlattenView, sanitizeAnimationCamera } from './animationCamera';
 
@@ -1472,11 +1473,7 @@ export async function exportAnimationToVideo(
   });
 }
 
-/**
- * Streaming zero-canvas Animated GIF89a Encoder consuming one downscaled RGBA8 frame at a time
- * from Rust DX12 and emitting compact `Uint8Array` chunks directly (eliminating multi-GB V8 OOM
- * from buffering all RGBA frames + boxed `number[]` output).
- */
+/** Animated GIF, encoded frame by frame so that only two frames are in memory at a time. */
 export async function exportAnimationToGif(
   timeline: AnimationTimeline,
   _layers: LayerItem[],
@@ -1485,141 +1482,22 @@ export async function exportAnimationToGif(
   docId?: string | null
 ): Promise<Blob> {
   const { fps, totalFrames } = timeline;
-  const safeFps = Math.max(1, Number.isFinite(fps) ? fps : 12);
-  const safeTotalFrames = Math.max(0, Number.isFinite(totalFrames) ? Math.floor(totalFrames) : 0);
-  const delayCentisecs = Math.max(2, Math.round(100 / safeFps));
-
-  const gifChunks: Uint8Array[] = [];
-  let headerWritten = false;
-  let { width: canvasWidth, height: canvasHeight } = getAnimationExportSize(
-    'gif',
-    timeline,
-    dimensions
-  );
-
-  const writeHeader = (w: number, h: number) => {
-    const hdr = new Uint8Array(13 + 19);
-    // GIF89a + Logical Screen Descriptor
-    hdr[0] = 0x47; hdr[1] = 0x49; hdr[2] = 0x46; hdr[3] = 0x38; hdr[4] = 0x39; hdr[5] = 0x61;
-    hdr[6] = w & 0xff; hdr[7] = (w >> 8) & 0xff;
-    hdr[8] = h & 0xff; hdr[9] = (h >> 8) & 0xff;
-    hdr[10] = 0x70; hdr[11] = 0x00; hdr[12] = 0x00;
-    // NETSCAPE2.0 loop extension
-    hdr[13] = 0x21; hdr[14] = 0xff; hdr[15] = 0x0b;
-    hdr[16] = 0x4e; hdr[17] = 0x45; hdr[18] = 0x54; hdr[19] = 0x53; hdr[20] = 0x43;
-    hdr[21] = 0x41; hdr[22] = 0x50; hdr[23] = 0x45; hdr[24] = 0x32; hdr[25] = 0x2e; hdr[26] = 0x30;
-    hdr[27] = 0x03; hdr[28] = 0x01;
-    const loopCount = timeline.loop === false ? 1 : 0;
-    hdr[29] = loopCount & 0xff; hdr[30] = (loopCount >> 8) & 0xff;
-    hdr[31] = 0x00;
-    gifChunks.push(hdr);
-    headerWritten = true;
-  };
-
-  // Reusable per-frame scratch buffers to minimize GC churn across 240+ frames
-  let indexedPixels = new Uint8Array(0);
-  const paletteRgb = new Uint8Array(127 * 3);
-  const colorMap = new Map<number, number>();
-  const minCodeSize = 7;
-  const clearCode = 1 << minCodeSize;
-  const eoiCode = clearCode + 1;
+  // Browsers slow down frames shorter than 2 hundredths of a second
+  const frameTime = Math.max(2, 100 / Math.max(1, Number.isFinite(fps) ? fps : 12));
   const getFrame = createFrameSource('gif', timeline, dimensions, (options) =>
     flattenNativeDocument(docId ?? null, { maxDim: GIF_MAX_DIM, ...options })
   );
 
-  for (let f = 0; f < safeTotalFrames; f++) {
-    onProgress?.(f + 1, safeTotalFrames);
-    const flat = await getFrame(f);
-
-    if (!headerWritten) {
-      canvasWidth = Math.max(1, flat.width);
-      canvasHeight = Math.max(1, flat.height);
-      writeHeader(canvasWidth, canvasHeight);
-    }
-
-    const fw = Math.max(1, flat.width);
-    const fh = Math.max(1, flat.height);
-    const pixelCount = fw * fh;
-    if (indexedPixels.length !== pixelCount) {
-      indexedPixels = new Uint8Array(pixelCount);
-    }
-    paletteRgb.fill(0);
-    colorMap.clear();
-    let paletteLen = 0;
-
-    const pixels = flat.rgba;
-    for (let i = 0; i < pixelCount; i++) {
-      const p4 = i << 2;
-      const a = pixels[p4 + 3];
-      if (a < 128) {
-        indexedPixels[i] = 0;
-        continue;
-      }
-      const r = pixels[p4] & 0xe0;
-      const g = pixels[p4 + 1] & 0xe0;
-      const b = pixels[p4 + 2] & 0xc0;
-      const key = (r << 16) | (g << 8) | b;
-      let colorIdx = colorMap.get(key);
-      if (colorIdx === undefined) {
-        if (paletteLen < 127) {
-          const p3 = paletteLen * 3;
-          paletteRgb[p3] = r;
-          paletteRgb[p3 + 1] = g;
-          paletteRgb[p3 + 2] = b;
-          paletteLen += 1;
-          colorIdx = paletteLen;
-          colorMap.set(key, colorIdx);
-        } else {
-          colorIdx = 1;
-        }
-      }
-      indexedPixels[i] = colorIdx;
-    }
-
-    // Exact frame byte size: GCE(8) + Desc(10) + LCT(384) + MinCode(1) + SubBlocks + EOI(3)
-    const numBlocks = Math.ceil(pixelCount / 125);
-    const frameBytes = new Uint8Array(8 + 10 + 384 + 1 + numBlocks * 2 + pixelCount + 3);
-    let p = 0;
-
-    // Graphic Control Extension
-    frameBytes[p++] = 0x21; frameBytes[p++] = 0xf9; frameBytes[p++] = 0x04; frameBytes[p++] = 0x09;
-    frameBytes[p++] = delayCentisecs & 0xff; frameBytes[p++] = (delayCentisecs >> 8) & 0xff;
-    frameBytes[p++] = 0x00; frameBytes[p++] = 0x00;
-
-    // Image Descriptor
-    frameBytes[p++] = 0x2c; frameBytes[p++] = 0x00; frameBytes[p++] = 0x00; frameBytes[p++] = 0x00; frameBytes[p++] = 0x00;
-    frameBytes[p++] = fw & 0xff; frameBytes[p++] = (fw >> 8) & 0xff;
-    frameBytes[p++] = fh & 0xff; frameBytes[p++] = (fh >> 8) & 0xff;
-    frameBytes[p++] = 0x86; // Local color table flag, 128 entries
-
-    // Local Color Table: index 0 transparent (0,0,0), indices 1..127 from paletteRgb
-    frameBytes[p++] = 0; frameBytes[p++] = 0; frameBytes[p++] = 0;
-    frameBytes.set(paletteRgb, p);
-    p += 127 * 3;
-
-    // Uncompressed LZW stream (clear code every <=125 symbols)
-    frameBytes[p++] = minCodeSize;
-    let offset = 0;
-    while (offset < pixelCount) {
-      const blockSize = Math.min(125, pixelCount - offset);
-      frameBytes[p++] = blockSize + 1;
-      frameBytes[p++] = clearCode;
-      frameBytes.set(indexedPixels.subarray(offset, offset + blockSize), p);
-      p += blockSize;
-      offset += blockSize;
-    }
-    frameBytes[p++] = 0x01;
-    frameBytes[p++] = eoiCode;
-    frameBytes[p++] = 0x00;
-
-    gifChunks.push(frameBytes);
+  let gif: GifWriter | null = null;
+  for (let f = 0; f < totalFrames; f++) {
+    onProgress?.(f + 1, totalFrames);
+    const { rgba, width, height } = await getFrame(f);
+    gif ??= new GifWriter(width, height, timeline.loop !== false);
+    // Rounded from the start, so that the animation keeps its length
+    gif.addFrame(rgba, Math.round((f + 1) * frameTime) - Math.round(f * frameTime));
   }
-
-  if (!headerWritten) {
-    writeHeader(canvasWidth, canvasHeight);
-  }
-  gifChunks.push(new Uint8Array([0x3b]));
-  return new Blob(gifChunks as BlobPart[], { type: 'image/gif' });
+  if (!gif) throw frameRenderError();
+  return gif.finish();
 }
 
 /**

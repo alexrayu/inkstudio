@@ -95,6 +95,17 @@ describe('animation export', () => {
     await expect(exportAnimationToPngZip(heldTimeline(), [], size)).rejects.toThrow(message);
   });
 
+  it('keeps the length of the animation in a GIF, whose frames last whole hundredths', async () => {
+    let shade = 0;
+    flatten.mockImplementation(async () => ({ ...size, rgba: new Uint8Array(64).fill(255 - shade++) }));
+    const gif = await exportAnimationToGif({ ...heldTimeline(), fps: 12 }, [], size);
+    const file = new Uint8Array(await gif.arrayBuffer());
+    const delays: number[] = [];
+    for (let at = 0; (at = indexOf(file, [0x21, 0xf9, 4], at)) >= 0; at++) delays.push(file[at + 4]);
+    // F1–F3 are one held cel
+    expect(delays).toEqual([25, 8, 9]);
+  });
+
   it('fills the background only for MP4, which has no transparency', async () => {
     flatten.mockResolvedValue(null);
     await exportAnimationToVideo(heldTimeline(), [], size, undefined, 'doc', 'mp4').catch(() => {});
