@@ -7,6 +7,7 @@ import {
   LiquifySettings,
   RetouchSettings,
   ToolType,
+  usesFillBrush,
 } from '../../types/editor';
 import {
   ModifierAction,
@@ -1062,8 +1063,8 @@ export function useCanvasPointerHandlers({
           ? liquifySettings.size
           : tool === 'retouch' && retouchSettings
             ? retouchSettings.size
-            : tool === 'fill' && fillSettings?.method === 'paint-unfilled'
-              ? Math.max(2, Math.min(300, fillSettings.brushSize ?? 24))
+            : usesFillBrush(tool, fillSettings)
+              ? Math.max(2, Math.min(300, fillSettings?.brushSize ?? 24))
               : brushSettings.size,
       hardness:
         tool === 'retouch' && retouchSettings

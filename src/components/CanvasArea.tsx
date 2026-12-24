@@ -3,6 +3,7 @@ import { t } from '../i18n';
 import { useDocumentStore, useUiStore, useWorkspaceStore, uiStoreActions } from '../stores';
 import { isActiveLayerHiddenOnEmptyFrame } from '../utils/animationEngine';
 import { isInSymbol } from '../utils/layerSymbols';
+import { usesFillBrush } from '../types/editor';
 import { FloatingBrushPill } from './FloatingBrushPill';
 import { CanvasResizeMarqueeBackdrop } from './CanvasResizeOverlay';
 import { CameraFrameBackdrop } from './CameraFrameOverlay';
@@ -360,7 +361,7 @@ export const CanvasArea: React.FC<CanvasAreaProps> = React.memo((props) => {
       effectiveTool === 'retouch' ||
       effectiveTool === 'select-pen' ||
       effectiveTool === 'select-eraser' ||
-      (effectiveTool === 'fill' && fillSettings?.method === 'paint-unfilled'));
+      usesFillBrush(effectiveTool, fillSettings));
 
   const canvasCursorStyle = getCursorStyle({ ...cursorStyleBase, isOverCanvas: true });
   const isNavigationActive =

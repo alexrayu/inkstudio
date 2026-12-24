@@ -2427,6 +2427,7 @@ export function App() {
           tool === 'decoration' ||
           tool === 'eraser' ||
           tool === 'fill' ||
+          tool === 'easy-fill' ||
           tool === 'gradient' ||
           tool === 'shape' ||
           tool === 'pen' ||

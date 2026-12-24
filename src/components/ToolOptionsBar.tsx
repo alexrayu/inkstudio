@@ -16,6 +16,7 @@ import {
   Italic,
   Magnet,
   PaintBucket,
+  PaintRoller,
   Paintbrush,
   PenTool,
   Pipette,
@@ -48,9 +49,12 @@ import {
   RetouchMode,
   ShapeDrawMode,
   ShapeKind,
+  SmartFillReferMode,
   ToolType,
   isBrushLikeTool,
   isPaintTool,
+  usesFillBrush,
+  EASY_FILL_DETAIL_HINT,
 } from '../types/editor';
 import { ALL_BUILTIN_BRUSHES } from '../utils/presetBrushes';
 import {
@@ -777,36 +781,61 @@ const BrushOptionsSegment: React.FC<{ tool: ToolType }> = React.memo(({ tool }) 
 });
 BrushOptionsSegment.displayName = 'BrushOptionsSegment';
 
-const FillOptionsSegment: React.FC = React.memo(() => {
+const FillOptionsSegment: React.FC<{ tool: ToolType }> = React.memo(({ tool }) => {
   const { t, tc } = useI18n();
   const fillSettings = useToolStore((s) => s.fillSettings);
   const isTransparentColor = useToolStore((s) => s.isTransparentColor);
-  const method = fillSettings.method ?? 'refer-all';
-  const isSmart = method === 'enclose-and-fill' || method === 'paint-unfilled';
+  const isEasyFill = tool === 'easy-fill';
+  const method = isEasyFill ? null : (fillSettings.method ?? 'refer-all');
+  const isSmart = isEasyFill || method === 'enclose-and-fill' || method === 'paint-unfilled';
 
   return (
     <>
-      <ToolLabelBadge
-        icon={method === 'lasso-erase' ? <Eraser className="w-3 h-3" /> : <PaintBucket className="w-3 h-3" />}
-        label={method === 'lasso-erase' ? t('Lasso Erase') : t('Fill')}
-      />
-      <select
-        aria-label={t('Fill Method')}
-        data-testid="tool-options-fill-method"
-        value={method}
-        onChange={(e) => toolStoreActions.updateFillSettings({ method: e.target.value as FillMethod })}
-        className={compactSelectClass}
-      >
-        {FILL_METHOD_OPTIONS.map((opt) => (
-          <option key={opt.value} value={opt.value}>
-            {t(opt.label)}
-          </option>
-        ))}
-      </select>
+      {isEasyFill ? (
+        <ToolLabelBadge icon={<PaintRoller className="w-3 h-3" />} label={t('Easy Fill Brush')} />
+      ) : (
+        <ToolLabelBadge
+          icon={method === 'lasso-erase' ? <Eraser className="w-3 h-3" /> : <PaintBucket className="w-3 h-3" />}
+          label={method === 'lasso-erase' ? t('Lasso Erase') : t('Fill')}
+        />
+      )}
+      {isEasyFill ? (
+        <select
+          aria-label={t('Refer Source')}
+          data-testid="tool-options-easy-fill-refer"
+          value={fillSettings.smartReferMode ?? 'refer-reference'}
+          onChange={(e) =>
+            toolStoreActions.updateFillSettings({
+              smartReferMode: e.target.value as SmartFillReferMode,
+            })
+          }
+          className={compactSelectClass}
+        >
+          <option value="refer-reference">{t('Reference Layer')}</option>
+          <option value="refer-all">{t('Refer All Layers')}</option>
+          <option value="active">{t('Active Layer')}</option>
+        </select>
+      ) : (
+        <select
+          aria-label={t('Fill Method')}
+          data-testid="tool-options-fill-method"
+          value={method ?? undefined}
+          onChange={(e) =>
+            toolStoreActions.updateFillSettings({ method: e.target.value as FillMethod })
+          }
+          className={compactSelectClass}
+        >
+          {FILL_METHOD_OPTIONS.map((opt) => (
+            <option key={opt.value} value={opt.value}>
+              {t(opt.label)}
+            </option>
+          ))}
+        </select>
+      )}
 
       <BarDivider />
 
-      {method === 'paint-unfilled' && (
+      {usesFillBrush(tool, fillSettings) && (
         <div className="w-[104px] shrink-0">
           <ScrubSlider
             label={t('Size')}
@@ -887,6 +916,22 @@ const FillOptionsSegment: React.FC = React.memo(() => {
               }
             />
           </div>
+
+          {isEasyFill && (
+            <div className="w-[112px] shrink-0" title={t(EASY_FILL_DETAIL_HINT)}>
+              <ScrubSlider
+                label={t('Hatching')}
+                size="xs"
+                min={0}
+                max={40}
+                step={1}
+                defaultValue={8}
+                unit="px"
+                value={fillSettings.easyFillDetail ?? 8}
+                onChange={(v) => toolStoreActions.updateFillSettings({ easyFillDetail: v })}
+              />
+            </div>
+          )}
         </>
       )}
 
@@ -900,7 +945,7 @@ const FillOptionsSegment: React.FC = React.memo(() => {
         }
       />
 
-      {(method === 'lasso' || method === 'enclose-and-fill') && (
+      {(isEasyFill || method === 'lasso' || method === 'enclose-and-fill') && (
         <ToggleChip
           active={isTransparentColor}
           label={t('Erase')}
@@ -2040,8 +2085,8 @@ const ToolOptionsBarInner: React.FC<Omit<ToolOptionsBarProps, 'forceVisible'>> =
       if (isBrushLikeTool(tool)) {
         return <BrushOptionsSegment tool={tool} />;
       }
-      if (tool === 'fill') {
-        return <FillOptionsSegment />;
+      if (tool === 'fill' || tool === 'easy-fill') {
+        return <FillOptionsSegment tool={tool} />;
       }
       if (
         tool === 'select-rect' ||

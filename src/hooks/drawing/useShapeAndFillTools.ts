@@ -4,6 +4,7 @@ import {
   CanvasDimensions,
   CanvasSelection,
   ComicFrame,
+  FillSettings,
   FrameDivideMode,
   LayerItem,
   LayerTreeDelta,
@@ -11,8 +12,10 @@ import {
   TextLayerData,
   TextSettings,
   TileDelta,
+  ToolType,
   hasTileBackedLayer,
   resolveLiquifyTarget,
+  usesFillBrush,
 } from '../../types/editor';
 import {
   isBackgroundLayerId,
@@ -26,6 +29,7 @@ import {
   EYEDROPPER_OPTIONS_CHANGE_EVENT,
   dispatchEyedropperLoupe,
   nativeClearToolPreview,
+  nativeEasyFillDoc,
   nativeEncloseFillDoc,
   nativeFloodFillDoc,
   nativeLassoFillDoc,
@@ -200,12 +204,31 @@ export function lassoPreviewOpacity(
   return isErase ? tool : tool * Math.max(0, Math.min(1, layerOpacity ?? 1));
 }
 
+/** Fills that are dragged over the canvas and applied on release. */
+type DragFillMode = 'lasso' | 'lasso-erase' | 'enclose-and-fill' | 'paint-unfilled' | 'easy-fill';
+
+/** The dragged fill the current tool performs, or null for the click bucket and other tools. */
+function resolveDragFillMode(tool: ToolType, fillSettings: FillSettings): DragFillMode | null {
+  if (tool === 'easy-fill') return 'easy-fill';
+  if (tool !== 'fill') return null;
+  const { method } = fillSettings;
+  return method === 'lasso' ||
+    method === 'lasso-erase' ||
+    method === 'enclose-and-fill' ||
+    method === 'paint-unfilled'
+    ? method
+    : null;
+}
+
+const resolveFillBrushSize = (fillSettings: FillSettings): number =>
+  Math.max(2, Math.min(300, fillSettings.brushSize ?? 24));
+
 export interface LassoFillPreview {
   points: Point2D[];
   color: string;
   opacity: number;
   isTransparentInk: boolean;
-  mode?: 'lasso' | 'lasso-erase' | 'enclose-and-fill' | 'paint-unfilled';
+  mode?: DragFillMode;
   brushSize?: number;
 }
 
@@ -369,9 +392,7 @@ export function useShapeAndFillTools({
   activeLayerIdRef.current = activeLayerId;
   const lassoFillPointsRef = useRef<Array<{ x: number; y: number }>>([]);
   const lassoFillLayerOpacityRef = useRef(1);
-  const activeSmartFillModeRef = useRef<
-    'lasso' | 'lasso-erase' | 'enclose-and-fill' | 'paint-unfilled' | null
-  >(null);
+  const activeSmartFillModeRef = useRef<DragFillMode | null>(null);
   const frameStartRef = useRef<{ x: number; y: number } | null>(null);
   // Unconstrained pointer position of the frame drag, so Shift can toggle without a pointer move
   const frameRawEndRef = useRef<{ x: number; y: number } | null>(null);
@@ -488,14 +509,8 @@ export function useShapeAndFillTools({
     const unsub = useToolStore.subscribe(() => {
       const s = useToolStore.getState();
       const activeMode = activeSmartFillModeRef.current;
-      if (
-        s.tool !== 'fill' ||
-        (activeMode !== null && s.fillSettings.method !== activeMode) ||
-        (s.fillSettings.method !== 'lasso' &&
-          s.fillSettings.method !== 'lasso-erase' &&
-          s.fillSettings.method !== 'enclose-and-fill' &&
-          s.fillSettings.method !== 'paint-unfilled')
-      ) {
+      const mode = resolveDragFillMode(s.tool, s.fillSettings);
+      if (mode === null || (activeMode !== null && mode !== activeMode)) {
         cancelLassoFill();
       }
       if (s.tool !== 'frame') {
@@ -1100,7 +1115,7 @@ export function useShapeAndFillTools({
         return true;
       }
 
-      if (tool === 'fill') {
+      if (tool === 'fill' || tool === 'easy-fill') {
         e.preventDefault();
         if (selection?.floating) {
           onCommitFloatingSelection?.();
@@ -1127,16 +1142,12 @@ export function useShapeAndFillTools({
         }
         if (!guardCollabEdit(activeLayerId)) return true;
 
-        if (
-          fillSettings.method === 'lasso' ||
-          fillSettings.method === 'lasso-erase' ||
-          fillSettings.method === 'enclose-and-fill' ||
-          fillSettings.method === 'paint-unfilled'
-        ) {
+        const dragMode = resolveDragFillMode(tool, fillSettings);
+        if (dragMode) {
           const isTransparentInk = useToolStore.getState().isTransparentColor;
-          const isEraseMode = fillSettings.method === 'lasso-erase' || isTransparentInk;
+          const isEraseMode = dragMode === 'lasso-erase' || isTransparentInk;
           const isBg = activeLayerId === 'layer-bg' || activeLayerId.startsWith('layer-bg');
-          if (fillSettings.method === 'paint-unfilled' && isTransparentInk && !isBg) {
+          if (dragMode === 'paint-unfilled' && isTransparentInk && !isBg) {
             showToast?.(t('Switch off Transparent Ink (C) to paint unfilled areas'));
             return true;
           }
@@ -1145,7 +1156,7 @@ export function useShapeAndFillTools({
           } catch {
             // Ignore
           }
-          activeSmartFillModeRef.current = fillSettings.method;
+          activeSmartFillModeRef.current = dragMode;
           lassoFillPointsRef.current = [pt];
           lassoFillLayerOpacityRef.current = activeLayer.opacity;
           setLassoFillPreview({
@@ -1153,11 +1164,10 @@ export function useShapeAndFillTools({
             color: primaryColor,
             opacity: lassoPreviewOpacity(fillSettings.opacity, activeLayer.opacity, isEraseMode),
             isTransparentInk: isEraseMode,
-            mode: fillSettings.method,
-            brushSize:
-              fillSettings.method === 'paint-unfilled'
-                ? Math.max(2, Math.min(300, fillSettings.brushSize ?? 24))
-                : undefined,
+            mode: dragMode,
+            brushSize: usesFillBrush(tool, fillSettings)
+              ? resolveFillBrushSize(fillSettings)
+              : undefined,
           });
           return true;
         }
@@ -1378,16 +1388,11 @@ export function useShapeAndFillTools({
         return true;
       }
 
-      if (
-        tool === 'fill' &&
-        (fillSettings.method === 'lasso' ||
-          fillSettings.method === 'lasso-erase' ||
-          fillSettings.method === 'enclose-and-fill' ||
-          fillSettings.method === 'paint-unfilled') &&
-        lassoFillPointsRef.current.length > 0
-      ) {
+      const dragMode = resolveDragFillMode(tool, fillSettings);
+      if (dragMode && lassoFillPointsRef.current.length > 0) {
         const pts = lassoFillPointsRef.current;
-        const minSpacing = fillSettings.method === 'paint-unfilled' ? 1.0 : LASSO_MIN_SPACING_PX;
+        const isBrush = usesFillBrush(tool, fillSettings);
+        const minSpacing = isBrush ? 1.0 : LASSO_MIN_SPACING_PX;
         const before = pts.length;
         for (const ev of coalescedEvents && coalescedEvents.length > 0 ? coalescedEvents : [e]) {
           const pt = getCanvasCoords(ev);
@@ -1395,12 +1400,11 @@ export function useShapeAndFillTools({
           if (Math.hypot(pt.x - last.x, pt.y - last.y) >= minSpacing) pts.push(pt);
         }
         if (pts.length !== before) {
-          const method = fillSettings.method;
           scheduleDragPreviewFlush(() => {
             const curPts = lassoFillPointsRef.current;
             if (curPts.length === 0) return;
             const ts = useToolStore.getState();
-            const isErase = method === 'lasso-erase' || ts.isTransparentColor;
+            const isErase = dragMode === 'lasso-erase' || ts.isTransparentColor;
             setLassoFillPreview({
               points: [...curPts],
               color: ts.primaryColor,
@@ -1410,11 +1414,8 @@ export function useShapeAndFillTools({
                 isErase
               ),
               isTransparentInk: isErase,
-              mode: method,
-              brushSize:
-                method === 'paint-unfilled'
-                  ? Math.max(2, Math.min(300, ts.fillSettings.brushSize ?? 24))
-                  : undefined,
+              mode: dragMode,
+              brushSize: isBrush ? resolveFillBrushSize(ts.fillSettings) : undefined,
             });
           });
         }
@@ -1570,20 +1571,15 @@ export function useShapeAndFillTools({
         return true;
       }
 
-      if (
-        tool === 'fill' &&
-        (fillSettings.method === 'lasso' ||
-          fillSettings.method === 'lasso-erase' ||
-          fillSettings.method === 'enclose-and-fill' ||
-          fillSettings.method === 'paint-unfilled') &&
-        lassoFillPointsRef.current.length > 0
-      ) {
+      const dragMode = resolveDragFillMode(tool, fillSettings);
+      if (dragMode && lassoFillPointsRef.current.length > 0) {
         try {
           (e.currentTarget as HTMLElement)?.releasePointerCapture?.(e.pointerId);
         } catch {
           // Ignore
         }
-        const activeMethod = activeSmartFillModeRef.current ?? fillSettings.method;
+        const activeMethod = activeSmartFillModeRef.current ?? dragMode;
+        const isBrush = activeMethod === 'paint-unfilled' || activeMethod === 'easy-fill';
         const pts: [number, number][] = lassoFillPointsRef.current.map((p) => [p.x, p.y]);
         lassoFillPointsRef.current = [];
         activeSmartFillModeRef.current = null;
@@ -1591,7 +1587,7 @@ export function useShapeAndFillTools({
         if (isCancel) {
           return true;
         }
-        if (activeMethod !== 'paint-unfilled' && pts.length < 3) {
+        if (!isBrush && pts.length < 3) {
           return true;
         }
         flushPendingHistoryTasks?.();
@@ -1614,7 +1610,24 @@ export function useShapeAndFillTools({
         if (!guardCollabEdit(targetLayerId)) return true;
 
         const opPromise =
-          activeMethod === 'enclose-and-fill'
+          activeMethod === 'easy-fill'
+            ? nativeEasyFillDoc(
+                {
+                  points: pts,
+                  brushRadius: resolveFillBrushSize(fillSettings) / 2,
+                  color: fillColor,
+                  tolerance: fillSettings.tolerance ?? 32,
+                  closeGap: fillSettings.smartCloseGap ?? 10,
+                  areaScale: fillSettings.smartAreaScale ?? 1,
+                  detail: fillSettings.easyFillDetail ?? 8,
+                  antiAlias: fillSettings.antiAlias ?? true,
+                  opacity: fillOpacity,
+                  referMode: mapFillReferMode(fillSettings.smartReferMode ?? 'refer-reference'),
+                  layerId: targetLayerId,
+                },
+                docId
+              )
+            : activeMethod === 'enclose-and-fill'
             ? nativeEncloseFillDoc(
                 {
                   points: pts,
@@ -1667,7 +1680,11 @@ export function useShapeAndFillTools({
               );
             }
           })
-          .catch(() => {});
+          .catch((err) => {
+            if (activeMethod !== 'easy-fill') return;
+            console.warn('Easy fill failed:', err);
+            showToast?.(t('Fill failed'));
+          });
         return true;
       }
 

@@ -36,6 +36,7 @@ export type ToolType =
   | 'select-pen'
   | 'select-eraser'
   | 'fill'
+  | 'easy-fill'
   | 'gradient'
   | 'retouch'
   | 'shape'
@@ -1029,8 +1030,18 @@ export interface FillSettings {
   smartCloseGap?: number;
   /** Area Scaling in px for Smart Line Fill (-20 to +20, defaults to +1px) */
   smartAreaScale?: number;
-  /** Brush diameter in px for Paint Unfilled Area (2 - 300) */
+  /** Brush diameter in px for Paint Unfilled Area and the Easy Fill Brush (2 - 300) */
   brushSize?: number;
+  /** Easy Fill Brush: hatching up to this many px wide does not stop the fill (0 - 40, 0 = off) */
+  easyFillDetail?: number;
+}
+
+export const EASY_FILL_DETAIL_HINT =
+  'Hatching and texture lines up to this wide do not stop the fill. 0 turns it off';
+
+/** Fill tools that are dragged like a brush, sized by `FillSettings.brushSize`. */
+export function usesFillBrush(tool: ToolType, fillSettings?: Pick<FillSettings, 'method'>): boolean {
+  return tool === 'easy-fill' || (tool === 'fill' && fillSettings?.method === 'paint-unfilled');
 }
 
 export type TateChuYokoMax = 0 | 2 | 3 | 4;

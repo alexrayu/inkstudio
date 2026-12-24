@@ -230,6 +230,15 @@ export const DEFAULT_COMMANDS: readonly CommandDefinition[] = [
     springLoaded: true,
   },
   {
+    id: 'tool.easyFill',
+    label: 'Easy Fill Brush',
+    description: 'Brush over lineart to fill every area the stroke crosses',
+    category: 'Tools',
+    defaultShortcut: '',
+    toolId: 'easy-fill',
+    springLoaded: true,
+  },
+  {
     id: 'tool.lassoErase',
     label: 'Lasso Erase',
     description: 'Draw a freehand lasso to erase inside the enclosed area',

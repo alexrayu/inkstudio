@@ -737,6 +737,7 @@ const TOOL_TYPES_LIST: ToolType[] = [
   'select-pen',
   'select-eraser',
   'fill',
+  'easy-fill',
   'text',
   'frame',
   'liquify',

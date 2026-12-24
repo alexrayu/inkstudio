@@ -1587,6 +1587,17 @@ export const ES_BRUSHES: TranslationDictionary = {
   'Brush over outlines and tight corners to fill only tiny enclosed unfilled pixels. Press [ / ] to resize, Esc to cancel.':
     'Pasa el pincel por los bordes de las líneas y las esquinas cerradas para rellenar solo los píxeles pequeños sin rellenar. Pulsa [ / ] para cambiar el tamaño y Esc para cancelar.',
 
+  // Easy Fill Brush
+  'Easy Fill Brush': 'Pincel de relleno fácil',
+  Hatching: 'Tramado',
+  'Ignore Hatching': 'Ignorar el tramado',
+  'Brush over lineart to fill every area the stroke crosses':
+    'Pasa el pincel sobre el lineart para rellenar todas las zonas que cruce el trazo',
+  'Hatching and texture lines up to this wide do not stop the fill. 0 turns it off':
+    'El tramado y las líneas de textura de hasta este ancho no detienen el relleno. 0 lo desactiva',
+  'Brush across the areas you want to fill. Each one is filled up to its outline when you release. Press [ / ] to resize, Esc to cancel.':
+    'Pasa el pincel por las zonas que quieras rellenar. Al soltar, cada una se rellena hasta su contorno. Pulsa [ / ] para cambiar el tamaño y Esc para cancelar.',
+
   // Selection Tools
   Rect: 'Rectángulo',
   Lasso: 'Lazo',

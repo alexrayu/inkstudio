@@ -25,11 +25,11 @@ use ink_engine::selection::{
 use ink_engine::tiles::{parse_hex_rgba8, RectI32, TileCoord};
 use ink_engine::tools::{
     apply_image_op_to_document, commit_gradient_to_document, commit_shape_to_document,
-    compute_layer_histogram, enclose_and_fill_document, flood_fill_document, lasso_fill_document,
+    compute_layer_histogram, easy_fill_document, enclose_and_fill_document, flood_fill_document, lasso_fill_document,
     paint_unfilled_document, pick_color_document_for_layer_with_radius, rasterize_bezier_path,
     rasterize_vector_layer,
     recognize_quick_shape, render_gradient_rgba8, render_image_op_layer_preview_rgba, render_shape_rgba8,
-    shape_bounds, BezierPathParams, EncloseFillParams, FillOutcome, FilterApplyResult,
+    shape_bounds, BezierPathParams, EasyFillParams, EncloseFillParams, FillOutcome, FilterApplyResult,
     FloodFillParams, GradientCommitResult, GradientParams, ImageOpSpec, LassoFillParams,
     LayerHistogram, LiquifyStepParams, PaintUnfilledParams, PickedColorDto, QuickShapeResult,
     RetouchCommitResult, RetouchStepParams, ShapeCommitResult, ShapeParams, TransformCommitResult,
@@ -1386,6 +1386,30 @@ pub async fn native_paint_unfilled_doc(
     })
     .await
     .map_err(|e| format!("Paint unfilled worker failed: {e}"))??;
+    if res.modified {
+        notify_after_doc_mutation(&app, &did, vec![res.layer_id.clone()]);
+    }
+    emit_collab_local_pixels(&app, collab);
+    Ok(res)
+}
+
+#[tauri::command]
+pub async fn native_easy_fill_doc(
+    app: tauri::AppHandle,
+    doc_id: Option<String>,
+    params: EasyFillParams,
+) -> Result<FillOutcome, String> {
+    let did = resolve_doc_id(doc_id.as_deref())?;
+    let did_clone = did.clone();
+    let (res, collab) = tokio::task::spawn_blocking(move || -> Result<(FillOutcome, Option<CollabLocalPixelsPayload>), String> {
+        run_off_lock_single_layer_op(
+            &did_clone,
+            |doc, scratch| easy_fill_document(doc, &params, scratch),
+            |r| r.modified.then_some(r.layer_id.as_str()),
+        )
+    })
+    .await
+    .map_err(|e| format!("Easy fill worker failed: {e}"))??;
     if res.modified {
         notify_after_doc_mutation(&app, &did, vec![res.layer_id.clone()]);
     }

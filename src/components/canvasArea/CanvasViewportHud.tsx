@@ -18,7 +18,7 @@ import {
   isCanvasOffscreen,
 } from '../../hooks/useCanvasNavigation';
 import { shortcutManager } from '../../utils/shortcutManager';
-import { CanvasDimensions } from '../../types/editor';
+import { CanvasDimensions, usesFillBrush } from '../../types/editor';
 import { CanvasAreaProps } from './types';
 import { QuickPalettePopover } from './QuickPalettePopover';
 import { useI18n } from '../../i18n';
@@ -901,19 +901,19 @@ export const CanvasViewportHud: React.FC<CanvasViewportHudProps> = ({
                   size: liveResizePreview
                     ? tool === 'liquify' ||
                       tool === 'retouch' ||
-                      (tool === 'fill' && fillSettings?.method === 'paint-unfilled')
+                      usesFillBrush(tool, fillSettings)
                       ? Math.round(liveResizePreview.size)
                       : liveResizePreview.size
                     : tool === 'liquify' && liquifySettings
                       ? liquifySettings.size
                       : tool === 'retouch' && retouchSettings
                         ? retouchSettings.size
-                        : tool === 'fill' && fillSettings?.method === 'paint-unfilled'
-                          ? Math.round(fillSettings.brushSize ?? 24)
+                        : usesFillBrush(tool, fillSettings)
+                          ? Math.round(fillSettings?.brushSize ?? 24)
                           : brushSettings.size,
                 })}
               </span>
-              {!(tool === 'fill' && fillSettings?.method === 'paint-unfilled') &&
+              {!usesFillBrush(tool, fillSettings) &&
                 tool !== 'liquify' && (
                   <>
                     <span className="text-ui-muted">·</span>

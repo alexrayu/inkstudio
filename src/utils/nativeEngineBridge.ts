@@ -3961,6 +3961,35 @@ export async function nativePaintUnfilledDoc(
   });
 }
 
+export async function nativeEasyFillDoc(
+  params: {
+    points: [number, number][];
+    brushRadius: number;
+    color: string;
+    tolerance: number;
+    closeGap: number;
+    areaScale: number;
+    detail: number;
+    antiAlias: boolean;
+    opacity: number;
+    referMode: NativeFillReferMode;
+    layerId: string;
+  },
+  docId?: string | null
+): Promise<NativeFillOutcome | null> {
+  if (!isTauriDesktopRuntime()) return null;
+  return invokeNative<NativeFillOutcome>('native_easy_fill_doc', {
+    docId: docId ?? null,
+    params: {
+      ...params,
+      tolerance: Math.round(params.tolerance),
+      closeGap: Math.max(0, Math.round(params.closeGap)),
+      areaScale: Math.round(params.areaScale),
+      detail: Math.max(0, Math.round(params.detail)),
+    },
+  });
+}
+
 export async function nativePickColor(params: {
   x: number;
   y: number;

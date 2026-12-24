@@ -53,6 +53,8 @@ import {
   PenToolMode,
   isBrushLikeTool,
   isPaintTool,
+  usesFillBrush,
+  EASY_FILL_DETAIL_HINT,
   CspBrushCombineMode,
 } from '../types/editor';
 import { isOpenShape } from '../utils/shapeEngine';
@@ -668,81 +670,87 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
         );
       }
 
-      if (currentTool === 'fill') {
-        const method = fillSettings.method ?? 'refer-all';
-        const isSmartFill = method === 'enclose-and-fill' || method === 'paint-unfilled';
+      if (currentTool === 'fill' || currentTool === 'easy-fill') {
+        const isEasyFill = currentTool === 'easy-fill';
+        const method = isEasyFill ? null : (fillSettings.method ?? 'refer-all');
+        const isSmartFill =
+          isEasyFill || method === 'enclose-and-fill' || method === 'paint-unfilled';
         const smartReferMode = fillSettings.smartReferMode ?? 'refer-reference';
         const encloseTarget = fillSettings.encloseTarget ?? 'all-enclosed';
-        const paintUnfilledSize = Math.max(2, Math.min(300, Math.round(fillSettings.brushSize ?? 24)));
+        const fillBrushSize = Math.max(2, Math.min(300, Math.round(fillSettings.brushSize ?? 24)));
         return (
           <div className="p-2.5 space-y-3 overflow-y-auto flex-1">
-            <div className="text-[11px] font-medium text-ui-primary">{t('Fill')}</div>
-            <div className="space-y-1">
-              <div className="text-[10px] uppercase tracking-wider text-ui-muted px-1 pb-0.5">
-                {t('Bucket Fill')}
-              </div>
-              {(
-                [
-                  { id: 'refer-all', label: 'All Visible' },
-                  { id: 'refer-active', label: 'Active Layer' },
-                  { id: 'refer-reference', label: 'Reference Layer' },
-                ] as const
-              ).map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={() => toolStoreActions.updateFillSettings({ method: m.id })}
-                  className={`w-full px-2 py-1 rounded-ui-sm text-left text-[11px] transition-colors cursor-pointer ${
-                    method === m.id
-                      ? 'bg-ui-control-active text-ui-primary font-medium'
-                      : 'text-ui-secondary hover:text-ui-primary hover:bg-ui-control-hover'
-                  }`}
-                >
-                  {t(m.label)}
-                </button>
-              ))}
-              <div className="text-[10px] uppercase tracking-wider text-ui-muted px-1 pt-1.5 pb-0.5">
-                {t('Smart Line Fill')}
-              </div>
-              {(
-                [
-                  {
-                    id: 'enclose-and-fill',
-                    label: 'Enclose and Fill',
-                    title: 'Draw a lasso around complex line art to fill all closed areas inside without affecting the background',
-                  },
-                  {
-                    id: 'paint-unfilled',
-                    label: 'Paint Unfilled Area',
-                    title: 'Brush over outlines to fill only tiny enclosed unfilled corners and crevices',
-                  },
-                  {
-                    id: 'lasso',
-                    label: 'Lasso Fill',
-                    title: 'Draw a freehand shape to fill directly',
-                  },
-                  {
-                    id: 'lasso-erase',
-                    label: 'Lasso Erase',
-                    title: 'Draw a freehand shape to erase directly inside the enclosed area',
-                  },
-                ] as const
-              ).map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  title={t(m.title)}
-                  onClick={() => toolStoreActions.updateFillSettings({ method: m.id })}
-                  className={`w-full px-2 py-1 rounded-ui-sm text-left text-[11px] transition-colors cursor-pointer ${
-                    method === m.id
-                      ? 'bg-ui-control-active text-ui-primary font-medium'
-                      : 'text-ui-secondary hover:text-ui-primary hover:bg-ui-control-hover'
-                  }`}
-                >
-                  {t(m.label)}
-                </button>
-              ))}
+            <div className="text-[11px] font-medium text-ui-primary">
+              {isEasyFill ? t('Easy Fill Brush') : t('Fill')}
             </div>
+            {!isEasyFill && (
+              <div className="space-y-1">
+                <div className="text-[10px] uppercase tracking-wider text-ui-muted px-1 pb-0.5">
+                  {t('Bucket Fill')}
+                </div>
+                {(
+                  [
+                    { id: 'refer-all', label: 'All Visible' },
+                    { id: 'refer-active', label: 'Active Layer' },
+                    { id: 'refer-reference', label: 'Reference Layer' },
+                  ] as const
+                ).map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => toolStoreActions.updateFillSettings({ method: m.id })}
+                    className={`w-full px-2 py-1 rounded-ui-sm text-left text-[11px] transition-colors cursor-pointer ${
+                      method === m.id
+                        ? 'bg-ui-control-active text-ui-primary font-medium'
+                        : 'text-ui-secondary hover:text-ui-primary hover:bg-ui-control-hover'
+                    }`}
+                  >
+                    {t(m.label)}
+                  </button>
+                ))}
+                <div className="text-[10px] uppercase tracking-wider text-ui-muted px-1 pt-1.5 pb-0.5">
+                  {t('Smart Line Fill')}
+                </div>
+                {(
+                  [
+                    {
+                      id: 'enclose-and-fill',
+                      label: 'Enclose and Fill',
+                      title: 'Draw a lasso around complex line art to fill all closed areas inside without affecting the background',
+                    },
+                    {
+                      id: 'paint-unfilled',
+                      label: 'Paint Unfilled Area',
+                      title: 'Brush over outlines to fill only tiny enclosed unfilled corners and crevices',
+                    },
+                    {
+                      id: 'lasso',
+                      label: 'Lasso Fill',
+                      title: 'Draw a freehand shape to fill directly',
+                    },
+                    {
+                      id: 'lasso-erase',
+                      label: 'Lasso Erase',
+                      title: 'Draw a freehand shape to erase directly inside the enclosed area',
+                    },
+                  ] as const
+                ).map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    title={t(m.title)}
+                    onClick={() => toolStoreActions.updateFillSettings({ method: m.id })}
+                    className={`w-full px-2 py-1 rounded-ui-sm text-left text-[11px] transition-colors cursor-pointer ${
+                      method === m.id
+                        ? 'bg-ui-control-active text-ui-primary font-medium'
+                        : 'text-ui-secondary hover:text-ui-primary hover:bg-ui-control-hover'
+                    }`}
+                  >
+                    {t(m.label)}
+                  </button>
+                ))}
+              </div>
+            )}
             {method === 'lasso' || method === 'lasso-erase' ? (
               <div className="space-y-2.5 pt-1 border-t border-ui-subtle">
                 <CompactSlider
@@ -779,16 +787,16 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
               </div>
             ) : isSmartFill ? (
               <div className="space-y-2.5 pt-1 border-t border-ui-subtle">
-                {method === 'paint-unfilled' && (
+                {usesFillBrush(currentTool, fillSettings) && (
                   <CompactSlider
                     label={t('Brush Size')}
-                    valueLabel={`${paintUnfilledSize}px`}
+                    valueLabel={`${fillBrushSize}px`}
                     min={2}
                     max={300}
                     defaultValue={24}
                     variant="size"
                     logarithmic
-                    value={paintUnfilledSize}
+                    value={fillBrushSize}
                     onChange={(v) => toolStoreActions.updateFillSettings({ brushSize: v })}
                   />
                 )}
@@ -860,6 +868,19 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
                   value={fillSettings.smartAreaScale ?? 1}
                   onChange={(v) => toolStoreActions.updateFillSettings({ smartAreaScale: v })}
                 />
+                {isEasyFill && (
+                  <div title={t(EASY_FILL_DETAIL_HINT)}>
+                    <CompactSlider
+                      label={t('Ignore Hatching')}
+                      valueLabel={`${fillSettings.easyFillDetail ?? 8}px`}
+                      min={0}
+                      max={40}
+                      defaultValue={8}
+                      value={fillSettings.easyFillDetail ?? 8}
+                      onChange={(v) => toolStoreActions.updateFillSettings({ easyFillDetail: v })}
+                    />
+                  </div>
+                )}
                 <ToggleSwitch
                   size="xs"
                   label={t('Anti-Alias')}
@@ -868,7 +889,7 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
                     toolStoreActions.updateFillSettings({ antiAlias: checked })
                   }
                 />
-                {method === 'enclose-and-fill' && (
+                {(isEasyFill || method === 'enclose-and-fill') && (
                   <ToggleSwitch
                     size="xs"
                     label={t('Transparent (Erase)')}
@@ -877,7 +898,9 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
                   />
                 )}
                 <div className="text-[10px] text-ui-muted">
-                  {method === 'enclose-and-fill'
+                  {isEasyFill
+                    ? t('Brush across the areas you want to fill. Each one is filled up to its outline when you release. Press [ / ] to resize, Esc to cancel.')
+                    : method === 'enclose-and-fill'
                     ? t('Lasso around line art (e.g. hair strands) to fill all closed areas inside without affecting the background. Press Esc to cancel.')
                     : t('Brush over outlines and tight corners to fill only tiny enclosed unfilled pixels. Press [ / ] to resize, Esc to cancel.')}
                 </div>

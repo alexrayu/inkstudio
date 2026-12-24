@@ -420,7 +420,15 @@ export const CanvasArtboardOverlays: React.FC<CanvasArtboardOverlaysProps> = ({
         const patSize = Math.max(4, 8 * invZoom);
         const halfPat = patSize / 2;
 
-        if (previewMode === 'paint-unfilled') {
+        if (previewMode === 'paint-unfilled' || previewMode === 'easy-fill') {
+          // Easy Fill shows the trail in the color it will fill with, erasing is red
+          const isEasyFill = previewMode === 'easy-fill';
+          const trailColor = !isEasyFill
+            ? '#22c55e'
+            : lassoFillPreview.isTransparentInk
+              ? '#f87171'
+              : lassoFillPreview.color;
+          const trailCore = isEasyFill ? '#ffffff' : '#86efac';
           const strokeWidth = Math.max(2, lassoFillPreview.brushSize ?? 24);
           return (
             <svg
@@ -445,29 +453,40 @@ export const CanvasArtboardOverlays: React.FC<CanvasArtboardOverlaysProps> = ({
                   </clipPath>
                 )}
               </defs>
-              {/* Uniform translucent green mask stroke (CSP Paint Unfilled Area preview) */}
+              {/* Uniform translucent mask stroke (green for Paint Unfilled Area, like CSP) */}
               <g
-                opacity={0.38}
+                opacity={isEasyFill ? 0.5 : 0.38}
                 clipPath={hasSelClip ? 'url(#lasso-fill-preview-sel-clip)' : undefined}
               >
                 {pts.length === 1 ? (
-                  <circle cx={pts[0].x} cy={pts[0].y} r={strokeWidth / 2} fill="#22c55e" />
+                  <circle cx={pts[0].x} cy={pts[0].y} r={strokeWidth / 2} fill={trailColor} />
                 ) : (
                   <path
                     d={openPathD}
                     fill="none"
-                    stroke="#22c55e"
+                    stroke={trailColor}
                     strokeWidth={strokeWidth}
                     strokeLinecap="round"
                     strokeLinejoin="round"
                   />
                 )}
               </g>
+              {isEasyFill && pts.length >= 2 && (
+                <path
+                  d={openPathD}
+                  fill="none"
+                  stroke="#000000"
+                  strokeOpacity={0.55}
+                  strokeWidth={1.6 * invZoom}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              )}
               {pts.length >= 2 && (
                 <path
                   d={openPathD}
                   fill="none"
-                  stroke="#86efac"
+                  stroke={trailCore}
                   strokeOpacity={0.75}
                   strokeWidth={1.1 * invZoom}
                   strokeDasharray={`${3 * invZoom} ${3 * invZoom}`}

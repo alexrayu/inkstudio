@@ -386,6 +386,7 @@ const createInitialToolState = (): ToolStoreState => {
       smartCloseGap: 10,
       smartAreaScale: 1,
       brushSize: 24,
+      easyFillDetail: 8,
     },
     textSettings: loadInitialTextSettings(),
     frameSettings: {

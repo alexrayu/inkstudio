@@ -1587,6 +1587,16 @@ export const JA_BRUSHES: TranslationDictionary = {
   'Brush over outlines and tight corners to fill only tiny enclosed unfilled pixels. Press [ / ] to resize, Esc to cancel.':
     '線の際や細かい角をなぞると、小さな塗り残しだけを埋めます。[ / ] でサイズ変更、Esc でキャンセル。',
 
+  // Easy Fill Brush
+  'Easy Fill Brush': 'かんたん塗りブラシ',
+  Hatching: 'ハッチング',
+  'Ignore Hatching': 'ハッチングを無視',
+  'Brush over lineart to fill every area the stroke crosses': '線画の上をなぞり、通った領域をすべて塗りつぶします',
+  'Hatching and texture lines up to this wide do not stop the fill. 0 turns it off':
+    'この幅までのハッチングや質感の線では塗りが止まりません。0 でオフ',
+  'Brush across the areas you want to fill. Each one is filled up to its outline when you release. Press [ / ] to resize, Esc to cancel.':
+    '塗りたい領域をなぞってください。離すと、それぞれが輪郭線まで塗りつぶされます。[ / ] でサイズ変更、Esc でキャンセル。',
+
   // Selection Tools
   Rect: '長方形',
   Lasso: '投げなわ',

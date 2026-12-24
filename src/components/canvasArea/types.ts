@@ -618,7 +618,7 @@ export function getCursorStyle({
   if (tool === 'text') {
     return { cursor: 'text' };
   }
-  if (tool === 'fill' && fillMethod === 'paint-unfilled') {
+  if (tool === 'easy-fill' || (tool === 'fill' && fillMethod === 'paint-unfilled')) {
     return { cursor: isOverCanvas ? 'none' : 'default' };
   }
   if (tool === 'select-rect') {
