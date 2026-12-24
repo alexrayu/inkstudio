@@ -682,14 +682,15 @@ pub(crate) fn serialize_document_ink_from_docs(
     docs: &RwLock<DocumentManager>,
     doc_id: &str,
 ) -> Result<SerializedInkResult, String> {
-    let (snapshot, scratch) = {
+    let (mut snapshot, scratch) = {
         let mgr = docs.read();
         let scratch = Arc::clone(mgr.scratch_backend());
         let doc = mgr
             .get_document(doc_id)
             .ok_or_else(|| format!("Document not found: {doc_id}"))?;
-        (doc.clone_cow_snapshot(), scratch)
+        (doc.clone_cow_snapshot_for_tool(), scratch)
     };
+    snapshot.settle_snapshot_for_saving(Some(scratch.as_ref()))?;
     serialize_ink_document(&snapshot, 1, Some(scratch.as_ref()))
 }
 
@@ -703,15 +704,16 @@ pub fn save_document_ink_streaming(
 ) -> Result<StreamedInkSaveResult, String> {
     native_engine::barrier_flush_active_stroke(true);
     let docs = documents_handle();
-    let (snapshot, scratch) = {
+    let (mut snapshot, scratch) = {
         let mgr = docs.read();
         let scratch = Arc::clone(mgr.scratch_backend());
         let doc = mgr
             .get_document(doc_id)
             .ok_or_else(|| format!("Document not found: {doc_id}"))?;
-        (doc.clone_cow_snapshot(), scratch)
+        (doc.clone_cow_snapshot_for_tool(), scratch)
     };
     crate::system_perf::run_on_worker_pool(|| {
+        snapshot.settle_snapshot_for_saving(Some(scratch.as_ref()))?;
         write_ink_document_to_file(&snapshot, target_path, 1, Some(scratch.as_ref()))
     })
 }
@@ -1886,7 +1888,7 @@ fn flatten_one_moment(
         }
     }
 
-    let (snapshot, scratch) = {
+    let (mut snapshot, scratch) = {
         let docs = documents_handle();
         let mgr = docs.read();
         let scratch = Arc::clone(mgr.scratch_backend());
@@ -1895,8 +1897,9 @@ fn flatten_one_moment(
             None => mgr.active_document(),
         }
         .ok_or_else(|| "Document not found for flatten".to_string())?;
-        (doc.clone_cow_snapshot(), scratch)
+        (doc.clone_cow_snapshot_for_tool(), scratch)
     };
+    snapshot.settle_snapshot_for_saving(Some(scratch.as_ref()))?;
 
     if options.view.is_some_and(|view| !view.is_valid()) {
         return Err("Invalid flatten view".to_string());
@@ -2032,7 +2035,14 @@ pub fn read_layer_bounds_rgba(
     let doc = mgr
         .get_document(doc_id)
         .ok_or_else(|| format!("Document not found: {doc_id}"))?;
-    let Some(node) = doc.layer(layer_id) else {
+    let lifted = doc.selection.as_ref().and_then(|s| s.floating.as_ref());
+    let mut settled = lifted
+        .filter(|fl| fl.layer_id == layer_id)
+        .map(|_| doc.clone_cow_snapshot_for_tool());
+    if let Some(snapshot) = &mut settled {
+        snapshot.settle_snapshot_for_saving(Some(scratch.as_ref()))?;
+    }
+    let Some(node) = settled.as_ref().unwrap_or(doc).layer(layer_id) else {
         return Ok(None);
     };
     let Some(bounds) = node.grid.tile_bounds() else {
@@ -2212,14 +2222,15 @@ pub(crate) fn encode_recovery_checkpoint_from_docs(
     docs: &RwLock<DocumentManager>,
     doc_id: &str,
 ) -> Result<(String, Vec<u8>, Vec<u8>), String> {
-    let (snapshot, scratch) = {
+    let (mut snapshot, scratch) = {
         let mgr = docs.read();
         let scratch = Arc::clone(mgr.scratch_backend());
         let doc = mgr
             .get_document(doc_id)
             .ok_or_else(|| format!("Document not found: {doc_id}"))?;
-        (doc.clone_cow_snapshot(), scratch)
+        (doc.clone_cow_snapshot_for_tool(), scratch)
     };
+    snapshot.settle_snapshot_before_lift(Some(scratch.as_ref()))?;
     encode_document_checkpoint(&snapshot, Some(scratch.as_ref()))
 }
 
@@ -2320,6 +2331,118 @@ pub async fn recovery_restore_document(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exports_and_crash_recovery_keep_art_that_is_lifted_with_a_selection() {
+        use ink_engine::io::encode_cow_deltas_to_wal_payload;
+        use ink_engine::selection::ops::{
+            commit_floating_selection, lift_floating_selection, move_floating_selection,
+        };
+        use ink_engine::selection::SparseSelectionMask;
+
+        let id = "export-lifted-art";
+        let dims = CanvasDimensions { width: 600, height: 600, dpi: 300 };
+        let mut doc = Document::new_blank(id, "Lifted", dims, CanvasColorMode::Color, "#ffffff", 60.0, 20);
+        let layer_id = doc.active_layer_id.clone().unwrap();
+        let red = [230, 30, 40, 255];
+        let grid = &mut doc.layer_mut(&layer_id).unwrap().grid;
+        grid.write_rgba8_rect(&red.repeat(100), RectI32::new(50, 50, 10, 10), 128, None).unwrap();
+        doc.selection = Some(SparseSelectionMask::new_all(600, 600));
+        lift_floating_selection(&mut doc, &layer_id, None).unwrap();
+        let fl = doc.selection.as_ref().unwrap().floating.as_ref().unwrap();
+        let (x, y) = (fl.x + 400, fl.y + 300);
+        move_floating_selection(&mut doc, x, y);
+        let docs = documents_handle();
+        docs.write().insert_and_activate(doc);
+        let (old, new) = ((55, 55), (455, 355));
+
+        // Images and PSD files show it where it floats
+        let (w, _, image) = flatten_document_rgba(Some(id.into()), FlattenOptions::default()).unwrap();
+        let at = |(x, y): (usize, usize)| &image[4 * (y * w as usize + x)..][..4];
+        assert_eq!((at(old), at(new)), (&[255; 4][..], &red[..]));
+        let (left, top, width, _, pixels) = read_layer_bounds_rgba(id, &layer_id).unwrap().unwrap();
+        let at = (new.1 - top as usize) * width as usize + new.0 - left as usize;
+        assert_eq!(&pixels[4 * at..][..4], red);
+
+        // A checkpoint has it at its old place, and the journal of the move then takes it to the new
+        let (manifest, base, _) = encode_recovery_checkpoint_from_docs(&docs, id).unwrap();
+        let recover = |wal: &[WalRawEntry]| {
+            let doc = replay_recovery_into_document("back", &manifest, Some(&base), wal, 20).unwrap().0;
+            let grid = &doc.layer(&layer_id).unwrap().grid;
+            [old, new].map(|(x, y)| grid.get_pixel_rgba8(x as i32, y as i32, None))
+        };
+        let [at_old, at_new] = recover(&[]);
+        assert_eq!((at_old, at_new[3]), (red, 0));
+        let payload = {
+            let mut mgr = docs.write();
+            let doc = mgr.get_document_mut(id).unwrap();
+            commit_floating_selection(doc, None).unwrap();
+            encode_cow_deltas_to_wal_payload(&doc.history.entries().last().unwrap().tile_deltas, None).unwrap()
+        };
+        let [at_old, at_new] = recover(&[WalRawEntry { entry_type: 1, payload }]);
+        assert_eq!((at_old[3], at_new), (0, red));
+        close_document(id);
+    }
+
+    /// Lifted pixels are cut out of their layer until the selection is put down.
+    #[test]
+    fn saving_ink_keeps_art_that_is_lifted_with_a_selection() {
+        use ink_engine::selection::ops::{lift_floating_selection, move_floating_selection};
+        use ink_engine::selection::SparseSelectionMask;
+
+        let id = "save-lifted-art";
+        let dims = CanvasDimensions { width: 600, height: 600, dpi: 300 };
+        let mut doc = Document::new_blank(id, "Lifted", dims, CanvasColorMode::Color, "#ffffff", 60.0, 20);
+        let layer_id = doc.active_layer_id.clone().unwrap();
+        let red = [230, 30, 40, 255];
+        let node = doc.layer_mut(&layer_id).unwrap();
+        node.grid
+            .write_rgba8_rect(&red.repeat(100), RectI32::new(250, 250, 10, 10), 128, None)
+            .unwrap();
+        doc.selection = Some(SparseSelectionMask::new_all(600, 600));
+
+        let docs = documents_handle();
+        docs.write().insert_and_activate(doc);
+        let path = std::env::temp_dir().join(format!("ink-lifted-{}.ink", std::process::id()));
+        // The color at both places in the files of the two ways to save
+        let saved = || {
+            save_document_ink_streaming(id, &path).unwrap();
+            let files = [std::fs::read(&path).unwrap(), serialize_document_ink(id).unwrap().bytes];
+            files.map(|bytes| {
+                let doc = parse_ink_document(&bytes, "reopened", "Reopened", 20).unwrap();
+                assert!(doc.selection.is_none());
+                let grid = &doc.layer(&layer_id).unwrap().grid;
+                (grid.get_pixel_rgba8(255, 255, None), grid.get_pixel_rgba8(455, 355, None))
+            })
+        };
+        let empty = |px: [u8; 4]| px[3] == 0;
+
+        assert!(saved().iter().all(|(old, new)| *old == red && empty(*new)));
+
+        lift_floating_selection(docs.write().get_document_mut(id).unwrap(), &layer_id, None).unwrap();
+        assert!(saved().iter().all(|(old, new)| *old == red && empty(*new)));
+
+        {
+            let mut mgr = docs.write();
+            let doc = mgr.get_document_mut(id).unwrap();
+            let fl = doc.selection.as_ref().unwrap().floating.as_ref().unwrap();
+            let (x, y) = (fl.x + 200, fl.y + 100);
+            move_floating_selection(doc, x, y);
+        }
+        assert!(saved().iter().all(|(old, new)| empty(*old) && *new == red));
+
+        // The open document is as it was: still lifted, without a history step
+        {
+            let mgr = docs.read();
+            let doc = mgr.get_document(id).unwrap();
+            assert!(doc.selection.as_ref().unwrap().floating.is_some());
+            assert!(empty(doc.layer(&layer_id).unwrap().grid.get_pixel_rgba8(255, 255, None)));
+            assert!(empty(doc.layer(&layer_id).unwrap().grid.get_pixel_rgba8(455, 355, None)));
+            assert!(doc.history.entries().iter().all(|e| e.meta.label != "Move Selection"));
+        }
+        close_document(id);
+        std::fs::remove_file(&path).unwrap();
+    }
 
     #[test]
     fn test_sync_layers_with_duplicates_is_one_undo_step() {

@@ -252,7 +252,7 @@ impl JournalWorker {
                     // compacted away without being part of the snapshot. (Frames between the
                     // watermark and the snapshot are replayed on top of it idempotently.)
                     let watermark = recovery::wal_watermark_blocking(&session_dir);
-                    let doc_snap = doc.clone_cow_snapshot();
+                    let doc_snap = doc.clone_cow_snapshot_for_tool();
                     overflow_checkpoints.push((
                         doc_id.clone(),
                         current,
@@ -302,8 +302,11 @@ impl JournalWorker {
             // on the next scan instead of being silently skipped.
             self.docs.insert(doc_id, next_cursor);
         }
-        for (doc_id, next_cursor, session_dir, doc_snap, watermark) in overflow_checkpoints {
-            match ink_engine::io::encode_document_checkpoint(&doc_snap, Some(scratch.as_ref())) {
+        for (doc_id, next_cursor, session_dir, mut doc_snap, watermark) in overflow_checkpoints {
+            let encoded = doc_snap
+                .settle_snapshot_before_lift(Some(scratch.as_ref()))
+                .and_then(|()| ink_engine::io::encode_document_checkpoint(&doc_snap, Some(scratch.as_ref())));
+            match encoded {
                 Ok((manifest_json, snapshot, thumb)) => {
                     match recovery::write_checkpoint_blocking(
                         &session_dir,
