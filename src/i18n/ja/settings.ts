@@ -530,6 +530,9 @@ export const JA_SETTINGS: TranslationDictionary = {
   'Workspace & Bars': 'ワークスペース・バー',
 
   // Look Presets & Descriptions
+  'Studio Grey': 'スタジオグレー',
+  'Medium grey panels with clear edges, visible fields and solid blue-grey selections':
+    '輪郭のはっきりした中間グレーのパネル、見やすい入力欄、青みグレーの選択表示',
   'Graphite Atelier': 'グラファイト・アトリエ',
   'Neutral charcoal dark studio calibrated for color-accurate painting':
     '正確な色判断のために調整されたニュートラルなチャコールダークテーマ',

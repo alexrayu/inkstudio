@@ -3047,7 +3047,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
         {effectiveTab === 'layers' && hasOpenDocument && externalFileDropIndicator?.active && (
           <div
             data-testid="layers-file-drop-overlay"
-            className="pointer-events-none absolute inset-0 z-40 rounded-ui-xs border-2 border-dashed border-ui-accent bg-ui-accent-subtle flex items-end justify-center p-2"
+            className="pointer-events-none absolute inset-0 z-40 rounded-ui-xs border-2 border-dashed border-ui-accent bg-ui-accent/14 flex items-end justify-center p-2"
           >
             <span className="px-2 py-0.5 rounded-ui-xs bg-ui-floating border border-ui-accent-border text-[10px] font-medium text-ui-primary shadow-ui-floating">
               {t('Drop image to import layer')}
