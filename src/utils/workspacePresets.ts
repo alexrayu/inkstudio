@@ -114,6 +114,8 @@ export function resolveAdaptiveTabDensity(
 export const WORKSPACE_STORAGE_KEY = 'ink_studio_workspace_v1';
 
 const VALID_PANEL_SET = new Set<string>(ALL_DOCK_PANEL_IDS);
+/** Panels that stay usable in a column narrower than the others allow. */
+const SLIM_PANEL_IDS = new Set<DockPanelId>(['color-history', 'color-sets', 'pages']);
 const VALID_COMMAND_SET = new Set<string>(COMMAND_CATALOG.map((c) => c.id));
 
 export const DEFAULT_ILLUSTRATION_LAYOUT: WorkspaceLayout = {
@@ -370,7 +372,7 @@ export const PHOTOSHOP_STUDIO_LAYOUT: WorkspaceLayout = {
       groups: [
         {
           id: 'grp-ps-util',
-          panelIds: ['navigator', 'sub-view', 'studio-3d', 'info', 'history', 'quick-access', 'auto-actions', 'pages'],
+          panelIds: ['navigator', 'sub-view', 'studio-3d', 'info', 'history', 'quick-access', 'auto-actions'],
           activePanelId: 'navigator',
           heightRatio: 1,
         },
@@ -458,7 +460,7 @@ export const CLIP_STUDIO_LAYOUT: WorkspaceLayout = {
       groups: [
         {
           id: 'grp-csp-util',
-          panelIds: ['history', 'quick-access', 'auto-actions', 'pages'],
+          panelIds: ['history', 'quick-access', 'auto-actions'],
           activePanelId: 'history',
           heightRatio: 1,
         },
@@ -800,10 +802,10 @@ export function getFloatingSizeBounds(panelIds: DockPanelId[]): {
       maxHeight: FLOATING_MAX_HEIGHT,
     };
   }
-  const isSlimSwatchOnly =
-    panelIds.length > 0 && panelIds.every((pid) => pid === 'color-history' || pid === 'color-sets');
-  let minWidth = isSlimSwatchOnly ? 72 : 176;
-  let minHeight = isSlimSwatchOnly ? 130 : 140;
+  const isSlimOnly =
+    panelIds.length > 0 && panelIds.every((pid) => SLIM_PANEL_IDS.has(pid));
+  let minWidth = isSlimOnly ? 72 : 176;
+  let minHeight = isSlimOnly ? 130 : 140;
   for (const pid of panelIds) {
     const meta = DOCK_PANEL_META[pid];
     if (!meta) continue;
@@ -1668,11 +1670,11 @@ export function getColumnWidthBounds(col: DockColumn): { min: number; max: numbe
   if (maxCellsInRow <= 1 && panels.length === 1 && panels[0] === 'tools') {
     return { min: 44, max: 92 };
   }
-  const isSlimSwatchOnly =
+  const isSlimOnly =
     maxCellsInRow <= 1 &&
     panels.length > 0 &&
-    panels.every((pid) => pid === 'color-history' || pid === 'color-sets');
-  let min = isSlimSwatchOnly ? 72 : 136;
+    panels.every((pid) => SLIM_PANEL_IDS.has(pid));
+  let min = isSlimOnly ? 72 : 136;
   let max = 380;
   for (const pid of panels) {
     const meta = DOCK_PANEL_META[pid];
@@ -2275,6 +2277,10 @@ export function togglePanelInLayout(
         c.groups[0].panelIds[0] === 'tools'
       )
   );
+  // A page list needs height: it gets its own column next to the canvas
+  if (panelId === 'pages') {
+    return movePanelInLayout(layout, panelId, { side: targetSide });
+  }
   if (preferredCol && panelId !== 'tools') {
     return movePanelInLayout(layout, panelId, {
       side: targetSide,

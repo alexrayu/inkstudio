@@ -470,6 +470,42 @@ describe('Pass 5: Workspace Archetypes, Left-Handed Mirror & Custom Workspaces',
     }
   });
 
+  const findColumn = (id: string) => {
+    const { leftDocks, rightDocks } = useWorkspaceStore.getState().layout;
+    return [...leftDocks, ...rightDocks].find((c) => c.id === id);
+  };
+
+  it('opens the Pages panel in its own column between the left docks and the canvas, and lets it be narrow', () => {
+    for (const presetId of BUILT_IN_WORKSPACE_PRESET_IDS) {
+      for (const leftHanded of [false, true]) {
+        workspaceStoreActions.setLeftHandedMode(false);
+        workspaceStoreActions.applyPreset(presetId);
+        if (leftHanded) workspaceStoreActions.setLeftHandedMode(true);
+        const before = useWorkspaceStore.getState().layout;
+        workspaceStoreActions.focusOrOpenPanel('pages');
+        const { leftDocks, rightDocks } = useWorkspaceStore.getState().layout;
+        const col = leftHanded ? rightDocks[0] : leftDocks[leftDocks.length - 1];
+        expect(col.groups.map((g) => g.panelIds)).toEqual([['pages']]);
+        expect(leftDocks.length + rightDocks.length).toBe(
+          before.leftDocks.length + before.rightDocks.length + 1
+        );
+        workspaceStoreActions.resizeColumn(col.id, 20);
+        expect(findColumn(col.id)?.width).toBe(96);
+      }
+    }
+    workspaceStoreActions.setLeftHandedMode(false);
+  });
+
+  it('keeps the Pages panel where the user moved it', () => {
+    workspaceStoreActions.applyPreset('clip-studio');
+    workspaceStoreActions.movePanel('pages', { side: 'right' });
+    const moved = useWorkspaceStore.getState().layout;
+    workspaceStoreActions.focusOrOpenPanel('pages');
+    expect(findPanelLocation(useWorkspaceStore.getState().layout, 'pages')).toEqual(
+      findPanelLocation(moved, 'pages')
+    );
+  });
+
   it('validates photoshop-studio and clip-studio presets with all panels, zero duplicates, and valid bounds', () => {
     for (const presetId of BUILT_IN_WORKSPACE_PRESET_IDS) {
       const raw = getPresetLayout(presetId);
@@ -494,7 +530,8 @@ describe('Pass 5: Workspace Archetypes, Left-Handed Mirror & Custom Workspaces',
     // Photoshop Studio specifics: slim left tools rail, right Color/Brushes/Layers stack, auto Tool Options Bar
     const psVisible = listVisiblePanelIds(PHOTOSHOP_STUDIO_LAYOUT);
     for (const pid of ALL_DOCK_PANEL_IDS) {
-      expect(psVisible.has(pid)).toBe(true);
+      // The page list appears with a comic project
+      expect(psVisible.has(pid)).toBe(pid !== 'pages');
     }
     expect(PHOTOSHOP_STUDIO_LAYOUT.leftDocks).toHaveLength(1);
     expect(PHOTOSHOP_STUDIO_LAYOUT.leftDocks[0].width).toBe(46);
@@ -510,7 +547,8 @@ describe('Pass 5: Workspace Archetypes, Left-Handed Mirror & Custom Workspaces',
     // Clip Studio specifics: left SubTool/ToolProperty/BrushSize + right Navigator/Color/Layers
     const cspVisible = listVisiblePanelIds(CLIP_STUDIO_LAYOUT);
     for (const pid of ALL_DOCK_PANEL_IDS) {
-      expect(cspVisible.has(pid)).toBe(true);
+      // The page list appears with a comic project
+      expect(cspVisible.has(pid)).toBe(pid !== 'pages');
     }
     expect(findPanelLocation(CLIP_STUDIO_LAYOUT, 'subtool')?.side).toBe('left');
     expect(findPanelLocation(CLIP_STUDIO_LAYOUT, 'tool-property')?.side).toBe('left');
