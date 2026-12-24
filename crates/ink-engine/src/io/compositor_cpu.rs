@@ -14,6 +14,7 @@ use crate::document::{
 };
 use super::layer_steps::{apply_mask, draw_layers, layer_steps, LayerPixels};
 use crate::memory::ScratchBackend;
+use crate::tools::filters::{binarize_pixel, hue_saturation_pixel};
 use crate::tiles::{
     parse_hex_rgba8, RectI32, TileCoord, TileData, TileFormat, TileStorage, BYTES_32BIT,
     BYTES_8BIT, BYTES_R16F, TILE_PIXELS, TILE_SIZE, TILE_SIZE_I32,
@@ -947,6 +948,14 @@ pub enum CompiledAdjustment {
         highlights: [f32; 3],
         preserve_luminosity: bool,
     },
+    HueSaturation {
+        hue: f32,
+        saturation: f32,
+        luminosity: f32,
+    },
+    Binarization {
+        threshold: u8,
+    },
 }
 
 impl CompiledAdjustment {
@@ -965,6 +974,10 @@ impl CompiledAdjustment {
                 highlights,
                 preserve_luminosity,
             }),
+            ParsedAdjustment::HueSaturation { hue, saturation, luminosity } => {
+                Some(Self::HueSaturation { hue, saturation, luminosity })
+            }
+            ParsedAdjustment::Binarization { threshold } => Some(Self::Binarization { threshold }),
             other => {
                 let (mode, lut) = build_adjustment_lut_rgba8(&other);
                 if mode == 1 {
@@ -1032,6 +1045,10 @@ impl CompiledAdjustment {
                     *highlights,
                     *preserve_luminosity,
                 ),
+                Self::HueSaturation { hue, saturation, luminosity } => {
+                    hue_saturation_pixel([r, g, b], *hue, *saturation, *luminosity)
+                }
+                Self::Binarization { threshold } => binarize_pixel([r, g, b], *threshold),
             };
 
             let (tr, tg, tb) = if is_normal {

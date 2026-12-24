@@ -21,7 +21,7 @@ import {
   AppearanceConfig,
   sanitizeAppearanceConfig,
 } from '../types/appearance';
-import { CanvasDimensions, FilterType } from '../types/editor';
+import { AdjustmentType, CanvasDimensions, FilterType } from '../types/editor';
 import { CrashedSessionInfo } from '../services/recoveryService';
 import { TonalCorrectionType, ProcessingBounds, TileHistogramMap } from '../utils/toolConfigs';
 import type { TileSnapshotEntry } from '../utils/tauriEnv';
@@ -124,7 +124,7 @@ export interface TonalModalState {
 export interface AdjustmentModalState {
   isOpen: boolean;
   layerId?: string;
-  initialType?: 'curves' | 'gradient-map' | 'levels' | 'color-balance';
+  initialType?: AdjustmentType;
 }
 
 export interface LayerStylesModalState {

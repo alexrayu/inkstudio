@@ -13,6 +13,7 @@ import {
   VectorStroke,
   hasTileBackedLayer,
 } from '../types/editor';
+import { isAdjustmentType } from './adjustmentTypes';
 import {
   LayerClearableField,
   WireLayerItem,
@@ -372,13 +373,7 @@ export function sanitizeWireLayerPatch(raw: unknown): Partial<WireLayerItem> {
   // Structured non-destructive data (prototype-safe deep clone + caps)
   if (src.adjustmentData && typeof src.adjustmentData === 'object') {
     const safeAdj = cloneSafeJson<AdjustmentLayerData>(src.adjustmentData);
-    if (
-      safeAdj &&
-      (safeAdj.type === 'curves' ||
-        safeAdj.type === 'gradient-map' ||
-        safeAdj.type === 'levels' ||
-        safeAdj.type === 'color-balance')
-    ) {
+    if (safeAdj && isAdjustmentType(safeAdj.type)) {
       out.adjustmentData = safeAdj;
     }
   }
