@@ -11,6 +11,7 @@ import {
   TextLayerData,
   TextSettings,
   TileDelta,
+  hasTileBackedLayer,
   resolveLiquifyTarget,
 } from '../../types/editor';
 import {
@@ -1047,7 +1048,7 @@ export function useShapeAndFillTools({
             : layers
                 .filter(
                   (l) =>
-                    l.type === 'raster' &&
+                    hasTileBackedLayer(l) &&
                     !l.locked &&
                     !isBackgroundLayerId(l.id) &&
                     isLayerEffectivelyVisible(l)

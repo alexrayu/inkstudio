@@ -34,6 +34,17 @@ impl LayerNode {
         Self { meta, grid }
     }
 
+    /// Gives an empty vector layer its stroke list. Older files and recovery logs leave the list
+    /// out, which otherwise marks a layer that has only pixels and takes no strokes.
+    pub(crate) fn restore_stroke_list(&mut self) {
+        if self.meta.layer_type == LayerType::Vector
+            && self.meta.vector_strokes.is_none()
+            && self.grid.tiles.is_empty()
+        {
+            self.meta.vector_strokes = Some(serde_json::Value::Array(Vec::new()));
+        }
+    }
+
     /// O(1) Copy-on-Write clone (duplicates metadata + shares `Arc<TileData>` tile refs).
     pub fn clone_cow(&self, new_id: impl Into<String>, new_name: impl Into<String>) -> Self {
         let mut meta = self.meta.clone();

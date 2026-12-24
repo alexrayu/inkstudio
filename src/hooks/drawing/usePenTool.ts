@@ -9,6 +9,7 @@ import type {
   VectorKnot,
   VectorStroke,
 } from '../../types/editor';
+import { isPixelOnlyVectorLayer } from '../../types/editor';
 import {
   computeBezierPathBounds,
   findClosestPointOnBezierPath,
@@ -145,6 +146,7 @@ export function usePenTool({
     if (
       !activeLayer ||
       (activeLayer.type !== 'raster' && activeLayer.type !== 'vector') ||
+      isPixelOnlyVectorLayer(activeLayer) ||
       activeLayer.locked ||
       !isLayerEffectivelyVisible(activeLayer)
     ) {
@@ -350,6 +352,7 @@ export function usePenTool({
       if (
         !activeLayer ||
         (activeLayer.type !== 'raster' && activeLayer.type !== 'vector') ||
+        isPixelOnlyVectorLayer(activeLayer) ||
         activeLayer.locked ||
         !isLayerEffectivelyVisible(activeLayer)
       ) {

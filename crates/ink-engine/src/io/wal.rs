@@ -485,7 +485,9 @@ pub fn replay_recovery_into_document(
             if meta.has_mask && !grid.has_mask {
                 grid.init_mask(255);
             }
-            LayerNode { meta, grid }
+            let mut node = LayerNode { meta, grid };
+            node.restore_stroke_list();
+            node
         })
         .collect();
 

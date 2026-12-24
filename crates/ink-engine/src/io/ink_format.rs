@@ -1269,6 +1269,7 @@ pub fn parse_ink_document(
                 }
 
             let mut node = LayerNode { meta, grid };
+            node.restore_stroke_list();
             if node.meta.layer_type.has_tiles() {
                 if let Ok((tw, th, rgba)) = crate::io::compositor_cpu::render_layer_thumbnail_rgba(
                     &node, width, height, 64, 64, None,
