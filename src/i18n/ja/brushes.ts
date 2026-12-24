@@ -1038,7 +1038,6 @@ export const JA_BRUSHES: TranslationDictionary = {
   'Reset brush to default': 'ブラシを初期設定に戻す',
   'Brush reset to default': 'ブラシを初期設定に戻しました',
   'Delete Brush': 'ブラシを削除',
-  'Delete brush': 'ブラシを削除',
   'Are you sure you want to delete this brush?': 'このブラシを削除してもよろしいですか？',
   'This permanently removes the brush from your library and cannot be undone.':
     'ライブラリから完全に削除されます。この操作は元に戻せません。',
@@ -1071,7 +1070,6 @@ export const JA_BRUSHES: TranslationDictionary = {
   'Export .inkb': '.inkb 書き出し',
   'Export Brush (.inkb)': 'ブラシを書き出し (.inkb)',
   'Export Active Brush (.inkb)': '選択中のブラシを書き出し (.inkb)',
-  'Export {name} (.inkb)': '「{name}」を書き出し (.inkb)',
   'Exported {fileName}': '{fileName} を書き出しました',
   'Export failed': '書き出しに失敗しました',
   'Brush Export Failed': 'ブラシの書き出しに失敗しました',

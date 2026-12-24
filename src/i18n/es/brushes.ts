@@ -1038,7 +1038,6 @@ export const ES_BRUSHES: TranslationDictionary = {
   'Reset brush to default': 'Restablecer el pincel a los valores predeterminados',
   'Brush reset to default': 'Pincel restablecido a los valores predeterminados',
   'Delete Brush': 'Eliminar pincel',
-  'Delete brush': 'Eliminar pincel',
   'Are you sure you want to delete this brush?': '¿Seguro que quieres eliminar este pincel?',
   'This permanently removes the brush from your library and cannot be undone.':
     'El pincel se quitará de forma permanente de la biblioteca y no se podrá deshacer.',
@@ -1071,7 +1070,6 @@ export const ES_BRUSHES: TranslationDictionary = {
   'Export .inkb': 'Exportar .inkb',
   'Export Brush (.inkb)': 'Exportar pincel (.inkb)',
   'Export Active Brush (.inkb)': 'Exportar el pincel activo (.inkb)',
-  'Export {name} (.inkb)': 'Exportar {name} (.inkb)',
   'Exported {fileName}': 'Se exportó {fileName}',
   'Export failed': 'Error de exportación',
   'Brush Export Failed': 'Error al exportar el pincel',
