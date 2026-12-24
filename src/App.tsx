@@ -48,6 +48,7 @@ import {
   fromNativeLayerNodeMeta,
   initNativeEngineBridge,
   isNativeCanvasActive,
+  mergeNativeLayers,
   mergeNativeVisibleToNewLayer,
   nativeSelectionFillColor,
   requestNativeThumbnails,
@@ -79,6 +80,7 @@ import { useToneTextureAutoRegistration } from './services/toneTextureLibrary';
 import {
   computeMoveLayerStep,
   getAdjacentVisibleLayerId,
+  getFolderDescendantIds,
 } from './hooks/layerManager/layerTreeOps';
 import { useCollabSync } from './hooks/useCollabSync';
 import { useTonalAndFilterActions } from './hooks/useTonalAndFilterActions';
@@ -1423,8 +1425,90 @@ export function App() {
     [collab.isConnected, collab.isReconnecting, collab.myRole, collab.canEditLayerById, showToast]
   );
 
+  const handleMergeSelectedLayers = useCallback(async () => {
+    const docId = activeDocumentId;
+    if (!docId) return;
+    const ids = layerMgr.selectedLayerIds;
+    if (collab.isConnected || collab.isReconnecting) {
+      if (collab.myRole === 'viewer') {
+        showToast(t('Viewers have read-only access'));
+        return;
+      }
+      // Folder contents and layers clipped to a merged one are removed with it
+      const removed = new Set(ids.flatMap((id) => [id, ...getFolderDescendantIds(layerMgr.layers, id)]));
+      layerMgr.layers.forEach((layer, index) => {
+        if (!removed.has(layer.id) || layer.clipped) return;
+        for (let i = index - 1; i >= 0; i--) {
+          const above = layerMgr.layers[i];
+          if (above.parentId !== layer.parentId) continue;
+          if (!above.clipped) break;
+          removed.add(above.id);
+        }
+      });
+      for (const id of removed) {
+        const perm = collab.canDeleteLayerById(id);
+        if (!perm.allowed) {
+          showToast(perm.reason ? localizeCollabMessage(perm.reason) : t('Cannot merge a protected layer'));
+          return;
+        }
+      }
+    }
+    if (selectionTools.selection?.floating) {
+      await selectionTools.handleCommitFloatingSelection();
+    }
+    if (selectionTools.transformSession?.active) {
+      await selectionTools.handleApplyTransform();
+    }
+    drawing.flushPendingHistoryTasks();
+    try {
+      const newLayerId = `raster-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+      const snap = await mergeNativeLayers(docId, ids, newLayerId);
+      if (!snap) {
+        showToast(t('Could not merge the selected layers'));
+        return;
+      }
+      const hydrated = snap.layers.map(fromNativeLayerNodeMeta);
+      layerMgr.layersRef.current = hydrated;
+      layerMgr.setLayers(hydrated);
+      layerMgr.setActiveLayerId(newLayerId);
+      void requestNativeThumbnails(docId, [newLayerId]);
+      documentStoreActions.markDocumentDirty(docId, true);
+      showToast(t('Merged selected layers'));
+    } catch (err) {
+      const code = String(err);
+      if (code.includes('merge-layers:needs-two')) {
+        showToast(t('Select at least two visible layers to merge'));
+      } else if (code.includes('merge-layers:locked')) {
+        showToast(t('Unlock the selected layers to merge them'));
+      } else if (code.includes('merge-layers:clip-base')) {
+        showToast(t('Also select the folder these layers are clipped to'));
+      } else {
+        console.warn('[MergeLayers] failed:', err);
+        showToast(t('Could not merge the selected layers'));
+      }
+    }
+  }, [
+    activeDocumentId,
+    collab.isConnected,
+    collab.isReconnecting,
+    collab.myRole,
+    collab.canDeleteLayerById,
+    layerMgr.selectedLayerIds,
+    layerMgr.layers,
+    layerMgr.layersRef,
+    layerMgr.setLayers,
+    layerMgr.setActiveLayerId,
+    selectionTools,
+    showToast,
+  ]);
+
   const handleMergeDown = useCallback(
     (targetLayerId?: string) => {
+      // Without a target (shortcut, menu, command bar) several selected layers are merged together
+      if (!targetLayerId && layerMgr.selectedLayerIds.length > 1) {
+        void handleMergeSelectedLayers();
+        return;
+      }
       const srcId = targetLayerId || layerMgr.activeLayerId;
       if (collab.isConnected || collab.isReconnecting) {
         if (collab.myRole === 'viewer') {
@@ -1482,6 +1566,8 @@ export function App() {
       layerMgr.activeLayerId,
       layerMgr.layers,
       layerMgr.mergeDown,
+      layerMgr.selectedLayerIds,
+      handleMergeSelectedLayers,
       activeDocumentId,
       selectionTools,
       showToast,
@@ -2550,6 +2636,7 @@ export function App() {
     layers: layerMgr.layers,
     activeLayer: layerMgr.activeLayer,
     activeLayerId: layerMgr.activeLayerId,
+    selectedLayerIds: layerMgr.selectedLayerIds,
     selection: selectionTools.selection,
     canUndo,
     canRedo: drawing.canRedo || (is3DLayerOpen && canRedo3D),

@@ -2440,6 +2440,24 @@ async fn native_engine_merge_folder(
 }
 
 #[tauri::command]
+async fn native_engine_merge_layers(
+    app: tauri::AppHandle,
+    doc_id: String,
+    layer_ids: Vec<String>,
+    new_layer_id: String,
+) -> Result<ink_engine::DocumentMetaSnapshot, String> {
+    let doc_id_emit = doc_id.clone();
+    let (snap, collab) = tauri::async_runtime::spawn_blocking(move || {
+        native_docs::merge_layers(&doc_id, layer_ids, new_layer_id)
+    })
+    .await
+    .map_err(|e| format!("Merge layers worker failed: {e}"))??;
+    emit_doc_history(&app, &doc_id_emit, &snap.history);
+    native_tools::emit_collab_local_pixels(&app, collab);
+    Ok(snap)
+}
+
+#[tauri::command]
 async fn native_engine_merge_visible_to_new_layer(
     app: tauri::AppHandle,
     doc_id: String,
@@ -3562,6 +3580,7 @@ pub fn run() {
             native_engine_set_background_color,
             native_engine_merge_down,
             native_engine_merge_folder,
+            native_engine_merge_layers,
             native_engine_merge_visible_to_new_layer,
             native_engine_add_mask,
             native_engine_remove_mask,

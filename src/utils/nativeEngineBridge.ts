@@ -2933,6 +2933,20 @@ export async function mergeNativeFolder(
   });
 }
 
+export async function mergeNativeLayers(
+  docId: string,
+  layerIds: string[],
+  newLayerId: string
+): Promise<NativeDocumentMetaSnapshot | null> {
+  if (!cachedNativeActive || !isTauriDesktopRuntime()) return null;
+  await whenNativeVectorRasterIdle();
+  return invokeNative<NativeDocumentMetaSnapshot>('native_engine_merge_layers', {
+    docId,
+    layerIds,
+    newLayerId,
+  });
+}
+
 export async function mergeNativeVisibleToNewLayer(
   docId: string,
   newLayerId: string,

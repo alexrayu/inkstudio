@@ -4,6 +4,7 @@
 pub mod cel_folder;
 pub mod doc;
 pub mod manager;
+pub mod merge_layers;
 pub mod types;
 
 pub use cel_folder::CelFolder;

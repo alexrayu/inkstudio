@@ -1062,6 +1062,57 @@ pub fn merge_folder(
     Ok(res)
 }
 
+/// Merges the selected layers and folders into one raster layer. The merged layer syncs through
+/// the layer tree, like the one of [`merge_folder`].
+pub fn merge_layers(
+    doc_id: &str,
+    layer_ids: Vec<String>,
+    new_layer_id: String,
+) -> Result<(DocumentMetaSnapshot, CollabLocalPixels), String> {
+    native_engine::barrier_flush_active_stroke(true);
+    let docs = documents_handle();
+    let source_id = format!("{doc_id}~merge~{new_layer_id}");
+    let (plan, scratch) = {
+        let mut mgr = docs.write();
+        let scratch = Arc::clone(mgr.scratch_backend());
+        let doc = mgr
+            .get_document(doc_id)
+            .ok_or_else(|| format!("Document not found: {doc_id}"))?;
+        let plan = doc.plan_merge_layers(&layer_ids)?;
+        let source = doc.merge_layers_source(&plan, &new_layer_id, Some(scratch.as_ref()))?;
+        mgr.insert_detached(source_id.clone(), source);
+        (plan, scratch)
+    };
+
+    // No CPU fallback when the graphics card fails: it draws no screentones or layer styles,
+    // and the merged originals are gone afterwards
+    let options = FlattenOptions::default();
+    let picture = if native_engine::is_active() {
+        native_engine::render_document_flattened(Some(source_id.clone()), options)
+    } else {
+        flatten_document_rgba(Some(source_id.clone()), options)
+    };
+    docs.write().close_document(&source_id);
+    native_engine::invalidate_document(source_id);
+    let (_, _, rgba) = picture?;
+
+    let res = {
+        let mut mgr = docs.write();
+        let doc = mgr
+            .get_document_mut(doc_id)
+            .ok_or_else(|| format!("Document not found: {doc_id}"))?;
+        if doc.plan_merge_layers(&layer_ids)? != plan {
+            return Err("The layers changed while they were being merged".to_string());
+        }
+        let probe = crate::native_tools::collab_probe(doc, None);
+        doc.apply_merge_layers(&plan, new_layer_id, &rgba, Some(scratch.as_ref()))?;
+        let collab = crate::native_tools::collab_finish(doc_id, doc, probe, None);
+        (doc.snapshot_meta(), collab)
+    };
+    native_engine::sync_active_document();
+    Ok(res)
+}
+
 /// Flattens all visible layers purely inside Rust (GPU when active, CPU fallback otherwise)
 /// and inserts the result as a new top raster layer with full CoW undo — zero JS/WebView2
 /// `OffscreenCanvas` allocation and zero PNG round-trip!

@@ -641,7 +641,7 @@ export const DEFAULT_COMMANDS: readonly CommandDefinition[] = [
   {
     id: 'layer.mergeDown',
     label: 'Merge with Layer Below',
-    description: 'Merge the active layer into the raster layer below it',
+    description: 'Merge the selected layers, or the active layer into the raster layer below it',
     category: 'Layer',
     defaultShortcut: 'Ctrl+E',
   },
