@@ -1381,6 +1381,81 @@ fn test_gpu_adjustment_layers_all_4_types() {
     assert!((lum - 128.0).abs() < 4.0, "ColorBalance preserveLuminosity got lum={lum}, px={cb_px:?}");
 }
 
+/// Masks of a large page keep to their own layers when the mask atlas has to grow within a frame,
+/// and when it cannot hold all of them at once.
+#[test]
+fn test_more_mask_tiles_than_the_atlas_holds() {
+    let _dx12_guard = crate::lock_dx12_test();
+    const W: u32 = 4 * 256;
+    const H: u32 = 6 * 256;
+    let quarter = |x: u32, y: u32| x / (W / 2) + y / (H / 2) * 2;
+
+    // Every mask shows its own quarter, and no mask tile is uniform
+    let make_doc = |masked_folders: bool| {
+        let mut doc = make_empty_doc("doc-many-masks", W, H);
+        for i in 0..4u32 {
+            let gray: Vec<u8> = (0..W * H)
+                .map(|n| (n % W, n / W))
+                .map(|(x, y)| if (quarter(x, y) == i) != ((x % 256, y % 256) == (0, 0)) { 255 } else { 0 })
+                .collect();
+            let add_mask = |meta: &mut LayerNodeMeta, grid: &mut SparseLayerGrid| {
+                meta.has_mask = true;
+                meta.mask_enabled = Some(true);
+                grid.init_mask(0);
+                grid.write_mask8_rect(&gray, RectI32::new(0, 0, W, H), None).unwrap();
+            };
+            let mut art = LayerNodeMeta::new_raster(format!("art{i}"), "Art");
+            let mut art_grid = SparseLayerGrid::new(TileFormat::Color32Bit);
+            art_grid.fill_solid_layer(W, H, [40 + i as u8 * 60, 0, 0, 255]);
+            if masked_folders {
+                let mut meta = LayerNodeMeta::new_folder(format!("f{i}"), "Folder");
+                let mut grid = SparseLayerGrid::new(TileFormat::Color32Bit);
+                add_mask(&mut meta, &mut grid);
+                art.parent_id = Some(meta.id.clone());
+                doc.layers.push(LayerNode { meta, grid });
+            } else {
+                add_mask(&mut art, &mut art_grid);
+            }
+            doc.layers.push(LayerNode { meta: art, grid: art_grid });
+        }
+        doc
+    };
+
+    // The first budget has room for all tiles after growing, the second for 16 of 96,
+    // fewer than the 24 of one mask
+    for (budget, masked_folders) in
+        [(1u64 << 30, true), (1 << 30, false), (16 << 20, true), (16 << 20, false)]
+    {
+        let doc = make_doc(masked_folders);
+        let check = |rgba: &[u8], w: u32, scale: u32, view: &str| {
+            for (x, y) in (0..24).map(|n| (n % 4 * 256 + 128, n / 4 * 256 + 128)) {
+                let [r, g, b, _] = pixel_at(rgba, w, x / scale, y / scale);
+                let want = 40 + quarter(x, y) as u8 * 60;
+                assert!(
+                    r.abs_diff(want) <= 1 && [g, b] == [0, 0],
+                    "{view}, budget {budget}, folders {masked_folders}, ({x}, {y}): {r} for {want}"
+                );
+            }
+        };
+        let renderer = || {
+            let target = SurfaceTarget::Headless { width: W / 4, height: H / 4 };
+            GpuRenderer::new_with_vram(target, W / 4, H / 4, budget).ok()
+        };
+
+        let Some(mut r) = renderer() else { return };
+        let (w, _, rgba) = r.render_document_flattened(&doc, None, &FlattenOptions::default()).unwrap();
+        check(&rgba, w, 1, "flattened");
+
+        let Some(mut r) = renderer() else { return };
+        let vp = ViewportRect { x_px: 0, y_px: 0, width_px: W / 4, height_px: H / 4, dpr: 1.0 };
+        let cam = CameraState { pan_x: 128.0, pan_y: 192.0, zoom: 0.25, ..Default::default() };
+        let display = CompositorDisplayConfig { show_checkerboard: false, ..Default::default() };
+        r.render_document_frame(&doc, None, &display, &vp, &cam, &[], false, false, &CursorConfig::default(), None, true);
+        let (w, _, rgba) = r.readback_headless_rgba8().unwrap();
+        check(&rgba, w, 4, "zoomed out");
+    }
+}
+
 #[test]
 fn test_gpu_layer_styles_and_lru_cache_hits() {
     let _dx12_guard = crate::lock_dx12_test();
