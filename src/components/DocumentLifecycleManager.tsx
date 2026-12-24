@@ -51,6 +51,7 @@ import {
 } from '../utils/artworkTimeTracker';
 import { shortcutManager } from '../utils/shortcutManager';
 import { recoveryService, CrashedSessionInfo } from '../services/recoveryService';
+import { isProjectPath, projectManager } from '../services/projectManager';
 import { multiplayerService } from '../services/multiplayerService';
 import {
   colorSetsStoreActions,
@@ -61,6 +62,7 @@ import {
   useToolStore,
   useUiStore,
 } from '../stores';
+import { findPageIndexOfDocument, useProjectStore } from '../stores/useProjectStore';
 import { PushHistoryStepFn } from '../hooks/drawing';
 import {
   CanvasResizeResult,
@@ -272,9 +274,11 @@ const OPEN_FILE_DIALOG_FILTERS = [
       'sutg',
       'cls',
       'sora',
+      'inkproj',
     ],
   },
   { name: 'Ink Studio Project', extensions: ['ink'] },
+  { name: 'Comic Project', extensions: ['inkproj'] },
   { name: 'Photoshop Document', extensions: ['psd', 'psb'] },
   { name: 'Clip Studio Paint', extensions: ['clip', 'csp', 'lip'] },
   { name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif', 'svg'] },
@@ -1495,7 +1499,8 @@ export function useDocumentLifecycle({
           straightRuler: null,
           animationTimeline: null,
         });
-        uiStoreActions.setAppView('home');
+        // The page list of an open project stays in reach.
+        uiStoreActions.setAppView(useProjectStore.getState().project ? 'workspace' : 'home');
       }
       if (id) {
         artworkTimeTracker.removeDocument(id);
@@ -1749,6 +1754,10 @@ export function useDocumentLifecycle({
             const dir = picked.directory || getParentDirectory(chosenPath);
             if (dir) {
               rememberSaveDir('project', dir);
+            }
+            if (isProjectPath(chosenPath)) {
+              await projectManager.open(chosenPath);
+              return;
             }
             const existing = findOpenDocumentBySourcePath(
               useDocumentStore.getState().documents,
@@ -2203,6 +2212,12 @@ export function useDocumentLifecycle({
     const storeState = useDocumentStore.getState();
     const currentId = storeState.activeDocumentId || activeDocumentId;
     if (!currentId || savingDocIdsRef.current.has(currentId)) return;
+    const activeDoc = storeState.documents.find((d) => d.id === currentId);
+    // The copy would take the name of the next page, and the tab would leave the project
+    if (findPageIndexOfDocument(useProjectStore.getState().project, activeDoc) >= 0) {
+      showToast(t('Pages of a comic project have no incremental copies. Duplicate the page instead.'));
+      return;
+    }
     savingDocIdsRef.current.add(currentId);
 
     const onProgress = (p: SaveProgress) => {
@@ -2211,7 +2226,6 @@ export function useDocumentLifecycle({
     const docData = buildSaveData(onProgress);
 
     try {
-      const activeDoc = storeState.documents.find((d) => d.id === currentId);
       const docSavedInfo = storeState.savedFileInfo ?? activeDoc?.savedFileInfo ?? null;
       const preferredExt =
         docSavedInfo?.extension && docSavedInfo.extension.toLowerCase() !== '.sora'
@@ -2374,6 +2388,10 @@ export function useDocumentLifecycle({
 
   const handleSelectWelcomeDocument = useCallback(
     async (doc: RecentDocument) => {
+      if (isProjectPath(doc.path)) {
+        await projectManager.open(doc.path);
+        return;
+      }
       const openDocs = useDocumentStore.getState().documents;
       const openDoc =
         openDocs.find((d) => d.id === doc.id) ??
@@ -2477,10 +2495,15 @@ export function useDocumentLifecycle({
 
   const handleOpenFilePaths = useCallback(
     (paths: readonly string[]): Promise<void> => {
-      const validPaths = paths.filter(
+      const requested = paths.filter(
         (p): p is string => typeof p === 'string' && p.trim().length > 0
       );
-      if (validPaths.length === 0) return Promise.resolve();
+      // Only one project can be open. It opens its page through this queue, so it stays out of it.
+      const projectPath = requested.filter(isProjectPath).pop();
+      const validPaths = requested.filter((p) => !isProjectPath(p));
+      if (validPaths.length === 0) {
+        return projectPath ? projectManager.open(projectPath) : Promise.resolve();
+      }
 
       const run = async () => {
         for (const filePath of validPaths) {
@@ -2522,7 +2545,7 @@ export function useDocumentLifecycle({
 
       const next = openFileQueueRef.current.then(run, run);
       openFileQueueRef.current = next;
-      return next;
+      return projectPath ? next.then(() => projectManager.open(projectPath)) : next;
     },
     [handleProcessFile, handleSelectDocument, showToast]
   );

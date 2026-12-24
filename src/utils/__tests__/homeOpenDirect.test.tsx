@@ -11,7 +11,9 @@ import {
   useDocumentStore,
   useUiStore,
 } from '../../stores';
+import { projectStoreActions } from '../../stores/useProjectStore';
 import { DocumentTab, LayerItem } from '../../types/editor';
+import type { ComicProject } from '../../types/project';
 import { RecentDocument } from '../recentDocumentsManager';
 
 const mockOpenFile = vi.fn();
@@ -195,6 +197,23 @@ describe('Home screen direct file opening', () => {
     expect(useDocumentStore.getState().activeDocumentId).toBe(
       useDocumentStore.getState().documents[0].id
     );
+  });
+
+  it('saves no incremental copy of a project page', async () => {
+    const params = makeParams();
+    mountLifecycle(params);
+    const tab = { id: 'd', name: 'page_001', sourcePath: '/art/M/pages/page_001.ink', layers: [baseLayer] };
+    documentStoreActions.commitDocumentState({
+      documents: [tab as unknown as DocumentTab],
+      activeDocumentId: 'd',
+    });
+    const page = { id: 'a', path: '/art/M/pages/page_001.ink', missing: false };
+    projectStoreActions.setProject({ path: '/art/M/M.inkproj', pages: [page] } as unknown as ComicProject);
+    await act(async () => hookApi!.handleSaveIncremental());
+    projectStoreActions.setProject(null);
+    expect(params.showToast).toHaveBeenCalledWith(expect.stringContaining('no incremental copies'));
+    expect(mockTauriInvoke).not.toHaveBeenCalledWith(expect.stringContaining('incremental'), expect.anything());
+    expect(useDocumentStore.getState().documents[0].sourcePath).toBe(tab.sourcePath);
   });
 
   it('says when correction layers were left out, and only then', async () => {

@@ -3579,6 +3579,7 @@ mod linux_config_tests {
     const LINUX_BUNDLE_KEYS: [&str; 4] = ["targets", "category", "fileAssociations", "linux"];
     const PROJECT_MIME: &str = "application/x-inkstudio-project";
     const BRUSH_MIME: &str = "application/x-inkstudio-brush";
+    const COMIC_MIME: &str = "application/x-inkstudio-comic";
 
     fn configs() -> (Value, Value) {
         let base: Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
@@ -3643,7 +3644,7 @@ mod linux_config_tests {
             .iter()
             .map(|a| (a["ext"][0].as_str().unwrap(), a["mimeType"].as_str().unwrap()))
             .collect();
-        assert_eq!(mimes, [("ink", PROJECT_MIME), ("inkb", BRUSH_MIME)]);
+        assert_eq!(mimes, [("ink", PROJECT_MIME), ("inkb", BRUSH_MIME), ("inkproj", COMIC_MIME)]);
 
         // shared-mime-info maps the extensions to the same types (else `MimeType=` matches nothing).
         let xml = src_tauri_file("linux/ink-studio-mime.xml");

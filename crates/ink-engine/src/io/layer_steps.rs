@@ -22,10 +22,22 @@ pub(crate) struct Paint {
 pub(crate) enum LayerStep {
     Layer { index: usize, paint: Paint },
     Adjust { index: usize, adjustment: CompiledAdjustment, paint: Paint },
+    /// Background of the comic frame folder `index`. The layers up to its `FrameEnd` are clipped to it.
+    FrameStart { index: usize },
+    /// Clips the layers since `FrameStart` and draws the border.
+    FrameEnd { index: usize },
     /// Starts an empty picture on top of the current one.
     Open,
     /// Puts the finished picture onto the one before, through the mask of the folder `mask`.
     Close { mask: Option<usize>, paint: Paint },
+}
+
+/// What to do with a picture for a comic frame folder.
+pub(crate) enum FramePart<'a> {
+    Background,
+    /// Keep the picture only inside the frames, `before` elsewhere.
+    Clip { before: &'a [u8] },
+    Border,
 }
 
 /// The pixels a compositor works on, all pictures having the same size.
@@ -35,12 +47,19 @@ pub(crate) trait LayerPixels {
     fn color(&mut self, index: usize, draw: &mut dyn FnMut(&[u8])) -> Result<(), String>;
     /// Calls `draw` with the mask of a layer or folder, `None` where it hides nothing.
     fn mask(&mut self, index: usize, draw: &mut dyn FnMut(Option<&[u8]>)) -> Result<(), String>;
+    /// Draws a part of a comic frame folder. Not called without `with_frames`.
+    fn frame(&mut self, _index: usize, _picture: &mut [u8], _part: FramePart<'_>) {}
 }
 
-/// Lists the steps for all visible layers that `has_content` finds worth drawing.
-pub(crate) fn layer_steps(doc: &Document, has_content: &dyn Fn(&LayerNode) -> bool) -> Vec<LayerStep> {
+/// Lists the steps for all visible layers that `has_content` finds worth drawing. Comic frames are
+/// drawn `with_frames` only, otherwise their folders are plain folders.
+pub(crate) fn layer_steps(
+    doc: &Document,
+    has_content: &dyn Fn(&LayerNode) -> bool,
+    with_frames: bool,
+) -> Vec<LayerStep> {
     let mut steps = Vec::new();
-    let builder = Builder { layers: &doc.layers, has_content };
+    let builder = Builder { layers: &doc.layers, has_content, with_frames };
     builder.siblings(&build_layer_tree(&doc.layers), &mut steps);
     steps
 }
@@ -48,6 +67,7 @@ pub(crate) fn layer_steps(doc: &Document, has_content: &dyn Fn(&LayerNode) -> bo
 struct Builder<'a> {
     layers: &'a [LayerNode],
     has_content: &'a dyn Fn(&LayerNode) -> bool,
+    with_frames: bool,
 }
 
 impl Builder<'_> {
@@ -99,11 +119,21 @@ impl Builder<'_> {
                 steps.push(LayerStep::Adjust { index, adjustment, paint });
             }
         } else if layer.meta.layer_type.is_folder_like() {
-            if !isolated && folder_is_true_pass_through(layer) {
-                return self.siblings(&node.children, steps);
-            }
+            let is_frame = self.with_frames
+                && layer.meta.layer_type == LayerType::FrameFolder
+                && layer.meta.comic_frames.as_ref().is_some_and(|f| !f.is_empty());
             let mut children = Vec::new();
+            if is_frame {
+                children.push(LayerStep::FrameStart { index });
+            }
             self.siblings(&node.children, &mut children);
+            if is_frame {
+                children.push(LayerStep::FrameEnd { index });
+            }
+            if !isolated && folder_is_true_pass_through(layer) {
+                steps.append(&mut children);
+                return;
+            }
             if children.is_empty() {
                 return;
             }
@@ -125,6 +155,7 @@ pub(crate) fn draw_layers(
 ) -> Result<Vec<u8>, String> {
     let mut below: Vec<Vec<u8>> = Vec::new();
     let mut current = Vec::new();
+    let mut before_frame: Vec<Vec<u8>> = Vec::new();
     for step in steps {
         match step {
             LayerStep::Layer { index, paint } => {
@@ -136,6 +167,16 @@ pub(crate) fn draw_layers(
                         adjustment.apply_to_tile(&mut current, paint.opacity, paint.blend, mask, None);
                     })?;
                 }
+            }
+            LayerStep::FrameStart { index } => {
+                current.resize(len, 0);
+                pixels.frame(*index, &mut current, FramePart::Background);
+                before_frame.push(current.clone());
+            }
+            LayerStep::FrameEnd { index } => {
+                let before = before_frame.pop().unwrap_or_default();
+                pixels.frame(*index, &mut current, FramePart::Clip { before: &before });
+                pixels.frame(*index, &mut current, FramePart::Border);
             }
             LayerStep::Open => below.push(std::mem::take(&mut current)),
             LayerStep::Close { mask, paint } => {

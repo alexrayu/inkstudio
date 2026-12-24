@@ -1046,7 +1046,13 @@ export function useCanvasPointerHandlers({
     if (!active || active === document.body) return;
     if (viewportRef.current?.contains(active)) return;
     const tag = active.tagName;
-    if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || tag === 'BUTTON') {
+    if (
+      tag === 'INPUT' ||
+      tag === 'SELECT' ||
+      tag === 'TEXTAREA' ||
+      tag === 'BUTTON' ||
+      active.closest?.('[data-page-index]')
+    ) {
       active.blur();
     }
   };

@@ -5,6 +5,7 @@
 //! when rendering downscaled thumbnails or previews.
 
 use crate::brush::procedural_tips::{cached_builtin_paper_mip_pyramid_r8, canonical_paper_id};
+use crate::compositor::frame_geometry::{build_frame_border_triangles, triangulate_polygon};
 use crate::compositor::lut::{
     build_adjustment_lut_rgba8, evaluate_color_balance_pixel, parse_adjustment_data,
     ParsedAdjustment,
@@ -12,7 +13,7 @@ use crate::compositor::lut::{
 use crate::document::{
     BlendMode, CanvasTextureConfig, Document, LayerNode, LayerNodeMeta,
 };
-use super::layer_steps::{apply_mask, draw_layers, layer_steps, LayerPixels};
+use super::layer_steps::{apply_mask, draw_layers, layer_steps, FramePart, LayerPixels};
 use crate::memory::ScratchBackend;
 use crate::tools::filters::{binarize_pixel, hue_saturation_pixel};
 use crate::tiles::{
@@ -25,6 +26,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 
 const MAX_CPU_CANVAS_TEX_CACHE: usize = 8;
+const FRAME_MITER_LIMIT: f64 = 4.0;
 
 /// Bounded LRU cache of CPU 1-channel heightfields (`[0..255]`) for built-in canvas/paper textures.
 static CPU_CANVAS_TEX_CACHE: LazyLock<
@@ -688,6 +690,107 @@ pub fn render_mask_thumbnail_rgba_from_tiles(
     Ok((tw, th, out))
 }
 
+/// Comic frame folder prepared for the downscaled preview, one byte of coverage per pixel.
+struct FramePreview {
+    /// Area the children may paint, `None` when no frame clips.
+    clip: Option<Vec<u8>>,
+    fills: Vec<([u8; 4], Vec<u8>)>,
+    borders: Vec<([u8; 4], Vec<u8>)>,
+}
+
+/// Rasterizes document-space triangles with 4x4 samples per pixel. Samples are collected in a bit
+/// mask, so triangles that share an edge or overlap are not counted twice.
+fn rasterize_triangles(vertices: &[[f32; 2]], scale: (f32, f32), w: usize, h: usize) -> Vec<u8> {
+    let mut samples = vec![0u16; w * h];
+    for tri in vertices.chunks_exact(3) {
+        let p = [0, 1, 2].map(|i| [tri[i][0] * scale.0, tri[i][1] * scale.1]);
+        let edge = |a: [f32; 2], b: [f32; 2], x: f32, y: f32| {
+            (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0])
+        };
+        let area = edge(p[0], p[1], p[2][0], p[2][1]);
+        if area == 0.0 || !area.is_finite() {
+            continue;
+        }
+        let range = |axis: usize, size: usize| {
+            let min = p.iter().map(|v| v[axis]).fold(f32::INFINITY, f32::min);
+            let max = p.iter().map(|v| v[axis]).fold(f32::NEG_INFINITY, f32::max);
+            (min.max(0.0) as usize).min(size)..(max.max(0.0).ceil() as usize).min(size)
+        };
+        for y in range(1, h) {
+            for x in range(0, w) {
+                for bit in 0..16u16 {
+                    let sx = x as f32 + ((bit % 4) as f32 + 0.5) / 4.0;
+                    let sy = y as f32 + ((bit / 4) as f32 + 0.5) / 4.0;
+                    let inside = (0..3).all(|i| edge(p[i], p[(i + 1) % 3], sx, sy) * area >= 0.0);
+                    samples[y * w + x] |= u16::from(inside) << bit;
+                }
+            }
+        }
+    }
+    samples.into_iter().map(|s| (s.count_ones() * 255 / 16) as u8).collect()
+}
+
+/// Same rules as `render_frame_folder` in the GPU compositor.
+fn prepare_frame_preview(doc: &Document, layer: &LayerNode, w: usize, h: usize) -> FramePreview {
+    let scale = (
+        w as f32 / doc.dimensions.width.max(1) as f32,
+        h as f32 / doc.dimensions.height.max(1) as f32,
+    );
+    let color = |hex: &Option<String>, fallback: [u8; 4]| {
+        let [r, g, b, _] = hex.as_deref().and_then(parse_hex_rgba8).unwrap_or(fallback);
+        [r, g, b, 255]
+    };
+    let mut preview = FramePreview {
+        clip: None,
+        fills: Vec::new(),
+        borders: Vec::new(),
+    };
+    for frame in layer.meta.comic_frames.iter().flatten().filter(|f| f.polygon.len() >= 3) {
+        let area = rasterize_triangles(&triangulate_polygon(&frame.polygon), scale, w, h);
+        if frame.clip_children {
+            match &mut preview.clip {
+                Some(clip) => clip.iter_mut().zip(&area).for_each(|(c, &a)| *c = (*c).max(a)),
+                None => preview.clip = Some(area.clone()),
+            }
+        }
+        if frame.fill_background.unwrap_or(true) {
+            preview.fills.push((color(&frame.fill_color, [255; 4]), area));
+        }
+        if frame.border_width > 0.0 {
+            // A border thinner than one pixel is drawn one pixel wide with its real coverage.
+            let width = frame.border_width.max(1.0 / scale.0.min(scale.1));
+            let triangles = build_frame_border_triangles(&frame.polygon, width, FRAME_MITER_LIMIT);
+            let mut border = rasterize_triangles(&triangles, scale, w, h);
+            let coverage = frame.border_width / width;
+            border.iter_mut().for_each(|a| *a = (*a as f32 * coverage).round() as u8);
+            preview.borders.push((color(&frame.stroke_color, [0, 0, 0, 255]), border));
+        }
+    }
+    preview
+}
+
+/// Brings back the pixels of `before` where `area` does not cover `picture`.
+fn restore_outside(picture: &mut [u8], before: &[u8], area: &[u8]) {
+    for (i, (px, &a)) in picture.as_chunks_mut::<4>().0.iter_mut().zip(area).enumerate() {
+        let old = before.get(i * 4..i * 4 + 4).unwrap_or(&[0; 4]);
+        let (new_alpha, old_alpha) = (u32::from(px[3]) * u32::from(a), u32::from(old[3]) * u32::from(255 - a));
+        let total = new_alpha + old_alpha;
+        for c in 0..3 {
+            let sum = u32::from(px[c]) * new_alpha + u32::from(old[c]) * old_alpha;
+            px[c] = (sum + total / 2).checked_div(total).unwrap_or(0) as u8;
+        }
+        px[3] = div255(total) as u8;
+    }
+}
+
+fn blend_flat_shapes(canvas: &mut [u8], shapes: &[([u8; 4], Vec<u8>)]) {
+    for (rgb, coverage) in shapes {
+        for (px, &a) in canvas.chunks_exact_mut(4).zip(coverage).filter(|(_, &a)| a > 0) {
+            blend_rgba8_over(px, &[rgb[0], rgb[1], rgb[2], a], 1.0, BlendMode::Normal);
+        }
+    }
+}
+
 /// Composites all visible layers of `doc` into a downscaled RGBA8 buffer fitting within `max_dim`
 /// (with even dimensions when `max_dim >= 2` for video/timelapse encoder friendliness).
 pub fn composite_document_downscaled_rgba(
@@ -703,8 +806,9 @@ pub fn composite_document_downscaled_rgba(
         max_dim,
     );
     let len = (out_w as usize) * (out_h as usize) * 4;
-    let steps = layer_steps(doc, &|layer| !layer.grid.tiles.is_empty());
-    let mut canvas = draw_layers(&steps, &mut DownscaledPixels { doc, max_dim, scratch }, len)?;
+    let steps = layer_steps(doc, &|layer| !layer.grid.tiles.is_empty(), true);
+    let mut pixels = DownscaledPixels { doc, max_dim, scratch, frames: HashMap::new() };
+    let mut canvas = draw_layers(&steps, &mut pixels, len)?;
     canvas.resize(len, 0);
     if fill_white_bg {
         // Below the finished picture, so that adjustment layers do not color it
@@ -732,7 +836,7 @@ pub fn composite_document_full_rgba(
     scratch: Option<&dyn ScratchBackend>,
 ) -> Result<Vec<u8>, String> {
     let (w, h) = (doc.dimensions.width, doc.dimensions.height);
-    let steps = layer_steps(doc, &|layer| !layer.grid.tiles.is_empty());
+    let steps = layer_steps(doc, &|layer| !layer.grid.tiles.is_empty(), false);
     let mut out = vec![0u8; (w as usize) * (h as usize) * 4];
     // Bands of one tile row, so that the pictures of folders and groups stay small
     let band_bytes = (w as usize * 4 * TILE_SIZE).max(1);
@@ -754,6 +858,8 @@ struct DownscaledPixels<'a> {
     doc: &'a Document,
     max_dim: u32,
     scratch: Option<&'a dyn ScratchBackend>,
+    /// Comic frame folders by layer index
+    frames: HashMap<usize, FramePreview>,
 }
 
 impl DownscaledPixels<'_> {
@@ -771,6 +877,23 @@ impl DownscaledPixels<'_> {
 }
 
 impl LayerPixels for DownscaledPixels<'_> {
+    fn frame(&mut self, index: usize, picture: &mut [u8], part: FramePart<'_>) {
+        let (doc, max_dim) = (self.doc, self.max_dim);
+        let frame = self.frames.entry(index).or_insert_with(|| {
+            let (w, h) = fit_thumbnail_dims(doc.dimensions.width, doc.dimensions.height, max_dim, max_dim);
+            prepare_frame_preview(doc, &doc.layers[index], w as usize, h as usize)
+        });
+        match part {
+            FramePart::Background => blend_flat_shapes(picture, &frame.fills),
+            FramePart::Border => blend_flat_shapes(picture, &frame.borders),
+            FramePart::Clip { before } => {
+                if let Some(area) = &frame.clip {
+                    restore_outside(picture, before, area);
+                }
+            }
+        }
+    }
+
     fn color(&mut self, index: usize, draw: &mut dyn FnMut(&[u8])) -> Result<(), String> {
         let dims = &self.doc.dimensions;
         let layer = &self.doc.layers[index];
@@ -1073,6 +1196,91 @@ impl CompiledAdjustment {
 mod thumbnail_tests {
     use super::*;
     use crate::tiles::TileKind;
+
+    /// White page, one black layer over the whole page inside a frame from (20,20) to (80,60).
+    fn framed_document(clip_children: bool) -> Document {
+        use crate::document::{CanvasColorMode, CanvasDimensions, ComicFrame, LayerType, Point2D};
+        let dims = CanvasDimensions { width: 100, height: 100, dpi: 72 };
+        let mut doc =
+            Document::new_blank("frame-preview", "t", dims, CanvasColorMode::Color, "#ffffff", 60.0, 1);
+        doc.layers[0].grid.fill_solid_layer(100, 100, [0, 0, 255, 255]);
+        doc.layers[0].meta.parent_id = Some("folder".to_string());
+        let mut meta = LayerNodeMeta::new_raster("folder", "Frame 1");
+        meta.layer_type = LayerType::FrameFolder;
+        meta.comic_frames = Some(vec![ComicFrame {
+            id: "f".to_string(),
+            layer_id: "folder".to_string(),
+            polygon: [(20.0, 20.0), (80.0, 20.0), (80.0, 60.0), (20.0, 60.0)]
+                .map(|(x, y)| Point2D { x, y })
+                .to_vec(),
+            border_width: 4.0,
+            gutter_vertical: 0.0,
+            gutter_horizontal: 0.0,
+            clip_children,
+            fill_background: Some(true),
+            fill_color: Some("#00ff00".to_string()),
+            stroke_color: Some("#ff0000".to_string()),
+        }]);
+        doc.layers.insert(0, LayerNode::new(meta, TileFormat::Color32Bit));
+        doc
+    }
+
+    fn preview_pixel(doc: &Document, x: usize, y: usize) -> [u8; 4] {
+        let (w, _, rgba) = composite_document_downscaled_rgba(doc, 100, true, None).unwrap();
+        let i = (y * w as usize + x) * 4;
+        rgba[i..i + 4].try_into().unwrap()
+    }
+
+    #[test]
+    fn preview_clips_layers_to_the_frame_and_draws_its_border() {
+        let mut doc = framed_document(true);
+        assert_eq!(preview_pixel(&doc, 50, 40), [0, 0, 255, 255], "layer inside the frame");
+        assert_eq!(preview_pixel(&doc, 50, 80), [255, 255, 255, 255], "paper outside the frame");
+        assert_eq!(preview_pixel(&doc, 50, 20), [255, 0, 0, 255], "border above the layer");
+
+        doc.layers[1].meta.visible = false;
+        assert_eq!(preview_pixel(&doc, 50, 40), [0, 255, 0, 255], "background below the layer");
+        doc.layers[0].meta.visible = false;
+        assert_eq!(preview_pixel(&doc, 50, 20), [255, 255, 255, 255], "hidden frame");
+    }
+
+    #[test]
+    fn preview_of_a_frame_follows_the_mask_and_opacity_of_the_folder_around_it() {
+        use crate::document::LayerType;
+        let mut doc = framed_document(true);
+        let mut meta = LayerNodeMeta::new_raster("outer", "Outer");
+        meta.layer_type = LayerType::Folder;
+        meta.opacity = 0.5;
+        let mut outer = LayerNode::new(meta, TileFormat::Color32Bit);
+        // Hides the left half of the page
+        outer.grid.has_mask = true;
+        outer.meta.has_mask = true;
+        outer.grid.write_mask8_rect(&vec![0u8; 50 * 100], RectI32::new(0, 0, 50, 100), None).unwrap();
+        doc.layers[0].meta.parent_id = Some("outer".to_string());
+        doc.layers.insert(0, outer);
+
+        assert_eq!(preview_pixel(&doc, 30, 40), [255, 255, 255, 255], "masked layer");
+        assert_eq!(preview_pixel(&doc, 30, 20), [255, 255, 255, 255], "masked border");
+        let half = |[r, g, b, _]: [u8; 4]| [r, g, b].map(|v| v.abs_diff(128) <= 1);
+        let layer = preview_pixel(&doc, 65, 40);
+        assert!(layer[2] == 255 && half(layer)[..2] == [true, true], "half of the layer: {layer:?}");
+        let border = preview_pixel(&doc, 65, 20);
+        assert!(border[0] == 255 && half(border)[1..] == [true, true], "half of the border: {border:?}");
+        assert_eq!(preview_pixel(&doc, 65, 80), [255, 255, 255, 255], "outside the frame");
+    }
+
+    #[test]
+    fn preview_of_a_frame_without_clipping_lets_layers_through() {
+        assert_eq!(preview_pixel(&framed_document(false), 50, 80), [0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn preview_shows_borders_thinner_than_a_pixel() {
+        let doc = framed_document(true);
+        let (w, _, rgba) = composite_document_downscaled_rgba(&doc, 16, true, None).unwrap();
+        let has_red = rgba.chunks_exact(4).take(w as usize * 6).any(|p| p[0] > p[1] && p[0] > p[2]);
+        assert!(has_red);
+    }
 
     fn gradient_tile() -> Vec<u8> {
         let mut raw = vec![0u8; BYTES_32BIT];

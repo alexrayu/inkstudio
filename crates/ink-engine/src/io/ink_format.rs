@@ -28,7 +28,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{BufWriter, Read, Write};
+use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -39,6 +39,7 @@ const MAX_MANIFEST_BYTES: usize = 64 * 1024 * 1024;
 const MAX_DOCUMENT_DIM: u32 = 65536;
 const MAX_TILE_ENTRIES: usize = 120_000;
 const PREVIEW_MAX_DIM: u32 = 512;
+const MAX_PREVIEW_BYTES: usize = 16 * 1024 * 1024;
 const STREAM_CHUNK_TILES: usize = 64;
 
 static STREAM_SAVE_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -623,7 +624,33 @@ fn inflate_zip_entry(entry: &ParsedZipEntryRef<'_>, max_bytes: usize) -> Result<
 pub fn extract_ink_preview(zip_bytes: &[u8]) -> Option<Vec<u8>> {
     let entries = parse_zip_directory(zip_bytes).ok()?;
     let preview = entries.iter().find(|e| e.name == "preview.png")?;
-    inflate_zip_entry(preview, 16 * 1024 * 1024).ok()
+    inflate_zip_entry(preview, MAX_PREVIEW_BYTES).ok()
+}
+
+/// Reads only the preview of an `.ink` file on disk. The writer stores `preview.png` first and
+/// uncompressed, so a page list never has to load whole documents. Archives with another entry
+/// order fall back to the full parser.
+pub fn read_ink_preview_from_file(path: &Path) -> Option<Vec<u8>> {
+    const NAME: &[u8] = b"preview.png";
+    let mut file = File::open(path).ok()?;
+    let mut header = [0u8; 30 + NAME.len()];
+    file.read_exact(&mut header).ok()?;
+    let u16_at = |i: usize| u16::from_le_bytes([header[i], header[i + 1]]);
+    let u32_at = |i: usize| u32::from_le_bytes(header[i..i + 4].try_into().unwrap());
+    let stored_len = u32_at(18);
+    let is_leading_preview = &header[..4] == b"PK\x03\x04"
+        && u16_at(6) & 0x0008 == 0
+        && u16_at(8) == 0
+        && u16_at(26) as usize == NAME.len()
+        && &header[30..] == NAME
+        && stored_len <= MAX_PREVIEW_BYTES as u32;
+    if !is_leading_preview {
+        return extract_ink_preview(&std::fs::read(path).ok()?);
+    }
+    file.seek(SeekFrom::Current(u16_at(28) as i64)).ok()?;
+    let mut png = vec![0u8; stored_len as usize];
+    file.read_exact(&mut png).ok()?;
+    (crc32fast::hash(&png) == u32_at(14)).then_some(png)
 }
 
 struct TileWorkItem {
@@ -957,6 +984,55 @@ pub fn write_ink_document_to_file(
 
     atomic_replace_file(&tmp_path, target_path)?;
     Ok(result)
+}
+
+/// The archive entries and a manifest with a new, empty recording, if the document has one.
+fn replace_recording<'a>(
+    zip_bytes: &'a [u8],
+    recording_id: &str,
+) -> Option<(Vec<ParsedZipEntryRef<'a>>, Vec<u8>)> {
+    let entries = parse_zip_directory(zip_bytes).ok()?;
+    let entry = entries.iter().find(|e| e.name == "manifest.json")?;
+    let raw = inflate_zip_entry(entry, MAX_MANIFEST_BYTES).ok()?;
+    let mut manifest: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+    let timelapse = manifest.get_mut("timelapse")?.as_object_mut()?;
+    timelapse.get("recordingId")?;
+    // Without an id the app would look for a recording by file path and could find an old one.
+    timelapse.insert("recordingId".to_string(), recording_id.into());
+    timelapse.remove("nextIndex");
+    timelapse.insert("frameCount".to_string(), 0.into());
+    let manifest = serde_json::to_vec(&manifest).ok()?;
+    Some((entries, manifest))
+}
+
+/// Copies an `.ink` file for use as a separate document. The recording settings are kept, but the
+/// copy adds its frames to `recording_id` instead of the recording of the original.
+pub fn copy_ink_as_new_document(
+    source: &Path,
+    target: &Path,
+    recording_id: &str,
+) -> Result<(), String> {
+    let bytes = std::fs::read(source).map_err(|e| e.to_string())?;
+    let Some((entries, manifest)) = replace_recording(&bytes, recording_id) else {
+        return std::fs::write(target, &bytes).map_err(|e| e.to_string());
+    };
+    let file = File::create(target).map_err(|e| e.to_string())?;
+    let mut zip = StreamingZipWriter::new(BufWriter::with_capacity(256 * 1024, file));
+    for entry in entries {
+        zip.write_entry(if entry.name == "manifest.json" {
+            prepare_zip_entry(entry.name, &manifest, Some(6))?
+        } else {
+            PreparedZipEntry {
+                uncompressed_len: u32::try_from(entry.uncompressed_len)
+                    .map_err(|_| format!("ZIP entry {} exceeds 4 GB limit", entry.name))?,
+                name: entry.name,
+                compression_method: entry.compression_method,
+                crc32: entry.crc32,
+                compressed_data: entry.compressed_slice.to_vec(),
+            }
+        })?;
+    }
+    zip.finish().map(|_| ())
 }
 
 /// Serializes `doc` directly from Rust's sparse tile grids into a `.ink` v2 ZIP archive

@@ -44,6 +44,7 @@ import {
   MousePointer2,
   Droplets,
   Menu,
+  BookOpen,
 } from 'lucide-react';
 import { CspBrush, MenuItem, MenuSection, ToolType, isBrushLikeTool } from '../types/editor';
 import { ThemePreset } from '../types/settings';
@@ -280,6 +281,8 @@ function renderPanelIcon(panelId: QuickAccessPanelTargetId): React.ReactNode {
       return <LayoutGrid className={cls} />;
     case 'auto-actions':
       return <Zap className={cls} />;
+    case 'pages':
+      return <BookOpen className={cls} />;
     case 'quick-brush':
       return <Star className={cls} />;
     case 'appearance-studio':
