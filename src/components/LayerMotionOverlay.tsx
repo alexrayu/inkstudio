@@ -17,6 +17,7 @@ import {
   setMotionKey,
   setMotionPivot,
 } from '../utils/layerMotion';
+import { findMotionAt } from '../utils/motionHitTest';
 import { getNativeLayerContentBounds, type NativeRectI32 } from '../utils/nativeEngineBridge';
 import {
   FrameBackdrop,
@@ -128,8 +129,12 @@ export const LayerMotionOverlay: React.FC<LayerMotionOverlayProps> = ({
   );
 };
 
+/** How far from the paint a click still counts, in screen px */
+const CLICK_RADIUS = 4;
+
 interface LayerMotionBackdropProps {
   timeline: AnimationTimeline | null | undefined;
+  layers: LayerItem[];
   onUpdateTimeline?: (timeline: AnimationTimeline) => void;
   dimensions: CanvasDimensions;
   viewportRef: React.RefObject<HTMLDivElement | null>;
@@ -138,17 +143,28 @@ interface LayerMotionBackdropProps {
   isNavigationActive: boolean;
 }
 
-/** Lets the pointer move, scale and turn the selected layer. */
+/** Lets the pointer move, scale and turn the selected layer. A click selects another one. */
 export const LayerMotionBackdrop: React.FC<LayerMotionBackdropProps> = ({
   timeline,
+  layers,
   onUpdateTimeline,
   ...backdropProps
 }) => {
   const motion = useSelectedMotion(timeline);
   const bounds = useLayerMotionStore((s) => s.bounds);
+  const docId = useDocumentStore((s) => s.activeDocumentId);
   if (!motion || !timeline) return null;
 
   const frame = timeline.currentFrame;
+  const selectAt = async (point: { x: number; y: number }, isInside: boolean) => {
+    const zoom = backdropProps.navigation?.getCameraState().zoom ?? backdropProps.view.zoom;
+    const radius = CLICK_RADIUS / Math.max(0.01, zoom);
+    const found = await findMotionAt(timeline, layers, docId, point, radius).catch(() => null);
+    // Something else was selected in the meantime
+    if (useLayerMotionStore.getState().selectedLayerId !== motion.layerId) return;
+    if (found) selectLayerMotion(found);
+    else if (!isInside) selectLayerMotion(null);
+  };
   const handleDragEnd = (save: boolean) => {
     const { draft } = useLayerMotionStore.getState();
     useLayerMotionStore.setState({ draft: null });
@@ -171,7 +187,8 @@ export const LayerMotionBackdrop: React.FC<LayerMotionBackdropProps> = ({
         useLayerMotionStore.setState({ draft: dragMotion(motion, frame, mode, change) })
       }
       onDragEnd={handleDragEnd}
-      onClickOutside={() => selectLayerMotion(null)}
+      onClickOutside={(point) => void selectAt(point, false)}
+      onClickInside={(point) => void selectAt(point, true)}
     />
   );
 };

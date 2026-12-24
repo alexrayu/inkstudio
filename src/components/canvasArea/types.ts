@@ -31,6 +31,7 @@ import { PerspectiveRuler, StraightRuler, ConstraintAxis } from '../../types/per
 import { ModifierAction, ResizeCanvasOptions } from '../../types/settings';
 import { ExternalFileDropPayloadKind } from '../../utils/fileDropImport';
 import type { AnimationCelInsertMode } from '../../utils/animationEngine';
+import type { SymbolAction } from '../../utils/layerSymbols';
 import type { WorkspaceCommandHandlers } from '../CommandBar';
 import { isNaturalPaintBrush } from '../../utils/brushMath';
 
@@ -256,6 +257,7 @@ export interface CanvasAreaProps {
   onUpdateAnimationTimeline?: (timeline: AnimationTimelineType) => void;
   onAddAnimationCel?: (frameIndex: number) => void;
   onAnimationCelAction?: (mode: AnimationCelInsertMode, targetFrame: number) => void;
+  onSymbolAction?: (action: SymbolAction) => string | null;
   onDeleteAnimationCel?: (frameIndex: number) => void;
   onSelectCelLayer?: (layerId: string) => void;
   onRenameCelLayer?: (layerId: string, name: string) => void;

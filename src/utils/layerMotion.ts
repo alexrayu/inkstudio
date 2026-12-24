@@ -97,6 +97,19 @@ export function applyMotionPose(motion: LayerMotion, pose: LayerMotionPose, poin
   };
 }
 
+/** The reverse of `applyMotionPose`: which point of the drawing the pose shows at this place. */
+export function undoMotionPose(motion: LayerMotion, pose: LayerMotionPose, place: Point): Point {
+  const rad = (pose.rotation * Math.PI) / 180;
+  const cos = Math.cos(rad) / pose.scale;
+  const sin = Math.sin(rad) / pose.scale;
+  const dx = place.x - motion.pivotX - pose.x;
+  const dy = place.y - motion.pivotY - pose.y;
+  return {
+    x: motion.pivotX + dx * cos + dy * sin,
+    y: motion.pivotY + dy * cos - dx * sin,
+  };
+}
+
 /** What the engine needs to draw the moving layers of a frame. */
 export function getLayerPoses(
   motions: readonly LayerMotion[] | undefined,

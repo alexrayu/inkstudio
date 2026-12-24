@@ -2,6 +2,7 @@ import React, { useState, useRef } from 'react';
 import { t } from '../i18n';
 import { useDocumentStore, useUiStore, useWorkspaceStore, uiStoreActions } from '../stores';
 import { isActiveLayerHiddenOnEmptyFrame } from '../utils/animationEngine';
+import { isInSymbol } from '../utils/layerSymbols';
 import { FloatingBrushPill } from './FloatingBrushPill';
 import { CanvasResizeMarqueeBackdrop } from './CanvasResizeOverlay';
 import { CameraFrameBackdrop } from './CameraFrameOverlay';
@@ -298,9 +299,12 @@ export const CanvasArea: React.FC<CanvasAreaProps> = React.memo((props) => {
     nativeCanvasActive: nativeActive,
     nativeStrokeOwned,
     onNativeStrokeStart: () => {
-      if (
+      if (!animationTimeline) return;
+      if (animationTimeline.symbols?.some((s) => s.layerId === activeLayerId)) {
+        uiStoreActions.showToast(t('Choose or add a drawing of the symbol to draw here'));
+      } else if (
         !useUiStore.getState().appSettings.autoCreateAnimationCels &&
-        animationTimeline &&
+        !isInSymbol(animationTimeline, layers, activeLayerId) &&
         isActiveLayerHiddenOnEmptyFrame(animationTimeline, activeLayerId, layers)
       ) {
         uiStoreActions.showToast(
@@ -451,7 +455,7 @@ export const CanvasArea: React.FC<CanvasAreaProps> = React.memo((props) => {
       />
 
       <CameraFrameBackdrop {...frameBackdropProps} />
-      <LayerMotionBackdrop {...frameBackdropProps} />
+      <LayerMotionBackdrop {...frameBackdropProps} layers={layers} />
 
       {/* Artboard Container with 2D Affine Transformation (Pan, Zoom, Rotation, and Non-Destructive View Flip) */}
       <CanvasArtboardOverlays

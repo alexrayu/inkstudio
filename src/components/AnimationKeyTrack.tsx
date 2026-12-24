@@ -33,11 +33,13 @@ export interface TrackViewProps {
   onSeek: (frame: number) => void;
 }
 
-interface KeyTrackRowProps<T extends KeyTrack> extends TrackViewProps {
+interface KeyTrackRowProps<K extends AnimationKey, T extends KeyTrack<K>> extends TrackViewProps {
   /** Start of the test ids of the row and its keys */
   testId: string;
-  track: T;
+  track: T & KeyTrack<K>;
   keyTitle: string;
+  /** Written behind each key */
+  getKeyLabel?: (key: K) => string;
   isSelected: boolean;
   onSelect: () => void;
   onChange: (track: T) => void;
@@ -47,10 +49,11 @@ const isSamePose = <K extends AnimationKey>(a: K, b: K) =>
   (Object.keys(a) as (keyof K)[]).every((k) => k === 'frame' || k === 'easing' || a[k] === b[k]);
 
 /** Keys of a movement: click one to go to its frame, drag it to another frame. */
-export function KeyTrackRow<T extends KeyTrack>({
+export function KeyTrackRow<K extends AnimationKey, T extends KeyTrack<K>>({
   testId,
   track: saved,
   keyTitle,
+  getKeyLabel,
   isSelected,
   currentFrame,
   totalFrames,
@@ -60,8 +63,8 @@ export function KeyTrackRow<T extends KeyTrack>({
   onSelect,
   onChange,
   onSeek,
-}: KeyTrackRowProps<T>): React.ReactElement {
-  const [preview, setPreview] = useState<T | null>(null);
+}: KeyTrackRowProps<K, T>): React.ReactElement {
+  const [preview, setPreview] = useState<(T & KeyTrack<K>) | null>(null);
   const rowRef = useRef<HTMLDivElement | null>(null);
   const endDragRef = useRef<(() => void) | null>(null);
   const latestRef = useRef({ onChange, onSeek, frameWidth });
@@ -149,6 +152,23 @@ export function KeyTrackRow<T extends KeyTrack>({
           />
         );
       })}
+      {getKeyLabel &&
+        keys.map((key, i) => {
+          const end = Math.min(keys[i + 1]?.frame ?? totalFrames, totalFrames);
+          if (end <= firstVisibleFrame || key.frame > lastVisibleFrame) return null;
+          return (
+            <span
+              key={`label-${i}`}
+              style={{
+                left: `calc(${center(key.frame)} + 8px)`,
+                right: `calc(${100 - ((end + 0.5) / totalFrames) * 100}% + 8px)`,
+              }}
+              className="absolute inset-y-0 flex items-center overflow-hidden pointer-events-none text-[9px] text-ui-secondary"
+            >
+              <span className="truncate bg-ui-input px-0.5">{getKeyLabel(key)}</span>
+            </span>
+          );
+        })}
       {keys.map((key, i) =>
         key.frame < firstVisibleFrame ||
         key.frame > lastVisibleFrame ||

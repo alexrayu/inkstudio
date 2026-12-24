@@ -5,11 +5,11 @@ import { AnimationTimeline } from '../AnimationTimeline';
 import {
   uiStoreActions,
   useAnimationCameraStore,
-  useDocumentStore,
   useLayerMotionStore,
   useUiStore,
 } from '../../stores';
 import { AnimationTimeline as TimelineData, LayerItem } from '../../types/editor';
+import type { SymbolAction } from '../../utils/layerSymbols';
 import {
   AnimationCelInsertMode,
   createDefaultAnimationTimeline,
@@ -389,11 +389,16 @@ describe('AnimationTimeline UI — Cel Rearrangement & Individual Frame Counts',
       onAddCel?: (frameIndex: number) => void;
       onCelAction?: (mode: AnimationCelInsertMode, targetFrame: number) => void;
       onRenameCel?: (layerId: string, name: string) => void;
+      onSymbolAction?: (action: SymbolAction) => string | null;
+      onSelectLayer?: (layerId: string) => void;
+      activeLayerId?: string;
+      layers?: LayerItem[];
     }
   ) {
     let latest = initial;
     const Harness: React.FC = () => {
       const [tl, setTl] = useState<TimelineData>(initial);
+      const [activeLayerId, setActiveLayerId] = useState(handlers?.activeLayerId ?? '');
       latest = tl;
       return (
         <AnimationTimeline
@@ -403,10 +408,16 @@ describe('AnimationTimeline UI — Cel Rearrangement & Individual Frame Counts',
             onCommit?.(next);
             setTl(next);
           }}
-          layers={layers}
+          layers={handlers?.layers ?? layers}
+          activeLayerId={activeLayerId}
           dimensions={{ width: 800, height: 600 }}
           onAddCel={handlers?.onAddCel ?? (() => {})}
           onCelAction={handlers?.onCelAction}
+          onSymbolAction={handlers?.onSymbolAction}
+          onSelectCelLayer={(id) => {
+            handlers?.onSelectLayer?.(id);
+            setActiveLayerId(id);
+          }}
           onDeleteCel={() => {}}
           onRenameCel={handlers?.onRenameCel}
         />
@@ -1060,12 +1071,11 @@ describe('AnimationTimeline UI — Cel Rearrangement & Individual Frame Counts',
   });
 
   it('animates the active layer, moves its keys and leaves it selected on the canvas', async () => {
-    useDocumentStore.setState({ activeLayerId: 'pose-2' });
-    const { Harness, getLatest } = createHarness({
-      ...createDefaultAnimationTimeline(),
-      totalFrames: 32,
-      currentFrame: 4,
-    });
+    const { Harness, getLatest } = createHarness(
+      { ...createDefaultAnimationTimeline(), totalFrames: 32, currentFrame: 4 },
+      undefined,
+      { activeLayerId: 'pose-2' }
+    );
     await mount(<Harness />);
     const find = (testId: string) => dom.container.findByTestId(testId);
     const event = { button: 0, preventDefault: () => {}, stopPropagation: () => {} };
@@ -1132,7 +1142,112 @@ describe('AnimationTimeline UI — Cel Rearrangement & Individual Frame Counts',
     await click('animation-motion-delete');
     expect(motions()).toEqual([]);
     expect(selected()).toBeNull();
-    useDocumentStore.setState({ activeLayerId: '' });
+  });
+
+  it('chooses the drawing of a symbol for a frame and goes on drawing on it', async () => {
+    const inMouth = (id: string) => ({ ...makeLayer(id, id), parentId: 'mouth' });
+    const symbolLayers: LayerItem[] = [
+      { ...makeLayer('mouth', 'Mouth'), type: 'folder' },
+      inMouth('open'),
+      inMouth('closed'),
+      makeLayer('cel', 'Cel'),
+    ];
+    const actions: SymbolAction[] = [];
+    const chosen: string[] = [];
+    const { Harness, getLatest } = createHarness(
+      {
+        ...createDefaultAnimationTimeline(),
+        totalFrames: 32,
+        cels: { 5: 'cel' },
+        symbols: [{ layerId: 'mouth', keys: [{ frame: 0, drawing: 'closed', easing: 'hold' }] }],
+      },
+      undefined,
+      {
+        layers: symbolLayers,
+        activeLayerId: 'closed',
+        onSelectLayer: (id) => chosen.push(id),
+        onSymbolAction: (action) => {
+          actions.push(action);
+          return 'symbolId' in action ? action.symbolId : null;
+        },
+      }
+    );
+    await mount(<Harness />);
+    const find = (testId: string) => dom.container.findByTestId(testId);
+    const event = { button: 0, preventDefault: () => {}, stopPropagation: () => {} };
+    const goTo = (frame: number) =>
+      act(() =>
+        invokeReactProp(find('animation-symbol-mouth-row'), 'onPointerDown', {
+          ...event,
+          clientX: frame * 30 + 5,
+        })
+      );
+    const click = (testId: string) => act(() => invokeReactProp(find(testId), 'onClick'));
+    const send = (type: string, init: Record<string, unknown> = {}) =>
+      act(() => dom.window.dispatchEvent({ ...event, type, target: null, ...init }));
+    const keys = () => getLatest().symbols![0].keys.map((k) => [k.frame, k.drawing]);
+
+    // The button selects the symbol of the active layer instead of making another one
+    click('animation-symbol-create');
+    expect(actions).toEqual([]);
+    goTo(5);
+    // Drawing goes on in the symbol, not on the cel of the frame
+    expect(chosen).toEqual([]);
+    click('animation-symbol-drawing-open');
+    expect(keys()).toEqual([
+      [0, 'closed'],
+      [5, 'open'],
+    ]);
+    expect(chosen).toEqual(['open']);
+    // The drawing that is already shown needs no other key
+    goTo(6);
+    click('animation-symbol-drawing-open');
+    expect(keys()).toHaveLength(2);
+    goTo(8);
+    click('animation-symbol-nothing');
+    expect(keys()[2]).toEqual([8, null]);
+    goTo(2);
+    expect(chosen).toEqual(['open', 'mouth', 'closed']);
+
+    click('animation-symbol-add');
+    click('animation-symbol-duplicate');
+    expect(actions).toEqual([
+      { type: 'add', symbolId: 'mouth' },
+      { type: 'duplicate', symbolId: 'mouth', drawingId: 'closed' },
+    ]);
+
+    // Delete belongs to the canvas once one has clicked there
+    goTo(8);
+    send('pointerdown', { target: null });
+    send('keydown', { key: 'Delete' });
+    expect(keys()).toHaveLength(3);
+    goTo(8);
+    send('pointerdown', { target: find('animation-symbol-mouth-row') });
+    send('keydown', { key: 'Delete' });
+    expect(keys()).toHaveLength(2);
+    click('animation-symbol-delete');
+    expect(getLatest().symbols).toEqual([]);
+  });
+
+  it('stays on another layer while drawing and goes to the cel of a new frame', async () => {
+    const chosen: string[] = [];
+    const initial = { ...createDefaultAnimationTimeline(), cels: { 0: 'pose-1', 1: 'pose-2' } };
+    const handlers = { onSelectLayer: (id: string) => chosen.push(id), layers };
+    const { Harness } = createHarness(initial, undefined, handlers);
+    await mount(<Harness />);
+    expect(chosen).toEqual(['pose-1']);
+    // A new thumbnail after a stroke
+    handlers.layers = layers.map((l) => ({ ...l, thumbnailUrl: 'data:' }));
+    act(() => root!.render(<Harness />));
+    expect(chosen).toEqual(['pose-1']);
+    const event = { button: 0, preventDefault: () => {}, stopPropagation: () => {} };
+    act(() =>
+      invokeReactProp(dom.container.findByTestId('animation-frame-ruler'), 'onPointerDown', {
+        ...event,
+        clientX: 960 / initial.totalFrames + 5,
+      })
+    );
+    expect(chosen).toEqual(['pose-1', 'pose-2']);
   });
 
   it('switches automatic cels off from the Add Cel menu', async () => {

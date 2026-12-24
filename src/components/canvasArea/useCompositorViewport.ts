@@ -9,6 +9,7 @@ import {
 import { CanvasNavigationHandle } from '../../hooks/useCanvasNavigation';
 import { computeTipStampDimensions } from '../../utils/brushMath';
 import { buildCelVisibilityOverrides, getOnionSkinFrames } from '../../utils/animationEngine';
+import { getDrawingVisibility, isInSymbol } from '../../utils/layerSymbols';
 import { getCanvasPoses } from '../../utils/layerMotion';
 import {
   RuntimePerformanceConfig,
@@ -197,15 +198,33 @@ export function useCompositorViewport({
     });
   }, [animationTimeline, validLayerIds]);
 
+  const selectedMotionLayerId = useLayerMotionStore((s) => s.selectedLayerId);
   const celVisibilityOverrides = useMemo<Record<string, boolean>>(() => {
-    const overrides = animationTimeline
-      ? buildCelVisibilityOverrides(animationTimeline, animationTimeline.currentFrame, validLayerIds)
-      : {};
+    let overrides: Record<string, boolean> = {};
+    if (animationTimeline) {
+      const { currentFrame, isPlaying } = animationTimeline;
+      const isDrawing = !isPlaying && !selectedMotionLayerId;
+      overrides = {
+        ...buildCelVisibilityOverrides(animationTimeline, currentFrame, validLayerIds),
+        ...getDrawingVisibility(
+          animationTimeline,
+          layers,
+          currentFrame,
+          isDrawing ? activeLayerId : null
+        ),
+      };
+    }
     // View-only, so a save during the edit never stores the layer as hidden
     return editingTextLayerId ? { ...overrides, [editingTextLayerId]: false } : overrides;
-  }, [animationTimeline, validLayerIds, editingTextLayerId]);
+  }, [
+    animationTimeline,
+    layers,
+    validLayerIds,
+    activeLayerId,
+    selectedMotionLayerId,
+    editingTextLayerId,
+  ]);
 
-  const selectedMotionLayerId = useLayerMotionStore((s) => s.selectedLayerId);
   const motionDraft = useLayerMotionStore((s) => s.draft);
   const layerPoses = useMemo(() => {
     if (!animationTimeline) return {};
@@ -219,10 +238,11 @@ export function useCompositorViewport({
   const autoCreateCels = useUiStore((s) => s.appSettings.autoCreateAnimationCels);
   const autoCreateCelForFrame = useMemo<number | null>(() => {
     if (!autoCreateCels || !animationTimeline || animationTimeline.isPlaying) return null;
+    if (isInSymbol(animationTimeline, layers, activeLayerId)) return null;
     const currentCelId = animationTimeline.cels[animationTimeline.currentFrame];
     if (currentCelId && validLayerIds.has(currentCelId)) return null;
     return animationTimeline.currentFrame;
-  }, [autoCreateCels, animationTimeline, validLayerIds]);
+  }, [autoCreateCels, animationTimeline, layers, activeLayerId, validLayerIds]);
 
   const [rawDpr, setRawDpr] = useState<number>(readRawDpr);
 

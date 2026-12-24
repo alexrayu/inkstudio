@@ -40,6 +40,7 @@ import {
 } from '../utils/fileDropImport';
 import { HalftoneDotShape } from '../utils/screentoneEngine';
 import type { AnimationCelInsertMode } from '../utils/animationEngine';
+import type { SymbolAction } from '../utils/layerSymbols';
 import { applyInterfaceScale, DEFAULT_INTERFACE_SCALE, getEffectivePhysicalDpr } from '../utils/interfaceScale';
 import { LinuxWindowIntegration } from './LinuxWindowIntegration';
 import { MacNativeMenuSync } from './MacNativeMenuSync';
@@ -224,6 +225,7 @@ interface CanvasAreaContainerProps {
   onUpdateAnimationTimeline: (timeline: AnimationTimeline | null) => void;
   onAddAnimationCel: (frameIndex: number) => void;
   onAnimationCelAction: (mode: AnimationCelInsertMode, targetFrame: number) => void;
+  onSymbolAction: (action: SymbolAction) => string | null;
   onDeleteAnimationCel: (frameIndex: number) => void;
   onSelectCelLayer: (layerId: string) => void;
   onRenameCelLayer: (layerId: string, name: string) => void;
@@ -435,6 +437,7 @@ const CanvasAreaContainer: React.FC<CanvasAreaContainerProps> = React.memo((prop
       onUpdateAnimationTimeline={props.onUpdateAnimationTimeline}
       onAddAnimationCel={props.onAddAnimationCel}
       onAnimationCelAction={props.onAnimationCelAction}
+      onSymbolAction={props.onSymbolAction}
       onDeleteAnimationCel={props.onDeleteAnimationCel}
       onSelectCelLayer={props.onSelectCelLayer}
       onRenameCelLayer={props.onRenameCelLayer}

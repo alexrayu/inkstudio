@@ -217,7 +217,10 @@ interface FrameBackdropProps {
    */
   onDrag: (mode: FrameDragMode, change: FrameChange) => void;
   onDragEnd: (save: boolean) => void;
-  onClickOutside: () => void;
+  /** Where on the canvas, in canvas pixels */
+  onClickOutside: (point: Point) => void;
+  /** A press inside of the frame that didn't become a drag */
+  onClickInside?: (point: Point) => void;
 }
 
 /**
@@ -236,6 +239,7 @@ export const FrameBackdrop: React.FC<FrameBackdropProps> = ({
   onDrag,
   onDragEnd,
   onClickOutside,
+  onClickInside,
 }) => {
   const [cursor, setCursor] = useState('default');
   const endDragRef = useRef<(() => void) | null>(null);
@@ -283,7 +287,7 @@ export const FrameBackdrop: React.FC<FrameBackdropProps> = ({
     const from = toCanvas(e);
     const mode = hitTestFrame(frame, from, getView().zoom);
     if (!mode) {
-      onClickOutside();
+      onClickOutside(from);
       return;
     }
 
@@ -313,7 +317,9 @@ export const FrameBackdrop: React.FC<FrameBackdropProps> = ({
       onDrag(mode, change);
     };
     const onUp = (ev: PointerEvent) => {
-      if (ev.pointerId === pointerId) finish(true);
+      if (ev.pointerId !== pointerId) return;
+      finish(true);
+      if (!isDragging && mode === 'move') onClickInside?.(from);
     };
     const onCancel = () => finish(false);
     const onKeyDown = (ev: KeyboardEvent) => {

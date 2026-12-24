@@ -2327,6 +2327,7 @@ async fn native_engine_update_layer(
     Ok(snap)
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 async fn native_engine_sync_layers(
     app: tauri::AppHandle,
@@ -2336,6 +2337,7 @@ async fn native_engine_sync_layers(
     record_history: Option<bool>,
     history_label: Option<String>,
     duplicates: Option<Vec<(String, String)>>,
+    document_state_delta: Option<serde_json::Value>,
 ) -> Result<ink_engine::DocumentMetaSnapshot, String> {
     native_engine::wait_for_init().await;
     let rec = record_history.unwrap_or(false);
@@ -2348,6 +2350,7 @@ async fn native_engine_sync_layers(
             rec,
             history_label,
             &duplicates.unwrap_or_default(),
+            document_state_delta,
         )
     })
     .await
@@ -3646,6 +3649,7 @@ pub fn run() {
             native_tools::native_engine_import_image_layer,
             native_tools::native_engine_read_layer_rgba,
             native_tools::native_engine_layer_content_bounds,
+            native_tools::native_engine_painted_layers,
             native_tools::native_engine_read_layer_mask_rgba,
             os_hotkeys_sync,
             os_hotkeys_stop,

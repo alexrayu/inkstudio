@@ -2746,6 +2746,8 @@ export async function syncNativeLayers(
     historyLabel?: string;
     /** `[source, new id]` layers whose pixels are copied in the same undo step. */
     duplicates?: Array<[string, string]>;
+    /** What the app has to restore together with the layers */
+    documentStateDelta?: DocumentStateDelta;
   }
 ): Promise<NativeDocumentMetaSnapshot | null> {
   if (!(await ensureNativeBridgeActive())) return null;
@@ -2757,6 +2759,7 @@ export async function syncNativeLayers(
       recordHistory: options?.recordHistory ?? false,
       historyLabel: options?.historyLabel ?? null,
       duplicates: options?.duplicates ?? [],
+      documentStateDelta: options?.documentStateDelta ?? null,
     });
   return options?.duplicates?.length ? inVectorRasterOrder(sync) : sync();
 }
@@ -4868,6 +4871,28 @@ export async function getNativeLayerContentBounds(
   return invoke<NativeRectI32 | null>('native_engine_layer_content_bounds', {
     docId: docId ?? null,
     layerIds,
+  });
+}
+
+/** A place on a layer, in the pixels of the layer itself. */
+export interface NativeLayerPoint {
+  layerId: string;
+  x: number;
+  y: number;
+  /** How far away the paint may be */
+  radius: number;
+}
+
+/** Which of these layers are painted at their point. */
+export async function getPaintedNativeLayers(
+  points: NativeLayerPoint[],
+  docId?: string | null
+): Promise<string[]> {
+  if (points.length === 0 || !isTauriDesktopRuntime()) return [];
+  const invoke = await getTauriInvoke();
+  return invoke<string[]>('native_engine_painted_layers', {
+    docId: docId ?? null,
+    points,
   });
 }
 

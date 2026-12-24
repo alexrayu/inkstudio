@@ -25,7 +25,7 @@ import {
 import { createAnimationCamera, setCameraKey } from '../animationCamera';
 import { createLayerMotion, setMotionKey } from '../layerMotion';
 import { SHUTTER_ANGLES } from '../motionBlur';
-import type { LayerItem } from '../../types/editor';
+import type { LayerItem, LayerSymbol } from '../../types/editor';
 import type { EncodedAudio } from '../audioEncoder';
 import { EncodedSample, writeMp4, writeWebm } from '../videoEncoder';
 
@@ -158,6 +158,29 @@ describe('animation export', () => {
     const poses = exportImage.mock.calls.map(([params]) => params.options.layerPoses.sky);
     expect(poses.map((pose) => pose.x)).toEqual([0, 4, 4, 4]);
     expect(poses[1]).toEqual({ x: 4, y: 0, scale: 1, rotation: 0, pivotX: 2, pivotY: 2 });
+  });
+
+  it('renders a frame again when a symbol shows another drawing', async () => {
+    const part = (id: string, parentId: string | null, type = 'raster') =>
+      ({ id, type, parentId, visible: true }) as unknown as LayerItem;
+    const layers = [part('mouth', null, 'folder'), part('open', 'mouth'), part('closed', 'mouth')];
+    const symbols: LayerSymbol[] = [
+      {
+        layerId: 'mouth',
+        keys: [
+          { frame: 0, drawing: 'closed', easing: 'hold' },
+          { frame: 1, drawing: 'open', easing: 'hold' },
+        ],
+      },
+    ];
+    exportImage.mockImplementation(async () => new Uint8Array([1]));
+    await exportAnimationToPngZip({ ...heldTimeline(), cels: {}, symbols }, layers, size);
+    const shown = exportImage.mock.calls.map(([params]) => params.options.celVisibilityOverrides);
+    // F1, then the same picture from F2 on
+    expect(shown).toEqual([
+      { open: false, closed: true },
+      { open: true, closed: false },
+    ]);
   });
 
   it('blurs only the frames on which something moves', async () => {

@@ -854,6 +854,7 @@ pub fn sync_layers(
     record_history: bool,
     history_label: Option<String>,
     duplicates: &[(String, String)],
+    document_state_delta: Option<serde_json::Value>,
 ) -> Result<DocumentMetaSnapshot, String> {
     native_engine::barrier_flush_active_stroke(true);
     let docs = documents_handle();
@@ -908,6 +909,10 @@ pub fn sync_layers(
                 Vec::new(),
                 None,
             );
+            // Restored together with the layers in the same undo step
+            if let Some(entry) = doc.history.entries_mut().last_mut() {
+                entry.document_state_delta = document_state_delta;
+            }
         }
         doc.snapshot_meta()
     };
@@ -1939,6 +1944,48 @@ pub fn layers_content_bounds(
         .reduce_with(|a, b| a.union(b)))
 }
 
+/// A place on a layer, in the pixels of the layer itself.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LayerPoint {
+    pub layer_id: String,
+    pub x: f64,
+    pub y: f64,
+    /// How far away the paint may be
+    pub radius: f64,
+}
+
+/// The layers of these places that have something painted there.
+pub fn painted_layers(doc_id: &str, points: &[LayerPoint]) -> Result<Vec<String>, String> {
+    const MAX_RADIUS: f64 = 32.0;
+    let docs = documents_handle();
+    let mgr = docs.read();
+    let scratch = mgr.scratch_backend();
+    let doc = mgr
+        .get_document(doc_id)
+        .ok_or_else(|| format!("Document not found: {doc_id}"))?;
+    let canvas = RectI32::new(0, 0, doc.dimensions.width, doc.dimensions.height);
+    let mut painted = Vec::new();
+    for point in points {
+        let Some(node) = doc.layer(&point.layer_id) else {
+            continue;
+        };
+        let radius = point.radius.clamp(0.0, MAX_RADIUS);
+        let left = (point.x - radius).floor() as i32;
+        let top = (point.y - radius).floor() as i32;
+        let size = (radius * 2.0).ceil() as u32 + 1;
+        let area = RectI32::new(left, top, size, size).intersect(canvas);
+        if area.is_empty() {
+            continue;
+        }
+        let rgba = node.grid.read_rgba8_rect(area, false, Some(scratch.as_ref()))?;
+        if rgba.chunks_exact(4).any(|px| px[3] > 0) {
+            painted.push(point.layer_id.clone());
+        }
+    }
+    Ok(painted)
+}
+
 /// Reads a layer's full 8-bit mask as RGBA grayscale bytes (for zero-canvas PSD mask export).
 pub fn read_layer_mask_rgba(
     doc_id: &str,
@@ -2170,8 +2217,17 @@ mod tests {
             LayerNodeMeta::new_raster("art", "Art"),
         ];
         let pair = ("art".to_string(), "art-b".to_string());
-        sync_layers(doc_id, metas, Some("art".to_string()), true, Some("Split".to_string()), &[pair])
-            .expect("sync_layers failed");
+        let state = serde_json::json!({ "afterAnimationTimeline": { "fps": 12 } });
+        sync_layers(
+            doc_id,
+            metas,
+            Some("art".to_string()),
+            true,
+            Some("Split".to_string()),
+            &[pair],
+            Some(state.clone()),
+        )
+        .expect("sync_layers failed");
         let layers = || {
             let mgr = docs.read();
             let doc = mgr.get_document(doc_id).unwrap();
@@ -2181,10 +2237,54 @@ mod tests {
         assert_eq!(split.len(), 2);
         assert!(split[0].1 > 0, "the copy carries the source pixels");
 
-        undo(doc_id).expect("undo failed");
+        // Layers and app state are one step
+        let undone = undo(doc_id).expect("undo failed");
         assert_eq!(layers(), vec![split[1].clone()]);
-        redo(doc_id).expect("redo failed");
+        assert_eq!(undone.document_state_delta, Some(state.clone()));
+        let redone = redo(doc_id).expect("redo failed");
         assert_eq!(layers(), split);
+        assert_eq!(redone.document_state_delta, Some(state));
+        close_document(doc_id);
+    }
+
+    #[test]
+    fn finds_the_layers_painted_at_their_point() {
+        let doc_id = "doc-painted-at";
+        let painted = |id: &str, x: i32| {
+            let mut node = LayerNode {
+                meta: LayerNodeMeta::new_raster(id, id),
+                grid: SparseLayerGrid::new(TileFormat::Color32Bit),
+            };
+            let red = [255, 0, 0, 255].repeat(4 * 4);
+            node.grid
+                .write_rgba8_rect(&red, RectI32::new(x, 20, 4, 4), 128, None)
+                .unwrap();
+            node
+        };
+        let dims = CanvasDimensions { width: 64, height: 64, dpi: 72 };
+        let doc = Document::from_layers(
+            doc_id,
+            "Rig",
+            dims,
+            CanvasColorMode::Color,
+            vec![painted("hand", 10), painted("arm", 12)],
+            None,
+            20,
+        );
+        documents_handle().write().insert_and_activate(doc);
+
+        let at = |x: f64, radius: f64| {
+            let points: Vec<LayerPoint> = ["gone", "hand", "arm"]
+                .iter()
+                .map(|id| LayerPoint { layer_id: id.to_string(), x, y: 21.5, radius })
+                .collect();
+            painted_layers(doc_id, &points).unwrap()
+        };
+        assert_eq!(at(13.5, 0.0), ["hand", "arm"]);
+        assert_eq!(at(14.5, 0.0), ["arm"]);
+        assert!(at(18.5, 0.0).is_empty());
+        assert_eq!(at(18.5, 3.0), ["arm"]);
+        assert!(at(-500.0, 1e9).is_empty());
         close_document(doc_id);
     }
 

@@ -21,6 +21,7 @@ import { GifWriter } from './gifEncoder';
 import { sanitizeAudioClips } from './animationAudioClips';
 import { getActiveCamera, getCameraFlattenView, sanitizeAnimationCamera } from './animationCamera';
 import { getLayerPoses, sanitizeLayerMotions } from './layerMotion';
+import { getDrawingVisibility, sanitizeLayerSymbols } from './layerSymbols';
 import { getMotionBlurMoments } from './motionBlur';
 
 /** Every drawing is a layer, so memory runs out long before a higher limit would be useful. */
@@ -270,6 +271,7 @@ export function sanitizeLoadedAnimationTimeline(
   const audioClips = sanitizeAudioClips(raw.audioClips);
   const camera = sanitizeAnimationCamera(raw.camera);
   const motions = sanitizeLayerMotions(raw.motions);
+  const symbols = sanitizeLayerSymbols(raw.symbols);
   return {
     fps,
     totalFrames,
@@ -278,6 +280,7 @@ export function sanitizeLoadedAnimationTimeline(
     ...(audioClips ? { audioClips } : {}),
     ...(camera ? { camera } : {}),
     ...(motions ? { motions } : {}),
+    ...(symbols ? { symbols } : {}),
     onionSkin,
     isPlaying: false,
     loop: raw.loop !== false,
@@ -1416,13 +1419,17 @@ function createFrameSource<T>(
       ? getCameraFlattenView(camera, frame, dimensions, pictureSize)
       : undefined;
     const layerPoses = getLayerPoses(timeline.motions, frame);
-    const celVisibilityOverrides = buildCelVisibilityOverrides(timeline, frame);
+    const celVisibilityOverrides = {
+      ...buildCelVisibilityOverrides(timeline, frame),
+      ...getDrawingVisibility(timeline, layers, frame),
+    };
     const moments = getMotionBlurMoments(
       { ...shot, ...(bounds ? { bounds } : {}) },
       frame,
       (layerId) => celVisibilityOverrides[layerId] === false
     );
-    const key = JSON.stringify([timeline.cels[frame], view, layerPoses, moments]);
+    const visible = Object.keys(celVisibilityOverrides).filter((id) => celVisibilityOverrides[id]);
+    const key = JSON.stringify([visible, view, layerPoses, moments]);
     if (!last || last.key !== key) {
       const result = await render({
         ...(view ? { view } : {}),

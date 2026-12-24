@@ -2420,6 +2420,21 @@ pub async fn native_engine_layer_content_bounds(
     .map_err(|e| format!("Layer bounds worker failed: {e}"))?
 }
 
+/// Which of these layers are painted at their point.
+#[tauri::command]
+pub async fn native_engine_painted_layers(
+    doc_id: Option<String>,
+    points: Vec<native_docs::LayerPoint>,
+) -> Result<Vec<String>, String> {
+    let did = resolve_doc_id(doc_id.as_deref())?;
+    tokio::task::spawn_blocking(move || {
+        native_engine::barrier_flush_active_stroke(true);
+        native_docs::painted_layers(&did, &points)
+    })
+    .await
+    .map_err(|e| format!("Layer hit test worker failed: {e}"))?
+}
+
 /// Returns layer mask as `[has: u8, default_val: u8, w: u32 LE, h: u32 LE, rgba8...]` for zero-canvas PSD export.
 #[tauri::command]
 pub async fn native_engine_read_layer_mask_rgba(

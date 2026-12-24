@@ -797,6 +797,22 @@ export interface LayerMotion {
   keys: LayerMotionKey[];
 }
 
+export interface LayerSymbolKey {
+  frame: number;
+  /** Layer or folder directly in the symbol that is shown from here on, `null` for nothing */
+  drawing: string | null;
+  /** A drawing stays until the next key */
+  easing: 'hold';
+}
+
+/** A folder that shows one of the drawings in it at a time, like the shapes of a mouth. */
+export interface LayerSymbol {
+  /** The folder */
+  layerId: string;
+  /** At least one, sorted by frame */
+  keys: LayerSymbolKey[];
+}
+
 /** What the exported picture shows of the canvas, frame by frame. */
 export interface AnimationCamera {
   /** Turning the camera off keeps its keys */
@@ -817,6 +833,8 @@ export interface AnimationTimeline {
   camera?: AnimationCamera;
   /** One per layer at most */
   motions?: LayerMotion[];
+  /** One per folder at most */
+  symbols?: LayerSymbol[];
   onionSkin: OnionSkinSettings;
   isPlaying?: boolean;
   loop?: boolean;

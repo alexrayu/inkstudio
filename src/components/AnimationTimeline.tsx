@@ -11,6 +11,7 @@ import {
   ArrowRight,
   Minus,
   Move,
+  Shapes,
   Plus,
   GripVertical,
   BoxSelect,
@@ -24,6 +25,7 @@ import {
   AnimationTimeline as TimelineData,
   LayerItem,
   LayerMotion,
+  LayerSymbol,
   AnimationExportFormat,
 } from '../types/editor';
 import {
@@ -68,6 +70,18 @@ import {
   getShownMotions,
   replaceMotion,
 } from '../utils/layerMotion';
+import {
+  getKeyedDrawing,
+  getLayerOnFrame,
+  getShownDrawing,
+  getShownSymbols,
+  getSymbolDrawings,
+  getSymbolOfLayer,
+  isInSymbol,
+  replaceSymbol,
+  setDrawingKey,
+  type SymbolAction,
+} from '../utils/layerSymbols';
 import { SHUTTER_ANGLES, type MotionBlurStrength } from '../utils/motionBlur';
 import { getNativeLayerContentBounds } from '../utils/nativeEngineBridge';
 import {
@@ -83,7 +97,14 @@ import { useTimelinePlayback } from '../hooks/useTimelinePlayback';
 import type { CanvasNavigationHandle } from '../hooks/useCanvasNavigation';
 import { CameraControls, CameraTrackHeader } from './AnimationCameraTrack';
 import { KeyTrackRow, trackSelectCls } from './AnimationKeyTrack';
-import { MotionControls, MotionTrackHeaders, MotionTrackRows } from './AnimationMotionTracks';
+import {
+  LayerTrackHeaders,
+  LayerTrackRows,
+  MotionControls,
+  getLayerTracks,
+  type LayerTrack,
+} from './AnimationLayerTracks';
+import { SymbolControls } from './AnimationSymbolControls';
 import { CameraLookThrough } from './CameraLookThrough';
 import {
   AUDIO_ROW_HEIGHT,
@@ -136,6 +157,18 @@ const MOTION_BLUR_LABELS: Array<[MotionBlurStrength, string]> = [
 const NO_AUDIO: readonly AnimationAudioClip[] = [];
 const NO_LAYERS: ReadonlySet<string> = new Set();
 
+/** Whether a key belongs to a text field or a dialog rather than to the selected track */
+function isKeyTaken(e: KeyboardEvent): boolean {
+  const target = e.target as HTMLElement | null;
+  return Boolean(
+    isImeComposing(e) ||
+      (target instanceof HTMLInputElement && target.type !== 'range') ||
+      target instanceof HTMLTextAreaElement ||
+      target?.isContentEditable ||
+      document.querySelector('[role="dialog"]')
+  );
+}
+
 /** Ruler labels are at least this far apart, px */
 const MIN_RULER_LABEL_SPACING = 28;
 const RULER_LABEL_STEPS = [1, 5, 10, 25, 50, 100, 250, 500];
@@ -155,9 +188,12 @@ export interface AnimationTimelineProps {
   timeline: TimelineData;
   onChangeTimeline: (timeline: TimelineData) => void;
   layers: LayerItem[];
+  activeLayerId: string;
   dimensions: { width: number; height: number };
   onAddCel: (frameIndex: number) => void;
   onCelAction?: (mode: AnimationCelInsertMode, targetFrame: number) => void;
+  /** Returns the folder of the symbol, `null` when nothing was done */
+  onSymbolAction?: (action: SymbolAction) => string | null;
   onDeleteCel: (frameIndex: number) => void;
   onSelectCelLayer?: (layerId: string) => void;
   onRenameCel?: (layerId: string, name: string) => void;
@@ -170,9 +206,11 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
   timeline,
   onChangeTimeline,
   layers,
+  activeLayerId,
   dimensions,
   onAddCel,
   onCelAction,
+  onSymbolAction,
   onDeleteCel,
   onSelectCelLayer,
   onRenameCel,
@@ -182,7 +220,6 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
 }) => {
   const { t, tc } = useI18n();
   const activeDocumentId = useDocumentStore((s) => s.activeDocumentId);
-  const activeLayerId = useDocumentStore((s) => s.activeLayerId);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [showOnionSettings, setShowOnionSettings] = useState<boolean>(false);
   const [celActionsMenu, setCelActionsMenu] = useState<CelActionsMenuState | null>(null);
@@ -196,6 +233,7 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
   const [includeAudio, setIncludeAudio] = useState<boolean>(true);
   const [motionBlur, setMotionBlur] = useState<MotionBlurStrength>('off');
   const [selectedAudioId, setSelectedAudioId] = useState<string | null>(null);
+  const [selectedSymbolId, setSelectedSymbolId] = useState<string | null>(null);
   const [isImportingAudio, setIsImportingAudio] = useState<boolean>(false);
   const exportCancelledRef = useRef<boolean>(false);
   const autoCreateCels = useUiStore((s) => s.appSettings.autoCreateAnimationCels);
@@ -257,18 +295,61 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
     (track) => track.keys.length > 1
   );
   const selectedMotionLayerId = useLayerMotionStore((s) => s.selectedLayerId);
-  const selectedMotionIndex = motions.findIndex((m) => m.layerId === selectedMotionLayerId);
-  const selectedMotion = motions[selectedMotionIndex] ?? null;
+  const selectedMotion = motions.find((m) => m.layerId === selectedMotionLayerId) ?? null;
   const canAnimateActiveLayer =
     validLayerIds.has(activeLayerId) && !isBackgroundLayerId(activeLayerId);
-  const hasActiveLayerMotion = motions.some((m) => m.layerId === activeLayerId);
+  const symbols = useMemo(
+    () => getShownSymbols(timeline, validLayerIds),
+    [timeline.symbols, validLayerIds]
+  );
+  const selectedSymbol = symbols.find((s) => s.layerId === selectedSymbolId) ?? null;
+  const activeSymbol = getSymbolOfLayer(symbols, layers, activeLayerId);
+  /** A symbol moves with all of its drawings, unless the active one has a movement of its own */
+  const motionLayerId =
+    activeSymbol && !motions.some((m) => m.layerId === activeLayerId)
+      ? activeSymbol.layerId
+      : activeLayerId;
+  const hasActiveLayerMotion = motions.some((m) => m.layerId === motionLayerId);
   /** Layers shown where they were drawn, because the active layer moves along with them */
   const restingLayerIds = useMemo(
     () => (selectedMotion ? NO_LAYERS : getCarrierLayerIds(layers, [activeLayerId])),
     [selectedMotion !== null, layers, activeLayerId]
   );
+  const editedLayerId = isPlaying || selectedMotion ? null : activeLayerId;
+  /** The drawing that every symbol shows on the canvas */
+  const shownDrawings = useMemo(
+    () =>
+      new Map(
+        symbols.map((symbol) => [
+          symbol.layerId,
+          getShownDrawing(symbol, layers, timeline.currentFrame, editedLayerId)?.baseLayer.id ??
+            null,
+        ])
+      ),
+    [symbols, layers, timeline.currentFrame, editedLayerId]
+  );
+  const editedSymbolIds = useMemo(
+    () =>
+      new Set(
+        symbols
+          .filter((symbol) => {
+            const shown = shownDrawings.get(symbol.layerId);
+            const keyed = getShownDrawing(symbol, layers, timeline.currentFrame);
+            return shown && shown !== keyed?.baseLayer.id;
+          })
+          .map((symbol) => symbol.layerId)
+      ),
+    [symbols, shownDrawings]
+  );
+  const layerTracks = useMemo(
+    () => getLayerTracks(layers, motions, symbols),
+    [layers, motions, symbols]
+  );
+  const isTrackSelected = ({ kind, layerId }: LayerTrack) =>
+    layerId === (kind === 'motion' ? selectedMotionLayerId : selectedSymbolId);
+  const selectedTrackIndex = layerTracks.findIndex(isTrackSelected);
 
-  const rowCount = (hasCamera ? 1 : 0) + motions.length + audioClips.length;
+  const rowCount = (hasCamera ? 1 : 0) + layerTracks.length + audioClips.length;
   const visibleRows = Math.min(rowCount, MAX_VISIBLE_ROWS);
 
   const displayTimeline = dragPreview ? dragPreview.previewTimeline : timeline;
@@ -365,16 +446,16 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
     audioRowCountRef.current = audioClips.length;
   }, [audioClips.length, zoom.viewportRef]);
 
-  // Show the selected motion when its row is scrolled out of view
+  // Show the selected layer when its row is scrolled out of view
   useEffect(() => {
     const viewport = zoom.viewportRef.current;
-    if (!viewport || selectedMotionIndex < 0) return;
-    const bottom = ((hasCamera ? 1 : 0) + selectedMotionIndex + 1) * AUDIO_ROW_HEIGHT;
+    if (!viewport || selectedTrackIndex < 0) return;
+    const bottom = ((hasCamera ? 1 : 0) + selectedTrackIndex + 1) * AUDIO_ROW_HEIGHT;
     viewport.scrollTop = Math.max(
       bottom - visibleRows * AUDIO_ROW_HEIGHT,
       Math.min(bottom - AUDIO_ROW_HEIGHT, viewport.scrollTop)
     );
-  }, [selectedMotionIndex, hasCamera, visibleRows, zoom.viewportRef]);
+  }, [selectedTrackIndex, hasCamera, visibleRows, zoom.viewportRef]);
 
   // The selected sound takes the Delete key, so it stays selected only while the timeline is in use
   const hasSelectedAudio = selectedAudio !== null;
@@ -384,12 +465,7 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
       if (!timelineRootRef.current?.contains(e.target as Node)) setSelectedAudioId(null);
     };
     const handleKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      const isTyping =
-        (target instanceof HTMLInputElement && target.type !== 'range') ||
-        target instanceof HTMLTextAreaElement ||
-        target?.isContentEditable;
-      if (isImeComposing(e) || isTyping || document.querySelector('[role="dialog"]')) return;
+      if (isKeyTaken(e)) return;
       if (e.key === 'Delete' || e.key === 'Backspace') deleteSelectedAudioRef.current();
       else if (e.key === 'Escape') setSelectedAudioId(null);
       else return;
@@ -420,13 +496,8 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
       }
     };
     const handleKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
       if (
-        isImeComposing(e) ||
-        target instanceof HTMLInputElement ||
-        target instanceof HTMLTextAreaElement ||
-        target?.isContentEditable ||
-        document.querySelector('[role="dialog"]') ||
+        isKeyTaken(e) ||
         useAnimationCameraStore.getState().draft ||
         useLayerMotionStore.getState().draft
       ) {
@@ -450,6 +521,30 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
       window.removeEventListener('keydown', handleKeyDown, true);
     };
   }, [isKeyTrackSelected, viewportRef]);
+
+  // A symbol stays selected while one draws, so it takes keys only while the timeline is in use
+  const hasSelectedSymbol = selectedSymbol !== null;
+  useEffect(() => {
+    if (!hasSelectedSymbol) return;
+    let isInUse = true;
+    const handlePointerDown = (e: PointerEvent) => {
+      isInUse = Boolean(timelineRootRef.current?.contains(e.target as Node));
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (!isInUse || isKeyTaken(e)) return;
+      if (e.key === 'Delete' || e.key === 'Backspace') deleteSelectedKeyRef.current();
+      else if (e.key === 'Escape') setSelectedSymbolId(null);
+      else return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    window.addEventListener('pointerdown', handlePointerDown, true);
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => {
+      window.removeEventListener('pointerdown', handlePointerDown, true);
+      window.removeEventListener('keydown', handleKeyDown, true);
+    };
+  }, [hasSelectedSymbol]);
 
   // Nothing of the camera stays behind when it is turned off, with another document or without
   // the timeline
@@ -567,6 +662,7 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
     setCelActionsMenu(null);
     setCelRename(null);
     setSelectedAudioId(null);
+    setSelectedSymbolId(null);
   }, [activeDocumentId]);
 
   useTimelinePlayback({
@@ -593,13 +689,35 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
     [isPlaying]
   );
 
-  // Synchronize active cel layer when frame changes (only if cel layer still exists)
+  // Go on drawing on the cel of the new frame, unless one is drawing on a symbol
+  const frameCelId = timeline.cels[timeline.currentFrame];
+  const existingFrameCelId = validLayerIds.has(frameCelId) ? frameCelId : null;
   useEffect(() => {
-    const celId = timeline.cels[timeline.currentFrame];
-    if (celId && onSelectCelLayer && layers.some((l) => l.id === celId)) {
-      onSelectCelLayer(celId);
+    if (existingFrameCelId && !isInSymbol(timeline, layers, activeLayerId)) {
+      onSelectCelLayer?.(existingFrameCelId);
     }
-  }, [timeline.currentFrame, timeline.cels, layers, onSelectCelLayer]);
+  }, [timeline.currentFrame, existingFrameCelId]);
+
+  /** Symbol that is the active layer only because it shows nothing on this frame */
+  const emptySymbolRef = useRef<string | null>(null);
+  /** Goes on drawing on the drawing that the symbol shows now. */
+  const followDrawing = (
+    next: TimelineData,
+    isWaiting = emptySymbolRef.current === activeLayerId
+  ) => {
+    const layerId = getLayerOnFrame(next, layers, next.currentFrame, activeLayerId, isWaiting);
+    if (!layerId || (layerId === activeLayerId && !isWaiting)) return;
+    emptySymbolRef.current = next.symbols?.some((s) => s.layerId === layerId) ? layerId : null;
+    if (layerId !== activeLayerId) onSelectCelLayer?.(layerId);
+  };
+  const keyedDrawings = symbols
+    .map((symbol) => getKeyedDrawing(symbol, timeline.currentFrame))
+    .map((drawing) => (drawing === null || validLayerIds.has(drawing) ? drawing : '?'))
+    .join();
+  useEffect(() => followDrawing(timeline), [timeline.currentFrame, keyedDrawings]);
+  useEffect(() => {
+    if (emptySymbolRef.current !== activeLayerId) emptySymbolRef.current = null;
+  }, [activeLayerId]);
 
   const scrubCleanupRef = useRef<(() => void) | null>(null);
   const dragCleanupRef = useRef<(() => void) | null>(null);
@@ -644,6 +762,7 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
 
   const deselectTracks = () => {
     setSelectedAudioId(null);
+    setSelectedSymbolId(null);
     useAnimationCameraStore.setState({ isSelected: false });
     selectLayerMotion(null);
   };
@@ -697,7 +816,7 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
 
   /** Selects the motion of the active layer. A new one turns around the middle of the drawing. */
   const animateActiveLayer = async () => {
-    const layerId = activeLayerId;
+    const layerId = motionLayerId;
     const hasMotion = () => timelineRef.current.motions?.some((m) => m.layerId === layerId);
     if (!hasMotion()) {
       if ((timelineRef.current.motions?.length ?? 0) >= MAX_LAYER_MOTIONS) return;
@@ -720,9 +839,54 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
   const deleteMotion = (layerId: string) =>
     changeMotions((timelineRef.current.motions ?? []).filter((m) => m.layerId !== layerId));
 
+  const changeSymbol = (symbol: LayerSymbol) => {
+    const saved = timelineRef.current.symbols ?? [];
+    if (!saved.includes(symbol)) {
+      onChangeTimelineRef.current({
+        ...timelineRef.current,
+        symbols: replaceSymbol(saved, symbol),
+      });
+    }
+  };
+
+  const selectSymbol = (layerId: string) => {
+    if (selectedSymbolId === layerId) return;
+    selectAudioClip(null);
+    setSelectedSymbolId(layerId);
+  };
+
+  const runSymbolAction = (action: SymbolAction) => {
+    const symbolId = onSymbolAction?.(action);
+    if (symbolId) selectSymbol(symbolId);
+  };
+
+  /** Shows a drawing from the current frame on, and draws on it if one was drawing on the symbol. */
+  const chooseDrawing = (symbol: LayerSymbol, drawing: string | null) => {
+    const { currentFrame } = timeline;
+    const isNew = getKeyedDrawing(symbol, currentFrame) !== drawing;
+    const next = isNew ? setDrawingKey(symbol, currentFrame, drawing) : symbol;
+    changeSymbol(next);
+    followDrawing(
+      { ...timeline, symbols: replaceSymbol(timeline.symbols ?? [], next) },
+      activeLayerId === symbol.layerId
+    );
+  };
+
+  const deleteSymbol = (layerId: string) => {
+    onChangeTimelineRef.current({
+      ...timelineRef.current,
+      symbols: (timelineRef.current.symbols ?? []).filter((s) => s.layerId !== layerId),
+    });
+    setSelectedSymbolId(null);
+  };
+
+  const selectTrack = ({ kind, layerId }: LayerTrack) =>
+    kind === 'motion' ? selectMotion(layerId) : selectSymbol(layerId);
+
   const deleteSelectedKey = () => {
     const { currentFrame } = timelineRef.current;
-    if (selectedMotion) changeMotion(removeKey(selectedMotion, currentFrame));
+    if (selectedSymbol) changeSymbol(removeKey(selectedSymbol, currentFrame));
+    else if (selectedMotion) changeMotion(removeKey(selectedMotion, currentFrame));
     else if (activeCamera) changeCamera(removeKey(activeCamera, currentFrame));
   };
   const deleteSelectedKeyRef = useRef(deleteSelectedKey);
@@ -1030,6 +1194,7 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
       if (!hasDragged) {
         setSelectedCelStarts([]);
         selectionAnchorStartRef.current = span.startFrame;
+        onSelectCelLayer?.(span.layerId);
         onChangeTimelineRef.current({
           ...timelineRef.current,
           currentFrame: downFrame,
@@ -1434,6 +1599,7 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
   };
 
   const currentCelId = displayTimeline.cels[displayTimeline.currentFrame];
+
   const currentCelLayer = currentCelId ? layers.find((l) => l.id === currentCelId) : null;
   const draggedSpan = dragPreview
     ? celSpans.find(
@@ -1782,6 +1948,26 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
             <span>{t('Motion')}</span>
           </button>
 
+          <button
+            type="button"
+            data-testid="animation-symbol-create"
+            disabled={!activeSymbol && !canAnimateActiveLayer}
+            onClick={() =>
+              activeSymbol
+                ? selectSymbol(activeSymbol.layerId)
+                : runSymbolAction({ type: 'create', layerId: activeLayerId })
+            }
+            className={`px-2 py-1 rounded-ui-sm text-[11px] flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+              activeSymbol
+                ? 'bg-ui-accent-subtle text-ui-accent ring-1 ring-ui-accent-border'
+                : 'bg-ui-input border border-ui-subtle text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover'
+            }`}
+            title={t('Give the active layer or folder several drawings and choose which one is shown')}
+          >
+            <Shapes className="w-3 h-3" />
+            <span>{t('Symbol')}</span>
+          </button>
+
           {/* Drag-Select Cels Mode Toggle */}
           <button
             type="button"
@@ -2058,12 +2244,13 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
               {hasCamera && (
                 <CameraTrackHeader isSelected={isCameraSelected} onSelect={selectCamera} />
               )}
-              <MotionTrackHeaders
-                motions={motions}
+              <LayerTrackHeaders
+                tracks={layerTracks}
                 layerNames={layerNameById}
                 restingLayerIds={restingLayerIds}
-                selectedLayerId={selectedMotionLayerId}
-                onSelect={selectMotion}
+                editedSymbolIds={editedSymbolIds}
+                isSelected={isTrackSelected}
+                onSelect={selectTrack}
               />
               <AudioTrackHeaders
                 clips={audioClips}
@@ -2340,11 +2527,13 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
                   {...trackView}
                 />
               )}
-              <MotionTrackRows
-                motions={motions}
-                selectedLayerId={selectedMotionLayerId}
-                onSelect={selectMotion}
-                onChange={changeMotion}
+              <LayerTrackRows
+                tracks={layerTracks}
+                layerNames={layerNameById}
+                isSelected={isTrackSelected}
+                onSelect={selectTrack}
+                onChangeMotion={changeMotion}
+                onChangeSymbol={changeSymbol}
                 {...trackView}
               />
               {audioClips.length > 0 && (
@@ -2440,6 +2629,29 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
                 frame={timeline.currentFrame}
                 onChange={changeMotion}
                 onDelete={() => deleteMotion(selectedMotion.layerId)}
+              />
+            ) : selectedSymbol ? (
+              <SymbolControls
+                key={selectedSymbol.layerId}
+                symbol={selectedSymbol}
+                layerName={layerNameById.get(selectedSymbol.layerId) ?? ''}
+                drawings={getSymbolDrawings(layers, selectedSymbol.layerId).map(({ baseLayer }) => ({
+                  id: baseLayer.id,
+                  name: layerNameById.get(baseLayer.id) ?? '',
+                }))}
+                shownId={shownDrawings.get(selectedSymbol.layerId) ?? null}
+                frame={timeline.currentFrame}
+                onChoose={(drawing) => chooseDrawing(selectedSymbol, drawing)}
+                onAdd={() => runSymbolAction({ type: 'add', symbolId: selectedSymbol.layerId })}
+                onDuplicate={(drawingId) =>
+                  runSymbolAction({
+                    type: 'duplicate',
+                    symbolId: selectedSymbol.layerId,
+                    drawingId,
+                  })
+                }
+                onChange={changeSymbol}
+                onDelete={() => deleteSymbol(selectedSymbol.layerId)}
               />
             ) : isCameraSelected && camera ? (
               <CameraControls
