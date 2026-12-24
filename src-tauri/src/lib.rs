@@ -179,8 +179,8 @@ fn legacy_sanitize_id(raw: &str) -> String {
 }
 
 const ALLOWED_DOCUMENT_EXTS: &[&str] = &[
-    "ink", "inkb", "psd", "psb", "clip", "csp", "lip", "sut", "png", "jpg", "jpeg", "webp", "bmp",
-    "gif", "svg", "avif", "ico", "tif", "tiff", "glb", "gltf", "obj", "cls", "json", "sora", // .sora: read-only legacy migrator
+    "ink", "inkb", "psd", "psb", "clip", "csp", "lip", "sut", "sutg", "png", "jpg", "jpeg", "webp",
+    "bmp", "gif", "svg", "avif", "ico", "tif", "tiff", "glb", "gltf", "obj", "cls", "json", "sora", // .sora: read-only legacy migrator
 ];
 
 const DIRECT_SAVE_ALLOWED_EXTS: &[&str] = &["ink", "psd", "psb", "png", "jpg", "jpeg", "webp"];
@@ -1224,6 +1224,21 @@ async fn parse_sut_sqlite(
     let wire = tokio::task::spawn_blocking(move || clip_parser::extract_sut_sqlite_binary(&owned))
         .await
         .map_err(|e| format!("SUT parser worker failed: {}", e))??;
+    Ok(tauri::ipc::Response::new(wire))
+}
+
+#[tauri::command]
+async fn parse_sutg_sqlite(
+    request: tauri::ipc::Request<'_>,
+) -> Result<tauri::ipc::Response, String> {
+    let body = raw_body(&request)?;
+    if body.len() as u64 > MAX_READ_FILE_BYTES {
+        return Err("SUTG file exceeds 512 MB safety limit".to_string());
+    }
+    let owned = body.to_vec();
+    let wire = tokio::task::spawn_blocking(move || clip_parser::extract_sutg_sqlite_binary(&owned))
+        .await
+        .map_err(|e| format!("SUTG parser worker failed: {}", e))??;
     Ok(tauri::ipc::Response::new(wire))
 }
 
@@ -2416,17 +2431,27 @@ async fn native_engine_add_mask(
     layer_id: String,
     default_value: Option<u8>,
     record_history: Option<bool>,
+    from_selection: Option<bool>,
+    invert: Option<bool>,
 ) -> Result<ink_engine::DocumentMetaSnapshot, String> {
     let rec = record_history.unwrap_or(true);
     let doc_id_emit = doc_id.clone();
-    let snap = tauri::async_runtime::spawn_blocking(move || {
-        native_docs::add_mask(&doc_id, &layer_id, default_value.unwrap_or(255), rec)
+    let (snap, collab) = tauri::async_runtime::spawn_blocking(move || {
+        native_docs::add_mask(
+            &doc_id,
+            &layer_id,
+            default_value.unwrap_or(255),
+            rec,
+            from_selection.unwrap_or(false),
+            invert.unwrap_or(false),
+        )
     })
     .await
     .map_err(|e| format!("Add mask worker failed: {e}"))??;
     if rec {
         emit_doc_history(&app, &doc_id_emit, &snap.history);
     }
+    native_tools::emit_collab_local_pixels(&app, collab);
     Ok(snap)
 }
 
@@ -2530,55 +2555,70 @@ async fn native_engine_ingest_dirty_rect(
 
 #[tauri::command]
 async fn native_engine_undo(
+    app: tauri::AppHandle,
     doc_id: String,
 ) -> Result<native_docs::NativeHistoryMutationResult, String> {
-    tauri::async_runtime::spawn_blocking(move || native_docs::undo(&doc_id))
+    let res = tauri::async_runtime::spawn_blocking(move || native_docs::undo(&doc_id))
         .await
-        .map_err(|e| format!("Undo worker failed: {e}"))?
+        .map_err(|e| format!("Undo worker failed: {e}"))??;
+    native_tools::emit_history_selection(&app, &res);
+    Ok(res)
 }
 
 #[tauri::command]
 async fn native_engine_redo(
+    app: tauri::AppHandle,
     doc_id: String,
 ) -> Result<native_docs::NativeHistoryMutationResult, String> {
-    tauri::async_runtime::spawn_blocking(move || native_docs::redo(&doc_id))
+    let res = tauri::async_runtime::spawn_blocking(move || native_docs::redo(&doc_id))
         .await
-        .map_err(|e| format!("Redo worker failed: {e}"))?
+        .map_err(|e| format!("Redo worker failed: {e}"))??;
+    native_tools::emit_history_selection(&app, &res);
+    Ok(res)
 }
 
 #[tauri::command]
 async fn native_engine_jump_history(
+    app: tauri::AppHandle,
     doc_id: String,
     target_index: usize,
 ) -> Result<native_docs::NativeHistoryMutationResult, String> {
-    tauri::async_runtime::spawn_blocking(move || native_docs::jump_history(&doc_id, target_index))
+    let res = tauri::async_runtime::spawn_blocking(move || native_docs::jump_history(&doc_id, target_index))
         .await
-        .map_err(|e| format!("Jump history worker failed: {e}"))?
+        .map_err(|e| format!("Jump history worker failed: {e}"))??;
+    native_tools::emit_history_selection(&app, &res);
+    Ok(res)
 }
 
 #[tauri::command]
 async fn native_engine_selective_undo(
+    app: tauri::AppHandle,
     doc_id: String,
     peer_id: Option<String>,
     stroke_id: Option<String>,
 ) -> Result<native_docs::NativeHistoryMutationResult, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    let res = tauri::async_runtime::spawn_blocking(move || {
         native_docs::selective_undo(&doc_id, peer_id.as_deref(), stroke_id.as_deref())
     })
     .await
-    .map_err(|e| format!("Selective undo worker failed: {e}"))?
+    .map_err(|e| format!("Selective undo worker failed: {e}"))??;
+    native_tools::emit_history_selection(&app, &res);
+    Ok(res)
 }
 
 #[tauri::command]
 async fn native_engine_selective_redo(
+    app: tauri::AppHandle,
     doc_id: String,
     peer_id: Option<String>,
 ) -> Result<native_docs::NativeHistoryMutationResult, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    let res = tauri::async_runtime::spawn_blocking(move || {
         native_docs::selective_redo(&doc_id, peer_id.as_deref())
     })
     .await
-    .map_err(|e| format!("Selective redo worker failed: {e}"))?
+    .map_err(|e| format!("Selective redo worker failed: {e}"))??;
+    native_tools::emit_history_selection(&app, &res);
+    Ok(res)
 }
 
 #[tauri::command]
@@ -3040,63 +3080,6 @@ fn install_crash_panic_hook() {
     });
 }
 
-/// The macOS menu bar. Its "Quit" closes the main window, so Cmd+Q goes through the same
-/// unsaved-work prompt as the close button: AppKit's own `terminate:` would skip it.
-#[cfg(target_os = "macos")]
-fn install_macos_menu(app: &tauri::AppHandle) -> tauri::Result<()> {
-    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem as Item, Submenu};
-    const QUIT_ID: &str = "quit-ink-studio";
-
-    let quit = MenuItem::with_id(app, QUIT_ID, "Quit Ink Studio", true, Some("CmdOrCtrl+Q"))?;
-    let app_menu = Submenu::with_items(
-        app,
-        "Ink Studio",
-        true,
-        &[
-            &Item::about(app, None, None)?,
-            &Item::separator(app)?,
-            &Item::hide(app, None)?,
-            &Item::hide_others(app, None)?,
-            &Item::show_all(app, None)?,
-            &Item::separator(app)?,
-            &quit,
-        ],
-    )?;
-    // Without an Edit menu, Cmd+C / V / X / A do nothing in text fields.
-    let edit_menu = Submenu::with_items(
-        app,
-        "Edit",
-        true,
-        &[
-            &Item::undo(app, None)?,
-            &Item::redo(app, None)?,
-            &Item::separator(app)?,
-            &Item::cut(app, None)?,
-            &Item::copy(app, None)?,
-            &Item::paste(app, None)?,
-            &Item::select_all(app, None)?,
-        ],
-    )?;
-    let window_menu = Submenu::with_items(
-        app,
-        "Window",
-        true,
-        &[&Item::minimize(app, None)?, &Item::maximize(app, None)?, &Item::fullscreen(app, None)?],
-    )?;
-    app.set_menu(Menu::with_items(app, &[&app_menu, &edit_menu, &window_menu])?)?;
-    app.on_menu_event(|app, event| {
-        if event.id().as_ref() == QUIT_ID {
-            match app.get_webview_window(MAIN_WINDOW_LABEL) {
-                Some(window) => {
-                    let _ = window.close();
-                }
-                None => app.exit(0),
-            }
-        }
-    });
-    Ok(())
-}
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     install_crash_panic_hook();
@@ -3184,9 +3167,7 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .setup(move |app| {
             #[cfg(target_os = "macos")]
-            if let Err(err) = install_macos_menu(app.handle()) {
-                eprintln!("[macos_menu] Failed to install the application menu: {}", err);
-            }
+            macos_menu::install_initial_macos_menu(app.handle());
             // Register the `inkstudio://` custom URL protocol for the current user on Windows
             // so Cloudflare Tunnel / LAN invite links can launch or focus Ink Studio directly.
             #[cfg(target_os = "windows")]
@@ -3343,7 +3324,6 @@ pub fn run() {
                     }
                     #[cfg(target_os = "macos")]
                     {
-                        macos_menu::install_initial_macos_menu(app.handle());
                         let on_engine_done_app = app.handle().clone();
                         if let Err(err) = native_engine::init_for_main_window(
                             app.handle().clone(),
@@ -3387,10 +3367,7 @@ pub fn run() {
         })
         .on_menu_event(|app, event| {
             #[cfg(target_os = "macos")]
-            {
-                let id = event.id().as_ref();
-                let _ = app.emit_to(MAIN_WINDOW_LABEL, macos_menu::EVENT_MACOS_MENU_ACTION, id);
-            }
+            macos_menu::handle_macos_menu_event(app, event.id().as_ref());
             #[cfg(not(target_os = "macos"))]
             {
                 let _ = (app, event);
@@ -3471,6 +3448,7 @@ pub fn run() {
             native_pick_save_path,
             native_save_file_with_dialog,
             parse_sut_sqlite,
+            parse_sutg_sqlite,
             native_flate_compress,
             native_flate_decompress,
             tablet_start_input,

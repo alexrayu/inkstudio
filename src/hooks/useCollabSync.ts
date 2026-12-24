@@ -39,6 +39,7 @@ import {
   canMutateCanvas,
   canToggleLayerOwnerLock,
   filterDeletableLayerIds,
+  localizeCollabMessage,
   peerIdEquals,
 } from '../utils/collabPermissions';
 import {
@@ -1139,8 +1140,8 @@ export function useCollabSync({
     if (!activeGrabbedBrush) return;
     const targetPreset = activeGrabbedBrush.settings.preset;
     return useToolStore.subscribe(() => {
-      const curPreset = useToolStore.getState().brushSettings.preset;
-      if (curPreset !== targetPreset && curPreset !== 'tool-eraser') {
+      const { tool, brushSettings } = useToolStore.getState();
+      if (brushSettings.preset !== targetPreset && tool !== 'eraser') {
         setActiveGrabbedBrush(null);
       }
     });
@@ -1474,7 +1475,7 @@ export function useCollabSync({
         const perm = canDeleteLayer(id, layersRef.current, mp.myPeer.id, mp.myRole);
         if (!perm.allowed) {
           showToast(
-            perm.reason ? td(perm.reason) : t('You do not have permission to delete this layer')
+            perm.reason ? localizeCollabMessage(perm.reason) : t('You do not have permission to delete this layer')
           );
           return;
         }
@@ -1495,7 +1496,7 @@ export function useCollabSync({
         );
         if (allowedIds.length === 0) {
           showToast(
-            blockedReasons[0] ? td(blockedReasons[0]) : t('Selected layers cannot be deleted')
+            blockedReasons[0] ? localizeCollabMessage(blockedReasons[0]) : t('Selected layers cannot be deleted')
           );
           return;
         }
@@ -1543,7 +1544,7 @@ export function useCollabSync({
       if (isSessionActive) {
         const perm = canEditLayerById(id);
         if (!perm.allowed) {
-          showToast(perm.reason ? td(perm.reason) : t('Cannot modify this layer'));
+          showToast(perm.reason ? localizeCollabMessage(perm.reason) : t('Cannot modify this layer'));
           return;
         }
       }
@@ -1557,7 +1558,7 @@ export function useCollabSync({
       if (isSessionActive) {
         const perm = canEditLayerById(id);
         if (!perm.allowed) {
-          showToast(perm.reason ? td(perm.reason) : t('Cannot modify this layer'));
+          showToast(perm.reason ? localizeCollabMessage(perm.reason) : t('Cannot modify this layer'));
           return;
         }
       }
@@ -1571,7 +1572,7 @@ export function useCollabSync({
       if (isSessionActive) {
         const perm = canEditLayerById(id);
         if (!perm.allowed) {
-          showToast(perm.reason ? td(perm.reason) : t('Cannot rename this layer'));
+          showToast(perm.reason ? localizeCollabMessage(perm.reason) : t('Cannot rename this layer'));
           return;
         }
       }
@@ -1585,7 +1586,7 @@ export function useCollabSync({
       if (isSessionActive) {
         const perm = canEditLayerById(id);
         if (!perm.allowed) {
-          showToast(perm.reason ? td(perm.reason) : t('Cannot modify lock on this layer'));
+          showToast(perm.reason ? localizeCollabMessage(perm.reason) : t('Cannot modify lock on this layer'));
           return;
         }
       }
@@ -1601,7 +1602,7 @@ export function useCollabSync({
       if (isSessionActive) {
         const perm = canToggleLayerOwnerLock(target, mp.myPeer.id, mp.myRole);
         if (!perm.allowed) {
-          showToast(perm.reason ? td(perm.reason) : t('Cannot toggle owner lock on this layer'));
+          showToast(perm.reason ? localizeCollabMessage(perm.reason) : t('Cannot toggle owner lock on this layer'));
           return;
         }
       }
@@ -1649,7 +1650,7 @@ export function useCollabSync({
     if (isSessionActive) {
       const perm = canEditLayerById(activeLayerId);
       if (!perm.allowed) {
-        showToast(perm.reason ? td(perm.reason) : t('Cannot clear this layer'));
+        showToast(perm.reason ? localizeCollabMessage(perm.reason) : t('Cannot clear this layer'));
         return;
       }
     }

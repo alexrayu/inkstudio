@@ -55,7 +55,6 @@ import {
 import { ALL_BUILTIN_BRUSHES } from '../utils/presetBrushes';
 import {
   DEFAULT_BRUSH_PRESET_ID,
-  ERASER_PRESET_ID,
   getFactoryBrushDefaults,
   migrateLegacyPresetId,
 } from '../utils/brushPresetManager';
@@ -64,6 +63,7 @@ import {
   getCachedCustomBrushes,
   loadCustomBrushes,
   saveCustomBrushDebounced,
+  isBuiltinBrushDeleted,
 } from '../utils/brushStorage';
 import { buildExportableBrush } from '../utils/inkbBrushFormat';
 import { buildPenPressureTogglePatch, hasCustomPenPressure } from '../utils/pressureCurve';
@@ -77,13 +77,21 @@ import {
   toolStoreActions,
   uiStoreActions,
   use3DStore,
+  selectActiveSubToolPresetId,
   useToolStore,
   useWorkspaceStore,
   workspaceStoreActions,
 } from '../stores';
 import { ScrubSlider } from './ui';
 import { BRUSH_COMBINE_OPTIONS } from './brushCombineOptions';
+import { TATE_CHU_YOKO_HINT } from './TateChuYokoControl';
 import { isImeComposing, useI18n } from '../i18n';
+import { EYEDROPPER_AREA_OPTIONS, useEyedropperOptions } from '../hooks/useEyedropperOptions';
+
+export {
+  EYEDROPPER_OPTIONS_CHANGE_EVENT,
+  EYEDROPPER_OPTIONS_STORAGE_KEY,
+} from '../hooks/useEyedropperOptions';
 
 export interface ToolOptionsBarProps {
   /** Optional override to force visibility (useful in isolated tests/previews). */
@@ -91,8 +99,8 @@ export interface ToolOptionsBarProps {
   onDeselect?: () => void;
   onTransformSelection?: () => void;
   onInvertSelection?: () => void;
-  onExpandSelection?: (pixels?: number) => void;
-  onFeatherSelection?: (radius?: number) => void;
+  onExpandSelection?: () => void;
+  onFeatherSelection?: () => void;
   onFlipHorizontal?: () => void;
   onFlipVertical?: () => void;
   onResetRotation?: () => void;
@@ -148,6 +156,7 @@ const BRUSH_FILTER_TABS: ReadonlyArray<{ id: 'all' | BrushCategory | 'custom'; l
   { id: 'brush', label: 'Brush' },
   { id: 'blend', label: 'Blend' },
   { id: 'natural-paint', label: 'Paint' },
+  { id: 'eraser', label: 'Eraser' },
   { id: 'custom', label: 'Custom' },
 ];
 
@@ -222,7 +231,7 @@ const compactSelectClass =
 const BrushOptionsSegment: React.FC<{ tool: ToolType }> = React.memo(({ tool }) => {
   const { t, tc, td } = useI18n();
   const brushSettings = useToolStore((s) => s.brushSettings);
-  const activePresetId = useToolStore((s) => s.activePresetId);
+  const activePresetId = useToolStore(selectActiveSubToolPresetId);
   const isTransparentColor = useToolStore((s) => s.isTransparentColor);
 
   const [customBrushes, setCustomBrushes] = useState<CspBrush[]>(() => getCachedCustomBrushes());
@@ -325,13 +334,12 @@ const BrushOptionsSegment: React.FC<{ tool: ToolType }> = React.memo(({ tool }) 
 
   const isEraser = tool === 'eraser';
   const normalizedPresetId = migrateLegacyPresetId(
-    isEraser ? ERASER_PRESET_ID : brushSettings.preset || activePresetId || DEFAULT_BRUSH_PRESET_ID
+    brushSettings.preset || activePresetId || DEFAULT_BRUSH_PRESET_ID
   );
 
   const handlePatchBrushSettings = useCallback(
     (patch: Partial<BrushSettings>) => {
       toolStoreActions.updateBrushSettings(patch);
-      if (isEraser) return;
       const custom = customBrushes.find((b) => b.id === normalizedPresetId);
       if (custom) {
         const merged = { ...useToolStore.getState().brushSettings, ...patch };
@@ -346,7 +354,7 @@ const BrushOptionsSegment: React.FC<{ tool: ToolType }> = React.memo(({ tool }) 
         saveCustomBrushDebounced(updated);
       }
     },
-    [customBrushes, isEraser, normalizedPresetId]
+    [customBrushes, normalizedPresetId]
   );
 
   const isPressureCustomized = useMemo(
@@ -359,19 +367,19 @@ const BrushOptionsSegment: React.FC<{ tool: ToolType }> = React.memo(({ tool }) 
   );
 
   const activeBrushName = useMemo(() => {
-    if (isEraser) return t('Eraser');
     if (brushSettings.brushName?.trim()) return td(brushSettings.brushName.trim(), 'brushName');
     const builtin = ALL_BUILTIN_BRUSHES.find((b) => b.id === normalizedPresetId);
     if (builtin) return td(builtin.name, 'brushName');
     const custom = customBrushes.find((b) => b.id === normalizedPresetId);
     if (custom) return custom.name;
     return td(String(normalizedPresetId || 'Brush'));
-  }, [brushSettings.brushName, customBrushes, isEraser, normalizedPresetId, t, td]);
+  }, [brushSettings.brushName, customBrushes, normalizedPresetId, td]);
 
   const filteredBrushes = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const items: Array<{ id: string; name: string; category: string; isCustom?: boolean }> = [];
     for (const b of ALL_BUILTIN_BRUSHES) {
+      if (isBuiltinBrushDeleted(b.id)) continue;
       if (filterCat !== 'all' && filterCat !== b.category) continue;
       if (
         q &&
@@ -384,8 +392,9 @@ const BrushOptionsSegment: React.FC<{ tool: ToolType }> = React.memo(({ tool }) 
       }
       items.push({ id: b.id, name: b.name, category: b.category });
     }
-    if (filterCat === 'all' || filterCat === 'custom') {
+    if (filterCat === 'all' || filterCat === 'custom' || filterCat === 'eraser') {
       for (const cb of customBrushes) {
+        if (filterCat === 'eraser' && cb.category !== 'eraser') continue;
         if (q && !cb.name.toLowerCase().includes(q)) continue;
         items.push({ id: cb.id, name: cb.name, category: cb.category || 'custom', isCustom: true });
       }
@@ -425,6 +434,7 @@ const BrushOptionsSegment: React.FC<{ tool: ToolType }> = React.memo(({ tool }) 
               setPickerPos(computePopoverPosition());
               setPressureOpen(false);
               setSearchQuery('');
+              setFilterCat((cat) => (isEraser ? 'eraser' : cat === 'eraser' ? 'all' : cat));
               return true;
             }
             return false;
@@ -500,7 +510,7 @@ const BrushOptionsSegment: React.FC<{ tool: ToolType }> = React.memo(({ tool }) 
                 </div>
               ) : (
                 filteredBrushes.map((item) => {
-                  const isCurrent = !isEraser && item.id === normalizedPresetId;
+                  const isCurrent = item.id === normalizedPresetId;
                   return (
                     <button
                       key={item.id}
@@ -907,8 +917,8 @@ const SelectionOptionsSegment: React.FC<{
   onDeselect?: () => void;
   onTransformSelection?: () => void;
   onInvertSelection?: () => void;
-  onExpandSelection?: (pixels?: number) => void;
-  onFeatherSelection?: (radius?: number) => void;
+  onExpandSelection?: () => void;
+  onFeatherSelection?: () => void;
 }> = React.memo(
   ({
     tool,
@@ -918,7 +928,7 @@ const SelectionOptionsSegment: React.FC<{
     onExpandSelection,
     onFeatherSelection,
   }) => {
-    const { t } = useI18n();
+    const { t, tc } = useI18n();
     const wandSettings = useToolStore((s) => s.wandSettings);
     const brushSize = useToolStore((s) => s.brushSettings.size);
 
@@ -1021,14 +1031,14 @@ const SelectionOptionsSegment: React.FC<{
         />
         <ActionChip label={t('Invert')} title={t('Invert Selection')} onClick={onInvertSelection} />
         <ActionChip
-          label={t('Expand +5px')}
-          title={t('Expand Selection by 5px')}
-          onClick={onExpandSelection ? () => onExpandSelection(5) : undefined}
+          label={tc('selection', 'Expand')}
+          title={t('Expand Selection...')}
+          onClick={onExpandSelection}
         />
         <ActionChip
           label={t('Feather')}
-          title={t('Feather Selection (5px)')}
-          onClick={onFeatherSelection ? () => onFeatherSelection(5) : undefined}
+          title={t('Feather Selection...')}
+          onClick={onFeatherSelection}
         />
         <ActionChip label={t('Deselect')} title={t('Deselect (Ctrl+D)')} onClick={onDeselect} />
       </>
@@ -1090,9 +1100,9 @@ const GradientOptionsSegment: React.FC = React.memo(() => {
             }
             className={compactSelectClass}
           >
-            <option value="none">{t('Clamp')}</option>
+            <option value="clamp">{t('None')}</option>
             <option value="repeat">{t('Repeat')}</option>
-            <option value="mirror">{t('Mirror')}</option>
+            <option value="reflect">{t('Reflect')}</option>
           </select>
 
           <select
@@ -1109,8 +1119,6 @@ const GradientOptionsSegment: React.FC = React.memo(() => {
             <option value="multiply">{tc('blendMode', 'Multiply')}</option>
             <option value="screen">{tc('blendMode', 'Screen')}</option>
             <option value="overlay">{tc('blendMode', 'Overlay')}</option>
-            <option value="darken">{tc('blendMode', 'Darken')}</option>
-            <option value="lighten">{tc('blendMode', 'Lighten')}</option>
           </select>
 
           <ToggleChip
@@ -1334,6 +1342,16 @@ const TextOptionsSegment: React.FC = React.memo(() => {
           })
         }
       />
+      {ts.writingMode === 'vertical-rl' && (
+        <ToggleChip
+          active={Boolean(ts.tateChuYoko)}
+          label={t('Tate-chu-yoko')}
+          title={t(TATE_CHU_YOKO_HINT)}
+          onClick={() =>
+            toolStoreActions.updateTextSettings({ tateChuYoko: ts.tateChuYoko ? 0 : 2 })
+          }
+        />
+      )}
 
       <BarDivider />
 
@@ -1805,116 +1823,9 @@ const RetouchOptionsSegment: React.FC = React.memo(() => {
 });
 RetouchOptionsSegment.displayName = 'RetouchOptionsSegment';
 
-export type EyedropperSampleRadiusOption = 0 | 1 | 2 | 5;
-
-export interface EyedropperOptionsState {
-  sampleAllLayers: boolean;
-  sampleRadius: EyedropperSampleRadiusOption;
-}
-
-export const EYEDROPPER_OPTIONS_STORAGE_KEY = 'ink_studio_eyedropper_options_v1';
-export const EYEDROPPER_OPTIONS_CHANGE_EVENT = 'ink:eyedropper-options-change';
-
-const EYEDROPPER_AREA_OPTIONS: ReadonlyArray<{
-  radius: EyedropperSampleRadiusOption;
-  label: string;
-}> = [
-  { radius: 0, label: 'Point 1×1' },
-  { radius: 1, label: '3×3' },
-  { radius: 2, label: '5×5' },
-  { radius: 5, label: '11×11' },
-];
-
-function sanitizeEyedropperRadius(raw: unknown): EyedropperSampleRadiusOption {
-  if (raw === 1 || raw === 2 || raw === 5) return raw;
-  return 0;
-}
-
-function readEyedropperOptionsState(): EyedropperOptionsState {
-  try {
-    if (typeof localStorage !== 'undefined') {
-      const raw = localStorage.getItem(EYEDROPPER_OPTIONS_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as Partial<EyedropperOptionsState>;
-        if (parsed && typeof parsed === 'object') {
-          return {
-            sampleAllLayers: parsed.sampleAllLayers !== false,
-            sampleRadius: sanitizeEyedropperRadius(parsed.sampleRadius),
-          };
-        }
-      }
-    }
-  } catch {
-    // Ignore storage read errors
-  }
-  return { sampleAllLayers: true, sampleRadius: 0 };
-}
-
-function writeEyedropperOptionsState(next: EyedropperOptionsState): EyedropperOptionsState {
-  const clean: EyedropperOptionsState = {
-    sampleAllLayers: Boolean(next.sampleAllLayers),
-    sampleRadius: sanitizeEyedropperRadius(next.sampleRadius),
-  };
-  try {
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(EYEDROPPER_OPTIONS_STORAGE_KEY, JSON.stringify(clean));
-    }
-  } catch {
-    // Ignore storage write errors
-  }
-  if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
-    window.dispatchEvent(
-      new CustomEvent(EYEDROPPER_OPTIONS_CHANGE_EVENT, { detail: { ...clean } })
-    );
-  }
-  return clean;
-}
-
 const EyedropperOptionsSegment: React.FC = React.memo(() => {
   const { t } = useI18n();
-  const [opts, setOpts] = useState<EyedropperOptionsState>(readEyedropperOptionsState);
-  const optsRef = useRef<EyedropperOptionsState>(opts);
-  optsRef.current = opts;
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const handleChange = (ev: Event) => {
-      const detail = (ev as CustomEvent<Partial<EyedropperOptionsState>>).detail;
-      if (detail && typeof detail === 'object') {
-        const next: EyedropperOptionsState = {
-          sampleAllLayers:
-            typeof detail.sampleAllLayers === 'boolean'
-              ? detail.sampleAllLayers
-              : optsRef.current.sampleAllLayers,
-          sampleRadius:
-            detail.sampleRadius !== undefined
-              ? sanitizeEyedropperRadius(detail.sampleRadius)
-              : optsRef.current.sampleRadius,
-        };
-        optsRef.current = next;
-        setOpts(next);
-      }
-    };
-    const handleStorage = () => {
-      const next = readEyedropperOptionsState();
-      optsRef.current = next;
-      setOpts(next);
-    };
-    window.addEventListener(EYEDROPPER_OPTIONS_CHANGE_EVENT, handleChange);
-    window.addEventListener('ink:eyedropper-options-changed', handleChange);
-    window.addEventListener('storage', handleStorage);
-    return () => {
-      window.removeEventListener(EYEDROPPER_OPTIONS_CHANGE_EVENT, handleChange);
-      window.removeEventListener('ink:eyedropper-options-changed', handleChange);
-      window.removeEventListener('storage', handleStorage);
-    };
-  }, []);
-
-  const updateOpts = useCallback((patch: Partial<EyedropperOptionsState>) => {
-    const clean = writeEyedropperOptionsState({ ...optsRef.current, ...patch });
-    optsRef.current = clean;
-    setOpts(clean);
-  }, []);
+  const [opts, updateOpts] = useEyedropperOptions();
 
   return (
     <>

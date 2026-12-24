@@ -63,6 +63,7 @@ export interface UseCompositorViewportParams {
   liveFlipY: boolean;
   dimensions: CanvasDimensions;
   showCheckerboard: boolean;
+  showCanvasShadow?: boolean;
   hasOpenDocument: boolean;
   softProofSettings?: SoftProofSettings;
   valueCheckEnabled?: boolean;
@@ -115,6 +116,7 @@ export function useCompositorViewport({
   liveFlipY,
   dimensions,
   showCheckerboard,
+  showCanvasShadow = false,
   softProofSettings,
   valueCheckEnabled = false,
   nativeCanvasActive = false,
@@ -241,6 +243,7 @@ export function useCompositorViewport({
       },
       valueCheckEnabled: Boolean(valueCheckEnabled),
       showPixelGrid: true,
+      showCanvasShadow,
       onionSkinFrames: nativeOnionSkinFrames,
       celVisibilityOverrides,
       autoCreateCelForFrame,
@@ -256,6 +259,7 @@ export function useCompositorViewport({
     nativeCanvasActive,
     activeDocumentId,
     showCheckerboard,
+    showCanvasShadow,
     softProofSettings,
     valueCheckEnabled,
     nativeOnionSkinFrames,

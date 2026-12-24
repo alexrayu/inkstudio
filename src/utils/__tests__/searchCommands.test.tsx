@@ -107,6 +107,9 @@ class MiniEl extends MiniNode {
   get nodeName() {
     return this.tagName;
   }
+  get options(): MiniEl[] {
+    return this.childNodes.filter((c): c is MiniEl => c instanceof MiniEl && c.tagName === 'OPTION');
+  }
   get className() {
     return this.attributes.class || '';
   }

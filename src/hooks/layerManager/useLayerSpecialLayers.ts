@@ -8,7 +8,7 @@ import {
   TextLayerData,
   TileDelta,
 } from '../../types/editor';
-import { divideFramesInFolder, Point2D } from '../../utils/frameEngine';
+import { CutGutters, divideFramesInFolder, Point2D } from '../../utils/frameEngine';
 import {
   syncNativeLayers,
   updateNativeLayer,
@@ -284,7 +284,8 @@ export function useLayerSpecialLayers(
       cutEnd: Point2D,
       dpi = 600,
       mode: FrameDivideMode = 'same-folder',
-      historyLabel?: string
+      historyLabel?: string,
+      gutters?: CutGutters
     ): DivideFrameFolderActionResult => {
       const current = layersRef.current;
       const folderIdx = current.findIndex((l) => l.id === folderId && l.type === 'frame-folder');
@@ -293,7 +294,7 @@ export function useLayerSpecialLayers(
       const frames = folder.comicFrames || [];
       if (frames.length === 0) return { divided: false };
 
-      const result = divideFramesInFolder(frames, cutStart, cutEnd, dpi, mode);
+      const result = divideFramesInFolder(frames, cutStart, cutEnd, dpi, mode, gutters);
       if (!result.divided) return { divided: false };
 
       const beforeFrames = cloneComicFrames(frames);
@@ -342,19 +343,25 @@ export function useLayerSpecialLayers(
         comicFrames: group2Frames,
       };
 
-      // Folders inside, such as texts with their balloon, are copied with their layers
+      // The whole subtree is copied, so layers in nested folders show up in both panels
       const descendantIds = new Set(getFolderDescendantIds(current, folder.id));
       const descendants = current.filter((l) => descendantIds.has(l.id));
-      const duplicates = descendants.map((l, i): [string, string] => [
-        l.id,
-        `${l.type}-${Date.now()}-${i}-${Math.random().toString(36).substring(2, 6)}`,
-      ]);
-      const cloneIds = new Map([...duplicates, [folder.id, newFolderId]]);
+      const cloneIds = new Map<string, string>([[folder.id, newFolderId]]);
+      const duplicates: Array<[string, string]> = [];
+      for (const child of descendants) {
+        const cloneId = `${child.type}-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+        cloneIds.set(child.id, cloneId);
+        duplicates.push([child.id, cloneId]);
+      }
       const clonedChildren: LayerItem[] = descendants.map((child) => {
+        const cloneId = cloneIds.get(child.id)!;
         return {
           ...child,
-          id: cloneIds.get(child.id)!,
-          parentId: cloneIds.get(child.parentId!)!,
+          id: cloneId,
+          parentId: cloneIds.get(child.parentId ?? '') ?? newFolderId,
+          comicFrames: child.comicFrames
+            ? cloneComicFrames(child.comicFrames).map((f) => ({ ...f, layerId: cloneId }))
+            : undefined,
           textData: child.textData ? JSON.parse(JSON.stringify(child.textData)) : undefined,
           vectorStrokes: child.vectorStrokes
             ? JSON.parse(JSON.stringify(child.vectorStrokes))

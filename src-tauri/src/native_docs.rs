@@ -194,6 +194,10 @@ pub struct NativeHistoryMutationResult {
     /// so the wire encoder sends exactly this step's result (collab sessions only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collab_capture_id: Option<u64>,
+    /// The document's selection after the step, when the step changed it (a floating selection
+    /// was settled, or an undone / redone move brought its mask back).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<ink_engine::selection::SelectionMetaSnapshot>,
 }
 
 impl NativeHistoryMutationResult {
@@ -210,6 +214,12 @@ impl NativeHistoryMutationResult {
             change.changed_mask_layer_ids.into_iter().collect();
         changed_mask_layer_ids.sort();
         let contested_tile_count = change.contested_tile_count;
+        let selection = change.selection_changed.then(|| {
+            doc.selection.as_ref().map_or_else(
+                ink_engine::selection::SelectionMetaSnapshot::empty,
+                |sel| sel.snapshot_meta(),
+            )
+        });
         NativeHistoryMutationResult {
             doc: doc.snapshot_meta(),
             dimensions_changed: change.dimensions_changed,
@@ -222,6 +232,7 @@ impl NativeHistoryMutationResult {
             contested_tile_count,
             preserved_peer_edits: contested_tile_count > 0,
             collab_capture_id,
+            selection,
         }
     }
 }
@@ -1099,19 +1110,36 @@ pub fn add_mask(
     layer_id: &str,
     default_value: u8,
     record_history: bool,
-) -> Result<DocumentMetaSnapshot, String> {
+    from_selection: bool,
+    invert: bool,
+) -> Result<(DocumentMetaSnapshot, CollabLocalPixels), String> {
     native_engine::barrier_flush_active_stroke(true);
     let docs = documents_handle();
-    let snap = {
+    let res = {
         let mut mgr = docs.write();
+        let scratch = Arc::clone(mgr.scratch_backend());
         let doc = mgr
             .get_document_mut(doc_id)
             .ok_or_else(|| format!("Document not found: {doc_id}"))?;
-        doc.add_layer_mask(layer_id, default_value, record_history)?;
-        doc.snapshot_meta()
+        // Only a mask cut from the local selection has content to mirror to collaborators.
+        let collab = if from_selection {
+            let only = [layer_id.to_string()];
+            let probe = crate::native_tools::collab_probe(doc, Some(&only));
+            doc.add_layer_mask_from_selection(
+                layer_id,
+                invert,
+                record_history,
+                Some(scratch.as_ref()),
+            )?;
+            crate::native_tools::collab_finish(doc_id, doc, probe, None)
+        } else {
+            doc.add_layer_mask(layer_id, default_value, record_history)?;
+            None
+        };
+        (doc.snapshot_meta(), collab)
     };
     native_engine::sync_active_document();
-    Ok(snap)
+    Ok(res)
 }
 
 pub fn remove_mask(
@@ -1354,6 +1382,7 @@ pub fn push_history_meta(
         layer_tree_delta: None,
         canvas_resize_delta: None,
         document_state_delta,
+        selection_delta: None,
         peer_id: None,
         stroke_id: None,
         is_mask_edit: false,

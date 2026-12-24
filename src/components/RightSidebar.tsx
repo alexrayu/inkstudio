@@ -93,6 +93,7 @@ import {
   ToggleSwitch,
 } from './ui';
 import { isImeComposing, useI18n } from '../i18n';
+import { displayLayerName } from '../hooks/layerManager/layerTreeOps';
 import { BackgroundColorPopover } from './BackgroundColorPopover';
 
 interface RightSidebarColorSectionProps {
@@ -207,7 +208,7 @@ export interface RightSidebarProps {
   onMoveLayerToFolder: (id: string, targetFolderId: string | null) => void;
   activeEditTarget?: 'layer' | 'mask';
   onSelectEditTarget?: (target: 'layer' | 'mask') => void;
-  onAddLayerMask?: (layerId: string) => void;
+  onAddLayerMask?: (layerId: string, options?: { invert?: boolean }) => void;
   onRemoveLayerMask?: (layerId: string, apply?: boolean) => void;
   onToggleLayerMask?: (layerId: string) => void;
   onToggleMaskLinked?: (layerId: string) => void;
@@ -1229,12 +1230,12 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
             size="xs"
             disabled={!activeLayerCanHaveMask}
             active={Boolean(activeLayerHasMask && activeLayer?.maskEnabled !== false)}
-            onClick={() => {
+            onClick={(e) => {
               if (!activeLayer) return;
               if (activeLayerHasMask) {
                 onToggleLayerMask?.(activeLayer.id);
               } else {
-                onAddLayerMask?.(activeLayer.id);
+                onAddLayerMask?.(activeLayer.id, { invert: e.altKey });
               }
             }}
             title={
@@ -1242,7 +1243,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                 ? activeLayer?.maskEnabled === false
                   ? t('Enable Layer Mask')
                   : t('Toggle Layer Mask')
-                : t('Add Layer Mask')
+                : t('Add Layer Mask (Alt+click to invert)')
             }
             icon={<LayerMaskIcon className="w-3 h-3" />}
           />
@@ -1710,11 +1711,11 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                           <IconButton
                             size="xs"
                             active={activeLayerHasMask && activeLayer.maskEnabled !== false}
-                            onClick={() => {
+                            onClick={(e) => {
                               if (activeLayerHasMask) {
                                 onToggleLayerMask?.(activeLayer.id);
                               } else {
-                                onAddLayerMask?.(activeLayer.id);
+                                onAddLayerMask?.(activeLayer.id, { invert: e.altKey });
                               }
                             }}
                             title={
@@ -1722,7 +1723,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                                 ? activeLayer.maskEnabled === false
                                   ? t('Enable Layer Mask')
                                   : t('Disable Layer Mask')
-                                : t('Add Layer Mask')
+                                : t('Add Layer Mask (Alt+click to invert)')
                             }
                             icon={<LayerMaskIcon className="w-3 h-3" />}
                           />
@@ -2578,12 +2579,12 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                                   e.stopPropagation();
                                   startRename(layer);
                                 }}
-                                title={layer.name}
+                                title={displayLayerName(layer.name)}
                                 className={`text-[11px] leading-tight truncate ${
                                   isActive ? 'text-ui-primary font-medium' : ''
                                 } ${!layer.visible ? 'opacity-55' : ''}`}
                               >
-                                {layer.name}
+                                {displayLayerName(layer.name)}
                               </span>
                               {showSubMeta && (
                                 <span className="text-[9.5px] font-ui-mono tabular-nums text-ui-muted truncate leading-tight mt-0.5">
@@ -3176,8 +3177,10 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                   {!hasMask ? (
                     <button
                       type="button"
-                      onClick={() => {
-                        onAddLayerMask?.(targetLayer.id);
+                      title={t('Add Layer Mask (Alt+click to invert)')}
+                      onClick={(e) => {
+                        if (targetLayer.id !== activeLayerId) onSelectLayer(targetLayer.id);
+                        onAddLayerMask?.(targetLayer.id, { invert: e.altKey });
                         setContextMenu(null);
                       }}
                       className="w-full text-left px-2.5 py-1 rounded-ui-xs hover:bg-ui-control-hover cursor-pointer"

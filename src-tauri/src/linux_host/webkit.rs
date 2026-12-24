@@ -23,8 +23,8 @@ pub fn supports_dmabuf_force_shm(version: Option<(u32, u32, u32)>) -> bool {
 }
 
 /// Decides how to guard WebKitGTK's DMA-BUF renderer before any web view exists.
-/// The hardware DMA-BUF renderer shows blank or flickering windows on NVIDIA's proprietary driver
-/// under Wayland, and after a crash at GPU start-up (the CPU fallback launch) it is not worth the
+/// The hardware DMA-BUF renderer shows blank, frozen or flickering windows on NVIDIA's proprietary
+/// driver in a Wayland session (native Wayland and XWayland alike), and after a crash at GPU start-up (the CPU fallback launch) it is not worth the
 /// risk either. `setting_disables` is the Performance setting (`webkitDmabuf: "disable"`). Any
 /// value the user set in `WEBKIT_DISABLE_DMABUF_RENDERER` or `WEBKIT_DMABUF_RENDERER_FORCE_SHM`
 /// is always kept.
@@ -51,15 +51,10 @@ pub fn choose_dmabuf_policy(
     }
 }
 
-/// `WAYLAND_DISPLAY` set (or `XDG_SESSION_TYPE=wayland`) and not forced to X11 via
-/// `GDK_BACKEND=x11`.
-pub fn is_wayland_session(wayland_display: Option<&str>, session_type: Option<&str>, gdk_backend: Option<&str>) -> bool {
-    if gdk_backend.is_some_and(|b| {
-        let b = b.trim().to_ascii_lowercase();
-        b.starts_with("x11") && !b.contains("wayland")
-    }) {
-        return false;
-    }
+/// `WAYLAND_DISPLAY` set (or `XDG_SESSION_TYPE=wayland`): a Wayland compositor shows the window.
+/// `GDK_BACKEND` does not matter. The AppImage's GTK hook always exports `GDK_BACKEND=x11`, which
+/// only moves the window to XWayland; the same compositor and driver still present its buffers.
+pub fn is_wayland_session(wayland_display: Option<&str>, session_type: Option<&str>) -> bool {
     wayland_display.is_some_and(|d| !d.trim().is_empty())
         || session_type.is_some_and(|t| t.trim().eq_ignore_ascii_case("wayland"))
 }
@@ -111,7 +106,6 @@ pub fn prepare_environment(gpu_crash_fallback: bool, webkit_dmabuf: &str) {
     let wayland = is_wayland_session(
         var("WAYLAND_DISPLAY").as_deref(),
         var("XDG_SESSION_TYPE").as_deref(),
-        var("GDK_BACKEND").as_deref(),
     );
     let version = runtime_webkit_version();
     match choose_dmabuf_policy(
@@ -364,12 +358,11 @@ mod tests {
     }
 
     #[test]
-    fn wayland_session_detection_honours_gdk_backend() {
-        assert!(is_wayland_session(Some("wayland-0"), None, None));
-        assert!(is_wayland_session(None, Some("Wayland"), None));
-        assert!(!is_wayland_session(Some(" "), Some("x11"), None));
-        assert!(!is_wayland_session(Some("wayland-0"), None, Some("x11")));
-        assert!(is_wayland_session(Some("wayland-0"), None, Some("wayland,x11")));
-        assert!(!is_wayland_session(None, None, None));
+    fn wayland_session_detection_reads_the_compositor_session() {
+        assert!(is_wayland_session(Some("wayland-0"), None));
+        assert!(is_wayland_session(None, Some("Wayland")));
+        assert!(is_wayland_session(Some("wayland-0"), Some("x11")));
+        assert!(!is_wayland_session(Some(" "), Some("x11")));
+        assert!(!is_wayland_session(None, None));
     }
 }
