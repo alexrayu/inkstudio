@@ -682,14 +682,15 @@ pub(crate) fn serialize_document_ink_from_docs(
     docs: &RwLock<DocumentManager>,
     doc_id: &str,
 ) -> Result<SerializedInkResult, String> {
-    let (snapshot, scratch) = {
+    let (mut snapshot, scratch) = {
         let mgr = docs.read();
         let scratch = Arc::clone(mgr.scratch_backend());
         let doc = mgr
             .get_document(doc_id)
             .ok_or_else(|| format!("Document not found: {doc_id}"))?;
-        (doc.clone_cow_snapshot(), scratch)
+        (doc.clone_cow_snapshot_for_tool(), scratch)
     };
+    snapshot.settle_snapshot_for_saving(Some(scratch.as_ref()))?;
     serialize_ink_document(&snapshot, 1, Some(scratch.as_ref()))
 }
 
@@ -703,15 +704,16 @@ pub fn save_document_ink_streaming(
 ) -> Result<StreamedInkSaveResult, String> {
     native_engine::barrier_flush_active_stroke(true);
     let docs = documents_handle();
-    let (snapshot, scratch) = {
+    let (mut snapshot, scratch) = {
         let mgr = docs.read();
         let scratch = Arc::clone(mgr.scratch_backend());
         let doc = mgr
             .get_document(doc_id)
             .ok_or_else(|| format!("Document not found: {doc_id}"))?;
-        (doc.clone_cow_snapshot(), scratch)
+        (doc.clone_cow_snapshot_for_tool(), scratch)
     };
     crate::system_perf::run_on_worker_pool(|| {
+        snapshot.settle_snapshot_for_saving(Some(scratch.as_ref()))?;
         write_ink_document_to_file(&snapshot, target_path, 1, Some(scratch.as_ref()))
     })
 }
@@ -2105,6 +2107,66 @@ pub async fn recovery_restore_document(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Lifted pixels are cut out of their layer until the selection is put down.
+    #[test]
+    fn saving_ink_keeps_art_that_is_lifted_with_a_selection() {
+        use ink_engine::selection::ops::{lift_floating_selection, move_floating_selection};
+        use ink_engine::selection::SparseSelectionMask;
+
+        let id = "save-lifted-art";
+        let dims = CanvasDimensions { width: 600, height: 600, dpi: 300 };
+        let mut doc = Document::new_blank(id, "Lifted", dims, CanvasColorMode::Color, "#ffffff", 60.0, 20);
+        let layer_id = doc.active_layer_id.clone().unwrap();
+        let red = [230, 30, 40, 255];
+        let node = doc.layer_mut(&layer_id).unwrap();
+        node.grid
+            .write_rgba8_rect(&red.repeat(100), RectI32::new(250, 250, 10, 10), 128, None)
+            .unwrap();
+        doc.selection = Some(SparseSelectionMask::new_all(600, 600));
+
+        let docs = documents_handle();
+        docs.write().insert_and_activate(doc);
+        let path = std::env::temp_dir().join(format!("ink-lifted-{}.ink", std::process::id()));
+        // The color at both places in the files of the two ways to save
+        let saved = || {
+            save_document_ink_streaming(id, &path).unwrap();
+            let files = [std::fs::read(&path).unwrap(), serialize_document_ink(id).unwrap().bytes];
+            files.map(|bytes| {
+                let doc = parse_ink_document(&bytes, "reopened", "Reopened", 20).unwrap();
+                assert!(doc.selection.is_none());
+                let grid = &doc.layer(&layer_id).unwrap().grid;
+                (grid.get_pixel_rgba8(255, 255, None), grid.get_pixel_rgba8(455, 355, None))
+            })
+        };
+        let empty = |px: [u8; 4]| px[3] == 0;
+
+        assert!(saved().iter().all(|(old, new)| *old == red && empty(*new)));
+
+        lift_floating_selection(docs.write().get_document_mut(id).unwrap(), &layer_id, None).unwrap();
+        assert!(saved().iter().all(|(old, new)| *old == red && empty(*new)));
+
+        {
+            let mut mgr = docs.write();
+            let doc = mgr.get_document_mut(id).unwrap();
+            let fl = doc.selection.as_ref().unwrap().floating.as_ref().unwrap();
+            let (x, y) = (fl.x + 200, fl.y + 100);
+            move_floating_selection(doc, x, y);
+        }
+        assert!(saved().iter().all(|(old, new)| empty(*old) && *new == red));
+
+        // The open document is as it was: still lifted, without a history step
+        {
+            let mgr = docs.read();
+            let doc = mgr.get_document(id).unwrap();
+            assert!(doc.selection.as_ref().unwrap().floating.is_some());
+            assert!(empty(doc.layer(&layer_id).unwrap().grid.get_pixel_rgba8(255, 255, None)));
+            assert!(empty(doc.layer(&layer_id).unwrap().grid.get_pixel_rgba8(455, 355, None)));
+            assert!(doc.history.entries().iter().all(|e| e.meta.label != "Move Selection"));
+        }
+        close_document(id);
+        std::fs::remove_file(&path).unwrap();
+    }
 
     #[test]
     fn test_sync_layers_with_duplicates_is_one_undo_step() {

@@ -2153,8 +2153,28 @@ impl Document {
     /// "Move Selection" step (undo then returns it, redo moves it again); an unmoved one is
     /// put back with no step at all.
     fn settle_floating_selection(&mut self, scratch: Option<&dyn ScratchBackend>) -> AppliedHistoryChange {
+        let (change, result) = self.try_settle_floating_selection(scratch);
+        if let Err(err) = result {
+            eprintln!("[history] floating selection commit failed: {err}");
+        }
+        change
+    }
+
+    /// Puts lifted art back on its layer in a snapshot that is about to be saved: a file has no
+    /// selection, so the lifted pixels would be missing from it. Take the snapshot with
+    /// [`Self::clone_cow_snapshot_for_tool`], which keeps the selection.
+    pub fn settle_snapshot_for_saving(&mut self, scratch: Option<&dyn ScratchBackend>) -> Result<(), String> {
+        self.try_settle_floating_selection(scratch).1?;
+        self.selection = None;
+        Ok(())
+    }
+
+    fn try_settle_floating_selection(
+        &mut self,
+        scratch: Option<&dyn ScratchBackend>,
+    ) -> (AppliedHistoryChange, Result<(), String>) {
         let Some(fl) = self.selection.as_ref().and_then(|s| s.floating.as_ref()) else {
-            return AppliedHistoryChange::default();
+            return (AppliedHistoryChange::default(), Ok(()));
         };
         // Someone painted on the hole meanwhile: only a commit keeps that.
         let hole_intact = self.layer(&fl.layer_id).is_some_and(|node| {
@@ -2165,6 +2185,7 @@ impl Document {
             })
         });
         let mut change = AppliedHistoryChange { selection_changed: true, ..Default::default() };
+        let mut result = Ok(());
 
         if (fl.x, fl.y) == (fl.orig_x, fl.orig_y) && hole_intact {
             let Some(fl) = self.selection.as_mut().and_then(|s| {
@@ -2172,7 +2193,7 @@ impl Document {
                 s.version = fl.mask_version;
                 Some(fl)
             }) else {
-                return change;
+                return (change, result);
             };
             if let Some(node) = self.layer_mut(&fl.layer_id) {
                 for delta in &fl.lift_deltas {
@@ -2182,9 +2203,8 @@ impl Document {
             }
         } else {
             let last_id = self.history.entries().last().map(|e| e.meta.id.clone());
-            if let Err(err) = crate::selection::ops::commit_floating_selection(self, scratch) {
-                eprintln!("[history] floating selection commit failed: {err}");
-            }
+            result = crate::selection::ops::commit_floating_and_report(self, scratch)
+                .and_then(|(_, written)| written);
             if let Some(entry) = self.history.entries().last().filter(|e| Some(&e.meta.id) != last_id.as_ref()) {
                 for delta in &entry.tile_deltas {
                     Self::record_delta_change(&mut change, delta);
@@ -2192,7 +2212,7 @@ impl Document {
             }
         }
         self.dirty_for_render = true;
-        change
+        (change, result)
     }
 
     fn jump_from_settled(
@@ -2835,5 +2855,78 @@ mod background_color_tests {
             .read_rgba8_rect(RectI32::new(0, 0, 1, 1), false, None)
             .unwrap();
         assert_eq!(&px_transp[..4], &[0, 0, 0, 0]);
+    }
+}
+
+#[cfg(test)]
+mod settle_for_saving_tests {
+    use super::*;
+    use crate::memory::{InMemoryScratchBackend, ScratchTileWrite};
+    use crate::selection::ops::{lift_floating_selection, move_floating_selection, select_rect};
+    use crate::selection::SelectionCombineMode;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A scratch disk whose reads fail from the `left`-th one on.
+    struct FailingScratch {
+        disk: InMemoryScratchBackend,
+        left: AtomicUsize,
+    }
+
+    impl ScratchBackend for FailingScratch {
+        fn init_session(&self, id: &str) -> Result<(), String> {
+            self.disk.init_session(id)
+        }
+        fn write_tiles(&self, id: &str, tiles: Vec<ScratchTileWrite>) -> Result<usize, String> {
+            self.disk.write_tiles(id, tiles)
+        }
+        fn read_tile(&self, id: &str, layer: &str, tx: i32, ty: i32) -> Result<Vec<u8>, String> {
+            self.left
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .map_err(|_| "disk error".to_string())?;
+            self.disk.read_tile(id, layer, tx, ty)
+        }
+        fn clear_session(&self, id: &str) -> Result<(), String> {
+            self.disk.clear_session(id)
+        }
+    }
+
+    #[test]
+    fn lifted_art_is_saved_completely_or_the_save_fails() {
+        let red = [230, 30, 40, 255];
+        let dims = CanvasDimensions { width: 600, height: 300, dpi: 300 };
+        let mut doc = Document::new_blank("d", "D", dims, CanvasColorMode::Color, "#ffffff", 60.0, 20);
+        let layer_id = doc.active_layer_id.clone().unwrap();
+        let grid = &mut doc.layer_mut(&layer_id).unwrap().grid;
+        for x in [20, 300] {
+            grid.write_rgba8_rect(&red.repeat(100), RectI32::new(x, 20, 10, 10), 128, None).unwrap();
+        }
+        select_rect(&mut doc, RectI32::new(0, 0, 100, 100), SelectionCombineMode::Replace);
+        lift_floating_selection(&mut doc, &layer_id, None).unwrap();
+        let fl = doc.selection.as_ref().unwrap().floating.as_ref().unwrap();
+        let (x, y) = (fl.x + 300, fl.y + 100);
+        move_floating_selection(&mut doc, x, y);
+
+        // The tile under the lifted art is on the scratch disk
+        let scratch = FailingScratch { disk: InMemoryScratchBackend::new(), left: AtomicUsize::new(100) };
+        let coord = TileCoord::new(1, 0);
+        let grid = &mut doc.layer_mut(&layer_id).unwrap().grid;
+        let tile = grid.tiles[&coord].to_demoted_disk("d", &layer_id, coord, &scratch).unwrap().unwrap().0;
+        grid.tiles.insert(coord, Arc::new(tile));
+
+        let mut failed = 0;
+        for reads in 0..100 {
+            scratch.left.store(reads, Ordering::SeqCst);
+            let mut snapshot = doc.clone_cow_snapshot_for_tool();
+            if snapshot.settle_snapshot_for_saving(Some(&scratch)).is_err() {
+                failed += 1;
+                continue;
+            }
+            scratch.left.store(100, Ordering::SeqCst);
+            let grid = &snapshot.layer(&layer_id).unwrap().grid;
+            assert_eq!(grid.get_pixel_rgba8(325, 125, Some(&scratch)), red, "{reads} reads");
+            assert_eq!(grid.get_pixel_rgba8(305, 25, Some(&scratch)), red, "{reads} reads");
+        }
+        // Reading the tile and writing it back can both fail
+        assert!((2..100).contains(&failed), "{failed}");
     }
 }
