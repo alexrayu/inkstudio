@@ -5,7 +5,7 @@ import {
   OnionSkinSettings,
   LayerItem,
 } from '../types/editor';
-import { getFolderDescendantIds } from '../hooks/layerManager/layerTreeOps';
+import { getFolderDescendantIds, isBackgroundLayerId } from '../hooks/layerManager/layerTreeOps';
 import { t } from '../i18n';
 import { saveFileWithDialog, SaveFileDialogResult } from './fileSaveDialog';
 import {
@@ -14,8 +14,15 @@ import {
   getNativeLayerContentBounds,
   NativeFlattenOptions,
   NativeRectI32,
+  renderNativeProResFrame,
 } from './nativeEngineBridge';
-import { encodeVideo, evenVideoSize, VideoContainer } from './videoEncoder';
+import {
+  encodeVideo,
+  evenVideoSize,
+  getProResSize,
+  VideoContainer,
+  writeMov,
+} from './videoEncoder';
 import { PcmAudio, writeWav } from './audioEncoder';
 import { GifWriter } from './gifEncoder';
 import { sanitizeAudioClips } from './animationAudioClips';
@@ -1316,11 +1323,13 @@ export async function saveAnimationBlob(
         ? 'Animated PNG (APNG)'
         : ext === '.mp4'
           ? 'MP4 Video'
-          : ext === '.webm'
-            ? 'WebM Video'
-            : ext === '.zip'
-              ? 'PNG Sequence Archive'
-              : 'Animation File';
+          : ext === '.mov'
+            ? 'QuickTime Video'
+            : ext === '.webm'
+              ? 'WebM Video'
+              : ext === '.zip'
+                ? 'PNG Sequence Archive'
+                : 'Animation File';
 
   return saveFileWithDialog({
     data: blob,
@@ -1344,8 +1353,8 @@ export function downloadBlob(blob: Blob, filename: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-const GIF_MAX_DIM = 1280;
-const VIDEO_MAX_DIM = 1920;
+/** Longest side of a frame, where the format or its players have a limit */
+const MAX_DIM = { gif: 1280, webm: 1920, mp4: 1920, mov: 4096 } as const;
 /** Plain ZIP archives can't be larger than 4 GB. */
 const ZIP_MAX_BYTES = 0xffffffff;
 
@@ -1353,14 +1362,28 @@ function frameRenderError(): Error {
   return new Error(t('Could not render a frame of the animation'));
 }
 
-const isVideoFormat = (format: AnimationExportFormat) => format === 'webm' || format === 'mp4';
+export interface AnimationExportOptions {
+  docId?: string | null;
+  /** Sound as long as the animation */
+  audio?: PcmAudio | null;
+  /** Blurs what moves, see `SHUTTER_ANGLES` */
+  shutterAngle?: number;
+  /** Leaves the paper out, so that empty areas stay transparent */
+  hideBackground?: boolean;
+  onProgress?: (current: number, total: number) => void;
+}
+
+const isVideoFormat = (format: AnimationExportFormat) =>
+  format === 'webm' || format === 'mp4' || format === 'mov';
+
+const getVideoFps = (timeline: AnimationTimeline) => Math.max(1, Math.round(timeline.fps) || 12);
 
 /** GIF and video are scaled down to fit their size limit. */
 function getFrameSize(
   format: AnimationExportFormat,
   { width, height }: { width: number; height: number }
 ): { width: number; height: number } {
-  const maxDim = isVideoFormat(format) ? VIDEO_MAX_DIM : format === 'gif' ? GIF_MAX_DIM : Infinity;
+  const maxDim = format in MAX_DIM ? MAX_DIM[format as keyof typeof MAX_DIM] : Infinity;
   const scale = Math.min(1, maxDim / Math.max(1, width, height));
   return {
     width: Math.max(1, Math.round(width * scale)),
@@ -1395,21 +1418,20 @@ async function loadMotionBounds(
   return found;
 }
 
-/**
- * Renders frames through `render`, reusing the last result while nothing changes. `shutterAngle`
- * blurs what moves, see `SHUTTER_ANGLES`.
- */
+/** Renders frames through `render`, reusing the last result while nothing changes. */
 function createFrameSource<T>(
   format: AnimationExportFormat,
   timeline: AnimationTimeline,
   layers: LayerItem[],
   dimensions: { width: number; height: number },
-  docId: string | null | undefined,
-  shutterAngle: number,
+  { docId, shutterAngle = 0, hideBackground = false }: AnimationExportOptions,
   render: (options: NativeFlattenOptions) => Promise<T | null>
 ): (frame: number) => Promise<T> {
   const camera = getActiveCamera(timeline);
   const pictureSize = getFrameSize(format, camera ?? dimensions);
+  const hiddenPaper = Object.fromEntries(
+    layers.filter((l) => hideBackground && isBackgroundLayerId(l.id)).map((l) => [l.id, false])
+  );
   const shot = { timeline, layers, canvas: dimensions, picture: pictureSize, shutterAngle };
   let bounds: ReadonlyMap<string, NativeRectI32> | null = null;
   let last: { key: string; result: T } | null = null;
@@ -1422,6 +1444,7 @@ function createFrameSource<T>(
     const celVisibilityOverrides = {
       ...buildCelVisibilityOverrides(timeline, frame),
       ...getDrawingVisibility(timeline, layers, frame),
+      ...hiddenPaper,
     };
     const moments = getMotionBlurMoments(
       { ...shot, ...(bounds ? { bounds } : {}) },
@@ -1452,11 +1475,9 @@ export async function exportAnimationToPngZip(
   timeline: AnimationTimeline,
   layers: LayerItem[],
   dimensions: { width: number; height: number },
-  onProgress?: (current: number, total: number) => void,
-  docId?: string | null,
-  audio?: PcmAudio | null,
-  shutterAngle = 0
+  options: AnimationExportOptions = {}
 ): Promise<Blob> {
+  const { docId, audio, onProgress } = options;
   const total = timeline.totalFrames;
   const parts: Blob[] = [];
   let size = 0;
@@ -1474,9 +1495,8 @@ export async function exportAnimationToPngZip(
     timeline,
     layers,
     dimensions,
-    docId,
-    shutterAngle,
-    (options) => exportNativeDocumentImage({ docId: docId ?? null, format: 'png', options })
+    options,
+    (frame) => exportNativeDocumentImage({ docId: docId ?? null, format: 'png', options: frame })
   );
 
   const addFile = (name: string, bytes: Uint8Array) => {
@@ -1507,16 +1527,14 @@ export async function exportAnimationToVideo(
   timeline: AnimationTimeline,
   layers: LayerItem[],
   dimensions: { width: number; height: number },
-  onProgress?: (current: number, total: number) => void,
-  docId?: string | null,
-  container: VideoContainer = 'webm',
-  audio?: PcmAudio | null,
-  shutterAngle = 0
+  container: VideoContainer,
+  options: AnimationExportOptions = {}
 ): Promise<Blob> {
+  const { docId, audio, onProgress } = options;
   return encodeVideo({
     container,
     audio,
-    fps: Math.max(1, Math.round(timeline.fps) || 12),
+    fps: getVideoFps(timeline),
     frameCount: timeline.totalFrames,
     onProgress,
     getFrame: createFrameSource(
@@ -1524,16 +1542,49 @@ export async function exportAnimationToVideo(
       timeline,
       layers,
       dimensions,
-      docId,
-      shutterAngle,
-      (options) =>
+      options,
+      (frame) =>
         flattenNativeDocument(docId ?? null, {
-          maxDim: VIDEO_MAX_DIM,
+          maxDim: MAX_DIM[container],
           fillWhiteBackground: container === 'mp4',
-          ...options,
+          ...frame,
         })
     ),
   });
+}
+
+/**
+ * QuickTime video with ProRes 4444 frames, for video editors that don't read WebM. Keeps
+ * transparency. Finished frames are handed over to Blobs right away, they are large.
+ */
+export async function exportAnimationToMov(
+  timeline: AnimationTimeline,
+  layers: LayerItem[],
+  dimensions: { width: number; height: number },
+  options: AnimationExportOptions = {}
+): Promise<Blob> {
+  const { docId, audio, onProgress } = options;
+  let size = getAnimationExportSize('mov', timeline, dimensions);
+  const getFrame = createFrameSource(
+    'mov',
+    timeline,
+    layers,
+    dimensions,
+    options,
+    async (frame) => {
+      const bytes = await renderNativeProResFrame(docId, { maxDim: MAX_DIM.mov, ...frame });
+      if (!bytes) return null;
+      size = getProResSize(bytes);
+      return new Blob([bytes]);
+    }
+  );
+  const frames: Blob[] = [];
+  for (let f = 0; f < timeline.totalFrames; f++) {
+    onProgress?.(f + 1, timeline.totalFrames);
+    frames.push(await getFrame(f));
+  }
+  const movie = writeMov({ ...size, fps: getVideoFps(timeline) }, frames, audio);
+  return new Blob(movie, { type: 'video/quicktime' });
 }
 
 /** Animated GIF, encoded frame by frame so that only two frames are in memory at a time. */
@@ -1541,10 +1592,9 @@ export async function exportAnimationToGif(
   timeline: AnimationTimeline,
   layers: LayerItem[],
   dimensions: { width: number; height: number },
-  onProgress?: (current: number, total: number) => void,
-  docId?: string | null,
-  shutterAngle = 0
+  options: AnimationExportOptions = {}
 ): Promise<Blob> {
+  const { docId, onProgress } = options;
   const { fps, totalFrames } = timeline;
   // Browsers slow down frames shorter than 2 hundredths of a second
   const frameTime = Math.max(2, 100 / Math.max(1, Number.isFinite(fps) ? fps : 12));
@@ -1553,9 +1603,8 @@ export async function exportAnimationToGif(
     timeline,
     layers,
     dimensions,
-    docId,
-    shutterAngle,
-    (options) => flattenNativeDocument(docId ?? null, { maxDim: GIF_MAX_DIM, ...options })
+    options,
+    (frame) => flattenNativeDocument(docId ?? null, { maxDim: MAX_DIM.gif, ...frame })
   );
 
   let gif: GifWriter | null = null;
@@ -1578,10 +1627,9 @@ export async function exportAnimationToApng(
   timeline: AnimationTimeline,
   layers: LayerItem[],
   dimensions: { width: number; height: number },
-  onProgress?: (current: number, total: number) => void,
-  docId?: string | null,
-  shutterAngle = 0
+  options: AnimationExportOptions = {}
 ): Promise<Blob> {
+  const { docId, onProgress } = options;
   const { fps, totalFrames } = timeline;
   const safeFps = Math.max(1, Number.isFinite(fps) ? fps : 12);
   const numFrames = Math.max(0, Number.isFinite(totalFrames) ? Math.floor(totalFrames) : 0);
@@ -1638,9 +1686,8 @@ export async function exportAnimationToApng(
     timeline,
     layers,
     dimensions,
-    docId,
-    shutterAngle,
-    (options) => exportNativeDocumentImage({ docId: docId ?? null, format: 'png', options })
+    options,
+    (frame) => exportNativeDocumentImage({ docId: docId ?? null, format: 'png', options: frame })
   );
 
   for (let f = 0; f < numFrames; f++) {

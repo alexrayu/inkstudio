@@ -840,7 +840,7 @@ export interface AnimationTimeline {
   loop?: boolean;
 }
 
-export type AnimationExportFormat = 'gif' | 'apng' | 'webm' | 'mp4' | 'png-zip';
+export type AnimationExportFormat = 'gif' | 'apng' | 'webm' | 'mp4' | 'mov' | 'png-zip';
 
 export interface DocumentTab {
   id: string;

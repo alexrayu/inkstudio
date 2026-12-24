@@ -25,6 +25,7 @@ import {
   removeCelSpanAtFrame,
   setFrameCel,
 } from './utils/animationEngine';
+import { addCelLayer, createCelFolder, planCelFolder } from './utils/celFolder';
 import {
   addSymbolDrawing,
   createSymbol,
@@ -32,6 +33,7 @@ import {
   getNewDrawingName,
   isInSymbol,
   type SymbolAction,
+  type SymbolChange,
 } from './utils/layerSymbols';
 import { screenToCanvas } from './utils/canvasUtils';
 import { createDefaultPageFrame } from './utils/frameEngine';
@@ -371,6 +373,46 @@ export function App() {
     [colorMode]
   );
 
+  /** Changes layers and timeline together, in one undo step */
+  const applyAnimationLayerChange = useCallback(
+    (change: Omit<SymbolChange, 'symbolId'>, historyLabel: string) => {
+      const { activeLayerId, duplicates } = change;
+      layerMgr.layersRef.current = change.layers;
+      layerMgr.setLayers(change.layers);
+      layerMgr.setActiveLayerId(activeLayerId);
+      if (activeDocumentId) {
+        void syncNativeLayers(activeDocumentId, change.layers, activeLayerId, {
+          recordHistory: true,
+          historyLabel,
+          ...(duplicates ? { duplicates } : {}),
+          documentStateDelta: {
+            beforeAnimationTimeline: cloneAnimationTimelineForHistory(activeAnimationTimeline),
+            afterAnimationTimeline: cloneAnimationTimelineForHistory(change.timeline),
+          },
+        })
+          .then(() => duplicates?.forEach(([, id]) => layerMgr.updateLayerThumbnail(id, true)))
+          .catch(() => {});
+      }
+      applyAnimationTimelineState(change.timeline, true);
+    },
+    [activeAnimationTimeline, activeDocumentId, applyAnimationTimelineState, layerMgr]
+  );
+
+  const handleCollectCels = useCallback(() => {
+    if (!activeAnimationTimeline) return;
+    const layers = layerMgr.layersRef.current;
+    const folder = planCelFolder(layers, activeAnimationTimeline);
+    if (folder.members.length === 0) return;
+    applyAnimationLayerChange(
+      {
+        layers: createCelFolder(layers, folder),
+        timeline: activeAnimationTimeline,
+        activeLayerId: layerMgr.activeLayerId,
+      },
+      t('Collect Cels in Folder')
+    );
+  }, [activeAnimationTimeline, applyAnimationLayerChange, layerMgr]);
+
   const handleAddAnimationCel = useCallback(
     (frameIndex: number, options?: { silent?: boolean }) => {
       const beforeLayers = layerMgr.layersRef.current;
@@ -399,38 +441,48 @@ export function App() {
         newLayerId,
         t('Cel Frame {n}', { n: targetFrame + 1 })
       );
-      if (activeDocumentId) {
-        void addNativeLayer(activeDocumentId, newCelLayer, 0, true);
-      }
-
-      const nextLayers = [newCelLayer, ...beforeLayers];
-      layerMgr.layersRef.current = nextLayers;
-      layerMgr.setLayers(nextLayers);
-      layerMgr.setActiveLayerId(newLayerId);
-
       const nextTl = inserted.timeline;
-      applyAnimationTimelineState(nextTl, true);
+      const historyLabel = inserted.wasSplit
+        ? t('Split Cel at Frame {n}', { n: targetFrame + 1 })
+        : t('Add Cel Frame {n}', { n: targetFrame + 1 });
 
-      pushHistoryStepRef.current?.(
-        'animation',
-        inserted.wasSplit
-          ? t('Split Cel at Frame {n}', { n: targetFrame + 1 })
-          : t('Add Cel Frame {n}', { n: targetFrame + 1 }),
-        null,
-        null,
-        newLayerId,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        false,
-        createLayerTreeSnapshotDelta(beforeLayers, nextLayers, beforeActiveLayerId, newLayerId),
-        {
-          beforeAnimationTimeline: cloneAnimationTimelineForHistory(beforeTl),
-          afterAnimationTimeline: cloneAnimationTimelineForHistory(nextTl),
+      if (useUiStore.getState().appSettings.groupAnimationCels) {
+        const layers = addCelLayer(beforeLayers, newCelLayer, planCelFolder(beforeLayers, baseTl));
+        applyAnimationLayerChange(
+          { layers, timeline: nextTl, activeLayerId: newLayerId },
+          historyLabel
+        );
+      } else {
+        if (activeDocumentId) {
+          void addNativeLayer(activeDocumentId, newCelLayer, 0, true);
         }
-      );
+
+        const nextLayers = [newCelLayer, ...beforeLayers];
+        layerMgr.layersRef.current = nextLayers;
+        layerMgr.setLayers(nextLayers);
+        layerMgr.setActiveLayerId(newLayerId);
+
+        applyAnimationTimelineState(nextTl, true);
+
+        pushHistoryStepRef.current?.(
+          'animation',
+          historyLabel,
+          null,
+          null,
+          newLayerId,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          false,
+          createLayerTreeSnapshotDelta(beforeLayers, nextLayers, beforeActiveLayerId, newLayerId),
+          {
+            beforeAnimationTimeline: cloneAnimationTimelineForHistory(beforeTl),
+            afterAnimationTimeline: cloneAnimationTimelineForHistory(nextTl),
+          }
+        );
+      }
 
       if (!options?.silent) {
         showToast(
@@ -444,6 +496,7 @@ export function App() {
     [
       activeAnimationTimeline,
       activeDocumentId,
+      applyAnimationLayerChange,
       applyAnimationTimelineState,
       createDrawingLayer,
       layerMgr,
@@ -477,6 +530,20 @@ export function App() {
       }
 
       const insertedFrameNum = result.insertedStartFrame + 1;
+      const historyLabel = isDuplicate
+        ? result.wasSplit
+          ? t('Duplicate & Split Cel at Frame {n}', { n: insertedFrameNum })
+          : t('Duplicate Cel at Frame {n}', { n: insertedFrameNum })
+        : result.wasSplit
+          ? t('Split Cel at Frame {n}', { n: insertedFrameNum })
+          : t('Add Cel Frame {n}', { n: insertedFrameNum });
+      const toastMsg = isDuplicate
+        ? result.wasSplit
+          ? t('Cel duplicated and split at frame {n}', { n: insertedFrameNum })
+          : t('Cel duplicated at frame {n}', { n: insertedFrameNum })
+        : result.wasSplit
+          ? t('Cel split at frame {n}', { n: insertedFrameNum })
+          : t('Cel added for frame {n}', { n: insertedFrameNum });
       let nextLayers: LayerItem[];
 
       if (isDuplicate && sourceLayer) {
@@ -515,6 +582,19 @@ export function App() {
           newLayerId,
           t('Cel Frame {n}', { n: insertedFrameNum })
         );
+        if (useUiStore.getState().appSettings.groupAnimationCels) {
+          const folder = planCelFolder(beforeLayers, beforeTl);
+          applyAnimationLayerChange(
+            {
+              layers: addCelLayer(beforeLayers, newCelLayer, folder),
+              timeline: result.timeline,
+              activeLayerId: newLayerId,
+            },
+            historyLabel
+          );
+          showToast(toastMsg);
+          return;
+        }
         nextLayers = [newCelLayer, ...beforeLayers];
         if (activeDocumentId) {
           void addNativeLayer(activeDocumentId, newCelLayer, 0, true);
@@ -527,14 +607,6 @@ export function App() {
 
       const nextTl = result.timeline;
       applyAnimationTimelineState(nextTl, true);
-
-      const historyLabel = isDuplicate
-        ? result.wasSplit
-          ? t('Duplicate & Split Cel at Frame {n}', { n: insertedFrameNum })
-          : t('Duplicate Cel at Frame {n}', { n: insertedFrameNum })
-        : result.wasSplit
-          ? t('Split Cel at Frame {n}', { n: insertedFrameNum })
-          : t('Add Cel Frame {n}', { n: insertedFrameNum });
 
       pushHistoryStepRef.current?.(
         'animation',
@@ -555,18 +627,12 @@ export function App() {
         }
       );
 
-      const toastMsg = isDuplicate
-        ? result.wasSplit
-          ? t('Cel duplicated and split at frame {n}', { n: insertedFrameNum })
-          : t('Cel duplicated at frame {n}', { n: insertedFrameNum })
-        : result.wasSplit
-          ? t('Cel split at frame {n}', { n: insertedFrameNum })
-          : t('Cel added for frame {n}', { n: insertedFrameNum });
       showToast(toastMsg);
     },
     [
       activeAnimationTimeline,
       activeDocumentId,
+      applyAnimationLayerChange,
       applyAnimationTimelineState,
       createDrawingLayer,
       layerMgr,
@@ -595,33 +661,20 @@ export function App() {
             : duplicateSymbolDrawing(layers, beforeTl, action.symbolId, action.drawingId, createId);
       if (!change) return null;
 
-      const { activeLayerId, duplicates } = change;
-      layerMgr.layersRef.current = change.layers;
-      layerMgr.setLayers(change.layers);
-      layerMgr.setActiveLayerId(activeLayerId);
-      void syncNativeLayers(activeDocumentId, change.layers, activeLayerId, {
-        recordHistory: true,
-        historyLabel:
-          action.type === 'create'
-            ? t('Create Symbol')
-            : action.type === 'add'
-              ? t('Add Drawing')
-              : t('Duplicate Drawing'),
-        ...(duplicates ? { duplicates } : {}),
-        documentStateDelta: {
-          beforeAnimationTimeline: cloneAnimationTimelineForHistory(beforeTl),
-          afterAnimationTimeline: cloneAnimationTimelineForHistory(change.timeline),
-        },
-      })
-        .then(() => duplicates?.forEach(([, id]) => layerMgr.updateLayerThumbnail(id, true)))
-        .catch(() => {});
-      applyAnimationTimelineState(change.timeline, true);
+      applyAnimationLayerChange(
+        change,
+        action.type === 'create'
+          ? t('Create Symbol')
+          : action.type === 'add'
+            ? t('Add Drawing')
+            : t('Duplicate Drawing')
+      );
       return change.symbolId;
     },
     [
       activeAnimationTimeline,
       activeDocumentId,
-      applyAnimationTimelineState,
+      applyAnimationLayerChange,
       createDrawingLayer,
       layerMgr,
     ]
@@ -723,12 +776,7 @@ export function App() {
       const hydrated = fromNativeLayerNodeMeta(ev.layer);
       const prevLayers = celSyncLayersRef.current;
       if (!prevLayers.some((l) => l.id === hydrated.id)) {
-        const idx = Math.max(0, Math.min(prevLayers.length, ev.insertIndex ?? 0));
-        const nextLayers = [
-          ...prevLayers.slice(0, idx),
-          hydrated,
-          ...prevLayers.slice(idx),
-        ];
+        const nextLayers = addCelLayer(prevLayers, hydrated, ev.folder);
         celSyncLayersRef.current = nextLayers;
         celSyncSetLayers(nextLayers);
       }
@@ -2731,6 +2779,7 @@ export function App() {
       onAddAnimationCel: handleAddAnimationCel,
       onAnimationCelAction: handleAnimationCelAction,
       onSymbolAction: handleSymbolAction,
+      onCollectCels: handleCollectCels,
       onDeleteAnimationCel: handleDeleteAnimationCel,
       onSelectCelLayer: layerMgr.setActiveLayerId,
       onRenameCelLayer: collab.handleRenameLayer,
@@ -2791,6 +2840,7 @@ export function App() {
       handleAddAnimationCel,
       handleAnimationCelAction,
       handleSymbolAction,
+      handleCollectCels,
       handleDeleteAnimationCel,
     ]
   );

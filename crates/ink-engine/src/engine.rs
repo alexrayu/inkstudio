@@ -2068,6 +2068,7 @@ impl EngineThreadState {
 
             if should_auto_create_cel {
                 let frame_idx = self.display_config.auto_create_cel_for_frame.unwrap();
+                let folder = self.display_config.auto_create_cel_folder.take();
                 let doc_id_owned = doc.id.clone();
                 let doc_w = doc.dimensions.width.max(1);
                 let doc_h = doc.dimensions.height.max(1);
@@ -2100,7 +2101,7 @@ impl EngineThreadState {
                     let Some(doc_mut) = mgr_w.get_document_mut(&doc_id_owned) else {
                         return;
                     };
-                    let meta = doc_mut.add_layer(new_meta, Some(0), true, true);
+                    let meta = doc_mut.add_cel(new_meta, folder.as_ref());
                     if let Some(renderer) = self.renderer.0.as_mut() {
                         renderer.sync_document_lazy(doc_mut);
                     }
@@ -2115,7 +2116,7 @@ impl EngineThreadState {
                     doc_id: doc_id_owned.clone(),
                     frame_index: frame_idx,
                     layer: added_meta.clone(),
-                    insert_index: 0,
+                    folder,
                 });
                 let is_mono = color_mode == CanvasColorMode::Monochrome;
                 (doc_id_owned, added_meta.id, doc_w, doc_h, is_mono, false, None)

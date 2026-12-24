@@ -59,6 +59,14 @@ describe('settings theme & accent system', () => {
     expect(loadAppSettings().autoCreateAnimationCels).toBe(false);
   });
 
+  it('keeps animation cels in a folder only when the user asked for it', () => {
+    localStorage.setItem('ink_studio_app_settings', JSON.stringify({ showCheckerboard: true }));
+    expect(loadAppSettings().groupAnimationCels).toBe(false);
+
+    saveAppSettings({ ...DEFAULT_APP_SETTINGS, groupAnimationCels: true });
+    expect(loadAppSettings().groupAnimationCels).toBe(true);
+  });
+
   it('correctly loads and persists modern theme with presets and coerces legacy vintage-manga', () => {
     saveAppSettings({
       ...DEFAULT_APP_SETTINGS,

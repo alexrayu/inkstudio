@@ -2305,6 +2305,23 @@ pub async fn native_engine_export_image(
     Ok(tauri::ipc::Response::new(encoded))
 }
 
+/// Renders the document as a ProRes 4444 frame for a QuickTime file.
+#[tauri::command]
+pub async fn native_engine_render_prores_frame(
+    doc_id: Option<String>,
+    options: Option<FlattenOptions>,
+) -> Result<tauri::ipc::Response, String> {
+    let opts = options.unwrap_or_default();
+    let frame = tokio::task::spawn_blocking(move || {
+        native_engine::barrier_flush_active_stroke(true);
+        let (width, height, rgba) = native_docs::flatten_document_rgba(doc_id, opts)?;
+        crate::prores::encode_frame(&rgba, width, height)
+    })
+    .await
+    .map_err(|e| format!("ProRes worker failed: {e}"))??;
+    Ok(tauri::ipc::Response::new(frame))
+}
+
 #[tauri::command]
 pub async fn native_engine_import_image_layer(
     app: tauri::AppHandle,

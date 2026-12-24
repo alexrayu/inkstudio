@@ -13,6 +13,7 @@ import type {
   ToolType,
   VectorStroke,
 } from '../types/editor';
+import type { CelFolder } from './celFolder';
 import { applyStrokeListChange, strokeListChange, type StrokeListChange } from './vectorEngine';
 import type { PerspectiveRuler, StraightRuler } from '../types/perspective';
 import type {
@@ -248,6 +249,7 @@ export interface NativeCompositorDisplayConfig {
   celVisibilityOverrides: Record<string, boolean>;
   layerPoses: Record<string, NativeLayerPose>;
   autoCreateCelForFrame?: number | null;
+  autoCreateCelFolder?: CelFolder | null;
   layerStackCaching: boolean;
   renderScale?: number;
 }
@@ -624,7 +626,7 @@ export interface NativeAutoCreatedCelEvent {
   docId: string;
   frameIndex: number;
   layer: NativeLayerNodeMeta;
-  insertIndex: number;
+  folder: CelFolder | null;
 }
 
 export interface NativeTimelapseCaptureResult {
@@ -4784,6 +4786,21 @@ export async function exportNativeDocumentImage(params: {
     format: params.format,
     quality: params.quality ?? 0.92,
     options: params.options ?? null,
+  });
+  return new Uint8Array(raw);
+}
+
+/** Renders the document as a ProRes 4444 frame for `writeMov`. */
+export async function renderNativeProResFrame(
+  docId: string | null | undefined,
+  options: NativeFlattenOptions
+): Promise<Uint8Array<ArrayBuffer> | null> {
+  if (!isTauriDesktopRuntime()) return null;
+  await whenNativeVectorRasterIdle();
+  const invoke = await getTauriInvoke();
+  const raw = await invoke<ArrayBuffer>('native_engine_render_prores_frame', {
+    docId: docId ?? null,
+    options,
   });
   return new Uint8Array(raw);
 }

@@ -56,8 +56,10 @@ import {
   exportAnimationToGif,
   exportAnimationToApng,
   exportAnimationToVideo,
+  exportAnimationToMov,
   exportAnimationToPngZip,
   saveAnimationBlob,
+  type AnimationExportOptions,
 } from '../utils/animationEngine';
 import { getVideoExportSupport } from '../utils/videoEncoder';
 import { MAX_AUDIO_CLIPS, getFramesForAudioClip } from '../utils/animationAudioClips';
@@ -194,6 +196,8 @@ export interface AnimationTimelineProps {
   onCelAction?: (mode: AnimationCelInsertMode, targetFrame: number) => void;
   /** Returns the folder of the symbol, `null` when nothing was done */
   onSymbolAction?: (action: SymbolAction) => string | null;
+  /** Puts the cels that are there already into a folder */
+  onCollectCels?: () => void;
   onDeleteCel: (frameIndex: number) => void;
   onSelectCelLayer?: (layerId: string) => void;
   onRenameCel?: (layerId: string, name: string) => void;
@@ -211,6 +215,7 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
   onAddCel,
   onCelAction,
   onSymbolAction,
+  onCollectCels,
   onDeleteCel,
   onSelectCelLayer,
   onRenameCel,
@@ -232,11 +237,14 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
   const [silentFormats, setSilentFormats] = useState<AnimationExportFormat[]>(['gif', 'apng']);
   const [includeAudio, setIncludeAudio] = useState<boolean>(true);
   const [motionBlur, setMotionBlur] = useState<MotionBlurStrength>('off');
+  /** `null` until one chooses: a MOV is made for its transparency, other files show the paper */
+  const [hideBackground, setHideBackground] = useState<boolean | null>(null);
   const [selectedAudioId, setSelectedAudioId] = useState<string | null>(null);
   const [selectedSymbolId, setSelectedSymbolId] = useState<string | null>(null);
   const [isImportingAudio, setIsImportingAudio] = useState<boolean>(false);
   const exportCancelledRef = useRef<boolean>(false);
   const autoCreateCels = useUiStore((s) => s.appSettings.autoCreateAnimationCels);
+  const groupCels = useUiStore((s) => s.appSettings.groupAnimationCels);
   const [celRename, setCelRename] = useState<CelRenameState | null>(null);
   const celRenameInputRef = useRef<HTMLInputElement | null>(null);
   const finishedCelRenameRef = useRef<CelRenameState | null>(null);
@@ -1515,6 +1523,10 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
     setExportError(null);
   };
 
+  const canHidePaper =
+    exportFormat !== 'mp4' && layers.some((l) => l.visible && isBackgroundLayerId(l.id));
+  const isPaperHidden = canHidePaper && (hideBackground ?? exportFormat === 'mov');
+
   // Export Action
   const handleExport = async () => {
     exportCancelledRef.current = false;
@@ -1532,52 +1544,30 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
         includeAudio && !silentFormats.includes(exportFormat)
           ? await renderAudioMix(timeline.audioClips, timeline.fps, timeline.totalFrames)
           : null;
-      const shutterAngle = SHUTTER_ANGLES[motionBlur];
+      const options: AnimationExportOptions = {
+        docId: activeDocumentId,
+        audio,
+        shutterAngle: SHUTTER_ANGLES[motionBlur],
+        hideBackground: isPaperHidden,
+        onProgress,
+      };
       let blob: Blob;
       let filename = `animation_${Date.now()}`;
 
       if (exportFormat === 'gif') {
-        blob = await exportAnimationToGif(
-          timeline,
-          layers,
-          dimensions,
-          onProgress,
-          activeDocumentId,
-          shutterAngle
-        );
+        blob = await exportAnimationToGif(timeline, layers, dimensions, options);
         filename += '.gif';
       } else if (exportFormat === 'apng') {
-        blob = await exportAnimationToApng(
-          timeline,
-          layers,
-          dimensions,
-          onProgress,
-          activeDocumentId,
-          shutterAngle
-        );
+        blob = await exportAnimationToApng(timeline, layers, dimensions, options);
         filename += '.png';
+      } else if (exportFormat === 'mov') {
+        blob = await exportAnimationToMov(timeline, layers, dimensions, options);
+        filename += '.mov';
       } else if (exportFormat === 'webm' || exportFormat === 'mp4') {
-        blob = await exportAnimationToVideo(
-          timeline,
-          layers,
-          dimensions,
-          onProgress,
-          activeDocumentId,
-          exportFormat,
-          audio,
-          shutterAngle
-        );
+        blob = await exportAnimationToVideo(timeline, layers, dimensions, exportFormat, options);
         filename += `.${exportFormat}`;
       } else {
-        blob = await exportAnimationToPngZip(
-          timeline,
-          layers,
-          dimensions,
-          onProgress,
-          activeDocumentId,
-          audio,
-          shutterAngle
-        );
+        blob = await exportAnimationToPngZip(timeline, layers, dimensions, options);
         filename += '.zip';
       }
 
@@ -1599,7 +1589,6 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
   };
 
   const currentCelId = displayTimeline.cels[displayTimeline.currentFrame];
-
   const currentCelLayer = currentCelId ? layers.find((l) => l.id === currentCelId) : null;
   const draggedSpan = dragPreview
     ? celSpans.find(
@@ -1882,6 +1871,21 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
                     }
                   />
                   <span>{t('New cel when drawing on an empty frame')}</span>
+                </label>
+                <label className="px-3 py-1.5 flex items-center gap-2 text-[11px] font-medium text-ui-primary hover:bg-ui-control-hover cursor-pointer">
+                  <input
+                    type="checkbox"
+                    data-testid="animation-group-cels"
+                    checked={groupCels}
+                    onChange={(e) => {
+                      uiStoreActions.updateAppSettings({
+                        ...useUiStore.getState().appSettings,
+                        groupAnimationCels: e.target.checked,
+                      });
+                      if (e.target.checked) onCollectCels?.();
+                    }}
+                  />
+                  <span>{t('Keep cels in a folder')}</span>
                 </label>
               </div>
             )}
@@ -2982,6 +2986,7 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
                     ['apng', 'Animated PNG'],
                     ['mp4', 'MP4 Video'],
                     ['webm', 'WebM Video'],
+                    ['mov', 'MOV (ProRes 4444)'],
                     ['png-zip', 'PNG Sequence (.zip)'],
                   ] as Array<[AnimationExportFormat, string]>
                 ).map(([fmt, label]) => (
@@ -3020,7 +3025,23 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
               <div>{t('Frame Rate: {fps} FPS', { fps: timeline.fps })}</div>
               <div>{t('Total Frames: {count}', { count: timeline.totalFrames })}</div>
               {exportFormat === 'mp4' && <div>{t('MP4 has no transparency: empty areas turn white')}</div>}
+              {exportFormat === 'mov' && (
+                <div>{t('For Premiere and other video editors. Large files.')}</div>
+              )}
             </div>
+
+            {canHidePaper && (
+              <label className="flex items-center gap-2 text-[11px] text-ui-primary cursor-pointer">
+                <input
+                  type="checkbox"
+                  data-testid="animation-export-hide-background"
+                  checked={isPaperHidden}
+                  disabled={isExporting}
+                  onChange={(e) => setHideBackground(e.target.checked)}
+                />
+                <span>{t('Transparent background')}</span>
+              </label>
+            )}
 
             {hasMovement && (
               <label className="flex items-center justify-between gap-2 text-[11px] text-ui-primary">

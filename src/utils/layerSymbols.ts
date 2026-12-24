@@ -19,7 +19,10 @@ export const MAX_LAYER_SYMBOLS = 200;
 
 type SymbolTimeline = Pick<AnimationTimeline, 'symbols'>;
 
-const getMembers = ({ baseLayer, clippedLayers }: LayerRenderGroup) => [baseLayer, ...clippedLayers];
+export const getMembers = ({ baseLayer, clippedLayers }: LayerRenderGroup) => [
+  baseLayer,
+  ...clippedLayers,
+];
 
 const createKey = (frame: number, drawing: string | null): LayerSymbolKey => ({
   frame,
@@ -71,7 +74,7 @@ export function getSymbolOfLayer(
 }
 
 /** A layer and the folders around it, from the inside out. */
-function getPath(layers: LayerItem[], layerId: string): string[] {
+export function getPath(layers: LayerItem[], layerId: string): string[] {
   const byId = new Map(layers.map((l) => [l.id, l]));
   const path: string[] = [];
   let layer = byId.get(layerId);

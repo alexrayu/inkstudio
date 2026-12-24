@@ -9,6 +9,7 @@ import {
 import { CanvasNavigationHandle } from '../../hooks/useCanvasNavigation';
 import { computeTipStampDimensions } from '../../utils/brushMath';
 import { buildCelVisibilityOverrides, getOnionSkinFrames } from '../../utils/animationEngine';
+import { planCelFolder } from '../../utils/celFolder';
 import { getDrawingVisibility, isInSymbol } from '../../utils/layerSymbols';
 import { getCanvasPoses } from '../../utils/layerMotion';
 import {
@@ -243,6 +244,14 @@ export function useCompositorViewport({
     if (currentCelId && validLayerIds.has(currentCelId)) return null;
     return animationTimeline.currentFrame;
   }, [autoCreateCels, animationTimeline, layers, activeLayerId, validLayerIds]);
+  const groupCels = useUiStore((s) => s.appSettings.groupAnimationCels);
+  const autoCreateCelFolder = useMemo(
+    () =>
+      groupCels && animationTimeline && autoCreateCelForFrame !== null
+        ? planCelFolder(layers, animationTimeline)
+        : null,
+    [groupCels, animationTimeline, autoCreateCelForFrame, layers]
+  );
 
   const [rawDpr, setRawDpr] = useState<number>(readRawDpr);
 
@@ -282,6 +291,7 @@ export function useCompositorViewport({
       celVisibilityOverrides,
       layerPoses,
       autoCreateCelForFrame,
+      autoCreateCelFolder,
       layerStackCaching: perfConfig.layerStackCaching,
       renderScale,
     });
@@ -301,6 +311,7 @@ export function useCompositorViewport({
     celVisibilityOverrides,
     layerPoses,
     autoCreateCelForFrame,
+    autoCreateCelFolder,
     perfConfig.layerStackCaching,
     perfConfig.viewportResolutionScale,
     rawDpr,

@@ -391,6 +391,7 @@ describe('AnimationTimeline UI — Cel Rearrangement & Individual Frame Counts',
       onRenameCel?: (layerId: string, name: string) => void;
       onSymbolAction?: (action: SymbolAction) => string | null;
       onSelectLayer?: (layerId: string) => void;
+      onCollectCels?: () => void;
       activeLayerId?: string;
       layers?: LayerItem[];
     }
@@ -414,6 +415,7 @@ describe('AnimationTimeline UI — Cel Rearrangement & Individual Frame Counts',
           onAddCel={handlers?.onAddCel ?? (() => {})}
           onCelAction={handlers?.onCelAction}
           onSymbolAction={handlers?.onSymbolAction}
+          onCollectCels={handlers?.onCollectCels}
           onSelectCelLayer={(id) => {
             handlers?.onSelectLayer?.(id);
             setActiveLayerId(id);
@@ -1264,6 +1266,34 @@ describe('AnimationTimeline UI — Cel Rearrangement & Individual Frame Counts',
         });
       });
       expect(useUiStore.getState().appSettings.autoCreateAnimationCels).toBe(false);
+    } finally {
+      act(() => uiStoreActions.updateAppSettings(before));
+    }
+  });
+
+  it('collects the cels when the user wants them in a folder', async () => {
+    const before = useUiStore.getState().appSettings;
+    const onCollectCels = vi.fn();
+    const { Harness } = createHarness(createDefaultAnimationTimeline(), undefined, {
+      onCollectCels,
+    });
+    await mount(<Harness />);
+    const toggle = (checked: boolean) =>
+      act(() => {
+        invokeReactProp(dom.container.findByTestId('animation-group-cels'), 'onChange', {
+          target: { checked },
+        });
+      });
+    try {
+      act(() => {
+        invokeReactProp(dom.container.findByTestId('animation-cel-actions-btn'), 'onClick');
+      });
+      toggle(true);
+      expect(useUiStore.getState().appSettings.groupAnimationCels).toBe(true);
+      expect(onCollectCels).toHaveBeenCalledTimes(1);
+      toggle(false);
+      expect(useUiStore.getState().appSettings.groupAnimationCels).toBe(false);
+      expect(onCollectCels).toHaveBeenCalledTimes(1);
     } finally {
       act(() => uiStoreActions.updateAppSettings(before));
     }

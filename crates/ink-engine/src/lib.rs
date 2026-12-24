@@ -87,8 +87,8 @@ pub use compositor::{
     OnionSkinFrame, ScissorRect, SoftProofConfig, StackCacheStats, WgpuCompositor,
 };
 pub use document::{
-    BlendMode, CanvasColorMode, CanvasDimensions, CanvasTextureConfig, ComicFrame, Document,
-    DocumentId, DocumentManager, DocumentMetaSnapshot, ExpressionColor, LayerColorLabel, LayerId,
+    BlendMode, CanvasColorMode, CanvasDimensions, CanvasTextureConfig, CelFolder, ComicFrame,
+    Document, DocumentId, DocumentManager, DocumentMetaSnapshot, ExpressionColor, LayerColorLabel, LayerId,
     LayerNode, LayerNodeMeta, LayerPropsPatch, LayerType, ToneDensityType, ToneDotShape,
 };
 pub use engine::{EngineConfig, EngineHandle, EnginePerfSnapshot, EnginePerfStages};

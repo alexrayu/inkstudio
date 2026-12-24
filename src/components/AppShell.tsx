@@ -226,6 +226,7 @@ interface CanvasAreaContainerProps {
   onAddAnimationCel: (frameIndex: number) => void;
   onAnimationCelAction: (mode: AnimationCelInsertMode, targetFrame: number) => void;
   onSymbolAction: (action: SymbolAction) => string | null;
+  onCollectCels: () => void;
   onDeleteAnimationCel: (frameIndex: number) => void;
   onSelectCelLayer: (layerId: string) => void;
   onRenameCelLayer: (layerId: string, name: string) => void;
@@ -438,6 +439,7 @@ const CanvasAreaContainer: React.FC<CanvasAreaContainerProps> = React.memo((prop
       onAddAnimationCel={props.onAddAnimationCel}
       onAnimationCelAction={props.onAnimationCelAction}
       onSymbolAction={props.onSymbolAction}
+      onCollectCels={props.onCollectCels}
       onDeleteAnimationCel={props.onDeleteAnimationCel}
       onSelectCelLayer={props.onSelectCelLayer}
       onRenameCelLayer={props.onRenameCelLayer}

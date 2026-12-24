@@ -146,6 +146,9 @@ pub struct CompositorDisplayConfig {
     /// 0-based frame index instead of rejecting or painting onto another frame's hidden cel.
     #[serde(default)]
     pub auto_create_cel_for_frame: Option<u32>,
+    /// The folder for that cel. Without one it goes on top of all layers.
+    #[serde(default)]
+    pub auto_create_cel_folder: Option<crate::document::CelFolder>,
     #[serde(default = "default_true")]
     pub layer_stack_caching: bool,
     /// Internal offscreen compositor resolution scale relative to the physical swapchain
@@ -169,6 +172,7 @@ impl Default for CompositorDisplayConfig {
             cel_visibility_overrides: HashMap::new(),
             layer_poses: HashMap::new(),
             auto_create_cel_for_frame: None,
+            auto_create_cel_folder: None,
             layer_stack_caching: true,
             render_scale: default_render_scale(),
         }

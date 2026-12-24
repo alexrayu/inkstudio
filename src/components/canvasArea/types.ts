@@ -258,6 +258,7 @@ export interface CanvasAreaProps {
   onAddAnimationCel?: (frameIndex: number) => void;
   onAnimationCelAction?: (mode: AnimationCelInsertMode, targetFrame: number) => void;
   onSymbolAction?: (action: SymbolAction) => string | null;
+  onCollectCels?: () => void;
   onDeleteAnimationCel?: (frameIndex: number) => void;
   onSelectCelLayer?: (layerId: string) => void;
   onRenameCelLayer?: (layerId: string, name: string) => void;

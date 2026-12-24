@@ -2587,7 +2587,7 @@ impl Document {
         change
     }
 
-    fn collect_subtree_ids(&self, root_id: &str) -> Vec<LayerId> {
+    pub(super) fn collect_subtree_ids(&self, root_id: &str) -> Vec<LayerId> {
         let mut out = vec![root_id.to_string()];
         let mut idx = 0;
         while idx < out.len() {

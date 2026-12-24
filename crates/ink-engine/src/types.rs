@@ -1032,7 +1032,7 @@ pub enum EngineEvent {
         doc_id: String,
         frame_index: u32,
         layer: crate::document::LayerNodeMeta,
-        insert_index: usize,
+        folder: Option<crate::document::CelFolder>,
     },
     /// Emitted after OS DPI/display changes or window restore from minimize so the host UI
     /// re-measures physical viewport cutout bounds and occlusion rects even if CSS size is unchanged.

@@ -17,6 +17,7 @@ mod native_docs;
 mod native_engine;
 mod native_tools;
 mod os_hotkeys;
+mod prores;
 mod psd_parser;
 mod raster_journal;
 mod raster_ops;
@@ -3650,6 +3651,7 @@ pub fn run() {
             native_tools::native_engine_read_layer_rgba,
             native_tools::native_engine_layer_content_bounds,
             native_tools::native_engine_painted_layers,
+            native_tools::native_engine_render_prores_frame,
             native_tools::native_engine_read_layer_mask_rgba,
             os_hotkeys_sync,
             os_hotkeys_stop,
