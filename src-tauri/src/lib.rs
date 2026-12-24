@@ -1674,6 +1674,34 @@ fn percent_decode_header(s: &str) -> String {
 }
 
 /// Lists user tone textures currently known to the engine (e.g. restored from an opened `.ink`).
+/// Stores a sound file for the animation timeline (raw body) and returns its `audio:<sha-256>` id.
+#[tauri::command]
+async fn native_audio_source_put(req: tauri::ipc::Request<'_>) -> Result<String, String> {
+    let data = match req.body() {
+        tauri::ipc::InvokeBody::Raw(bytes) => bytes.clone(),
+        _ => return Err("Expected raw binary body for an audio file".to_string()),
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        use sha2::{Digest, Sha256};
+        let id = format!("audio:{}", hex::encode(Sha256::digest(&data)));
+        ink_engine::io::audio_sources::insert_audio_source(&id, data)?;
+        Ok(id)
+    })
+    .await
+    .map_err(|e| format!("Audio import worker failed: {e}"))?
+}
+
+/// Original bytes of a timeline sound. Empty when this computer doesn't have the file.
+#[tauri::command]
+async fn native_audio_source_get(id: String) -> Result<tauri::ipc::Response, String> {
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        ink_engine::io::audio_sources::audio_source(&id).map(|bytes| bytes.to_vec())
+    })
+    .await
+    .map_err(|e| format!("Audio read worker failed: {e}"))?;
+    Ok(tauri::ipc::Response::new(bytes.unwrap_or_default()))
+}
+
 #[tauri::command]
 fn native_engine_has_tone_texture(id: String) -> bool {
     ink_engine::compositor::tone_maps::user_tone_texture(&id).is_some()
@@ -3186,6 +3214,15 @@ pub fn run() {
             // saved outside Documents/InkStudio can be reopened directly after app restarts.
             init_persisted_allowed_paths(app.handle());
 
+            // Sounds of unsaved animations, for crash recovery
+            if let Ok(dir) = app.path().app_local_data_dir() {
+                if let Err(err) =
+                    ink_engine::io::audio_sources::set_audio_cache_dir(dir.join("audio-cache"))
+                {
+                    eprintln!("[audio] Failed to prepare the audio cache: {}", err);
+                }
+            }
+
             // Register and queue any files or `inkstudio://` deep links passed on cold launch.
             let launch_args: Vec<String> = std::env::args_os()
                 .skip(1)
@@ -3487,6 +3524,8 @@ pub fn run() {
             native_engine_upload_brush_texture,
             native_engine_register_tone_texture,
             native_engine_has_tone_texture,
+            native_audio_source_put,
+            native_audio_source_get,
             native_engine_render_tone_swatch,
             native_engine_set_policy,
             native_engine_set_collab_points_enabled,

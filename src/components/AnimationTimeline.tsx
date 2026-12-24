@@ -13,9 +13,15 @@ import {
   Plus,
   GripVertical,
   BoxSelect,
+  Music,
   X,
 } from 'lucide-react';
-import { AnimationTimeline as TimelineData, LayerItem, AnimationExportFormat } from '../types/editor';
+import {
+  AnimationAudioClip,
+  AnimationTimeline as TimelineData,
+  LayerItem,
+  AnimationExportFormat,
+} from '../types/editor';
 import { useDocumentStore, useUiStore, uiStoreActions } from '../stores';
 import {
   AnimationCelInsertMode,
@@ -39,8 +45,25 @@ import {
   exportAnimationToPngZip,
   saveAnimationBlob,
 } from '../utils/animationEngine';
-import { isVideoExportSupported } from '../utils/videoEncoder';
+import { getVideoExportSupport } from '../utils/videoEncoder';
+import { MAX_AUDIO_CLIPS, getFramesForAudioClip } from '../utils/animationAudioClips';
+import {
+  AUDIO_FILE_ACCEPT,
+  importAudioFile,
+  isAudible,
+  renderAudioMix,
+  scrubAudio,
+  useAudioSources,
+} from '../services/animationAudio';
 import { useTimelineZoom } from '../hooks/useTimelineZoom';
+import { useTimelinePlayback } from '../hooks/useTimelinePlayback';
+import {
+  AUDIO_ROW_HEIGHT,
+  AudioClipControls,
+  AudioTrackHeaders,
+  AudioTrackRows,
+  MAX_VISIBLE_AUDIO_ROWS,
+} from './AnimationAudioTracks';
 import { notifyOccludersDirty } from './focus/focusHudUtils';
 import { isImeComposing, useI18n } from '../i18n';
 import { displayLayerName } from '../hooks/layerManager/layerTreeOps';
@@ -67,6 +90,11 @@ interface CelRenameState {
 }
 
 const CEL_MENU_WIDTH = 224;
+/** Ruler and cel track, px */
+const CEL_AREA_HEIGHT = 62;
+/** Horizontal scrollbar under the last visible sound, px */
+const SCROLLBAR_HEIGHT = 10;
+const NO_AUDIO: readonly AnimationAudioClip[] = [];
 
 /** Ruler labels are at least this far apart, px */
 const MIN_RULER_LABEL_SPACING = 28;
@@ -119,6 +147,10 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
   const [exportProgress, setExportProgress] = useState<string>('');
   const [exportError, setExportError] = useState<string | null>(null);
   const [unsupportedFormats, setUnsupportedFormats] = useState<AnimationExportFormat[]>([]);
+  const [silentFormats, setSilentFormats] = useState<AnimationExportFormat[]>(['gif', 'apng']);
+  const [includeAudio, setIncludeAudio] = useState<boolean>(true);
+  const [selectedAudioId, setSelectedAudioId] = useState<string | null>(null);
+  const [isImportingAudio, setIsImportingAudio] = useState<boolean>(false);
   const exportCancelledRef = useRef<boolean>(false);
   const autoCreateCels = useUiStore((s) => s.appSettings.autoCreateAnimationCels);
   const [celRename, setCelRename] = useState<CelRenameState | null>(null);
@@ -140,7 +172,8 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
   const celActionsWrapRef = useRef<HTMLDivElement | null>(null);
   const celContextMenuRef = useRef<HTMLDivElement | null>(null);
   const scrubberRef = useRef<HTMLDivElement | null>(null);
-  const playTimerRef = useRef<number | null>(null);
+  const audioInputRef = useRef<HTMLInputElement | null>(null);
+  const audioHeadersRef = useRef<HTMLDivElement | null>(null);
   const selectionAnchorStartRef = useRef<number | null>(null);
   const timelineRef = useRef<TimelineData>(timeline);
   timelineRef.current = timeline;
@@ -157,6 +190,11 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
     () => new Set(layers.filter((l) => !hasDefaultCelName(l.name)).map((l) => l.id)),
     [layers]
   );
+
+  const audioClips = timeline.audioClips ?? NO_AUDIO;
+  const audioSources = useAudioSources(audioClips);
+  const selectedAudio = audioClips.find((c) => c.id === selectedAudioId) ?? null;
+  const visibleAudioRows = Math.min(audioClips.length, MAX_VISIBLE_AUDIO_ROWS);
 
   const displayTimeline = dragPreview ? dragPreview.previewTimeline : timeline;
   const zoom = useTimelineZoom({
@@ -226,6 +264,7 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
     celActionsMenu?.anchor,
     celActionsMenu?.left,
     celRename,
+    visibleAudioRows,
   ]);
 
   // The track keeps focus where it is on click, so the rename box can't rely on blur alone
@@ -241,16 +280,57 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
     return () => window.removeEventListener('pointerdown', handleOutside, true);
   }, [celRename]);
 
+  // Show a sound that was just added below the visible rows
+  const audioRowCountRef = useRef(audioClips.length);
+  useEffect(() => {
+    const viewport = zoom.viewportRef.current;
+    if (viewport && audioClips.length > audioRowCountRef.current) {
+      viewport.scrollTop = viewport.scrollHeight;
+    }
+    audioRowCountRef.current = audioClips.length;
+  }, [audioClips.length, zoom.viewportRef]);
+
+  // The selected sound takes the Delete key, so it stays selected only while the timeline is in use
+  const hasSelectedAudio = selectedAudio !== null;
+  useEffect(() => {
+    if (!hasSelectedAudio) return;
+    const handleOutside = (e: PointerEvent) => {
+      if (!timelineRootRef.current?.contains(e.target as Node)) setSelectedAudioId(null);
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isTyping =
+        (target instanceof HTMLInputElement && target.type !== 'range') ||
+        target instanceof HTMLTextAreaElement ||
+        target?.isContentEditable;
+      if (isImeComposing(e) || isTyping || document.querySelector('[role="dialog"]')) return;
+      if (e.key === 'Delete' || e.key === 'Backspace') deleteSelectedAudioRef.current();
+      else if (e.key === 'Escape') setSelectedAudioId(null);
+      else return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    window.addEventListener('pointerdown', handleOutside, true);
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => {
+      window.removeEventListener('pointerdown', handleOutside, true);
+      window.removeEventListener('keydown', handleKeyDown, true);
+    };
+  }, [hasSelectedAudio]);
+
   // Offer only the video formats this system can encode
   useEffect(() => {
     if (!showExportModal) return;
     let active = true;
     void Promise.all(
-      (['webm', 'mp4'] as const).map(async (format) =>
-        (await isVideoExportSupported(format)) ? [] : [format]
-      )
-    ).then((missing) => {
-      if (active) setUnsupportedFormats(missing.flat());
+      (['webm', 'mp4'] as const).map(async (format) => ({
+        format,
+        ...(await getVideoExportSupport(format)),
+      }))
+    ).then((formats) => {
+      if (!active) return;
+      setUnsupportedFormats(formats.filter((f) => !f.video).map((f) => f.format));
+      setSilentFormats(['gif', 'apng', ...formats.filter((f) => !f.audio).map((f) => f.format)]);
     });
     return () => {
       active = false;
@@ -340,47 +420,32 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
     setSelectedCelStarts([]);
     setCelActionsMenu(null);
     setCelRename(null);
+    setSelectedAudioId(null);
   }, [activeDocumentId]);
 
-  // Playback timer loop
-  useEffect(() => {
-    if (!isPlaying) {
-      if (playTimerRef.current !== null) {
-        clearInterval(playTimerRef.current);
-        playTimerRef.current = null;
-      }
-      return;
-    }
+  useTimelinePlayback({
+    isPlaying,
+    timeline,
+    timelineRef,
+    audioClips,
+    audioSources,
+    onFrame: (currentFrame, playing) =>
+      onChangeTimelineRef.current({ ...timelineRef.current, currentFrame, isPlaying: playing }),
+    onEnd: () => setIsPlaying(false),
+  });
 
-    const intervalMs = Math.max(10, Math.round(1000 / Math.max(1, timeline.fps)));
-    playTimerRef.current = window.setInterval(() => {
+  /** Moves the playhead by hand; when paused, the sound of the new frame is heard. */
+  const seekToFrame = useCallback(
+    (frame: number) => {
       const curr = timelineRef.current;
-      const reachedEnd = !curr.loop && curr.currentFrame + 1 >= curr.totalFrames;
-      const nextFrame =
-        curr.currentFrame + 1 >= curr.totalFrames
-          ? curr.loop
-            ? 0
-            : curr.totalFrames - 1
-          : curr.currentFrame + 1;
-
-      onChangeTimelineRef.current({
-        ...curr,
-        currentFrame: nextFrame,
-        isPlaying: !reachedEnd,
-      });
-
-      if (reachedEnd) {
-        setIsPlaying(false);
+      const currentFrame = Math.max(0, Math.min(curr.totalFrames - 1, frame));
+      if (currentFrame !== curr.currentFrame && !isPlaying) {
+        void scrubAudio(curr.audioClips ?? NO_AUDIO, curr.fps, currentFrame);
       }
-    }, intervalMs);
-
-    return () => {
-      if (playTimerRef.current !== null) {
-        clearInterval(playTimerRef.current);
-        playTimerRef.current = null;
-      }
-    };
-  }, [isPlaying, timeline.fps]);
+      onChangeTimelineRef.current({ ...curr, currentFrame });
+    },
+    [isPlaying]
+  );
 
   // Synchronize active cel layer when frame changes (only if cel layer still exists)
   useEffect(() => {
@@ -418,16 +483,63 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
       if (!scrubberRef.current) return;
       const rect = scrubberRef.current.getBoundingClientRect();
       if (rect.width <= 0) return;
-      const curr = timelineRef.current;
-      const newFrame = clientXToFrame(clientX, curr.totalFrames);
-
-      onChangeTimelineRef.current({
-        ...curr,
-        currentFrame: newFrame,
-      });
+      seekToFrame(clientXToFrame(clientX, timelineRef.current.totalFrames));
     },
-    [clientXToFrame]
+    [clientXToFrame, seekToFrame]
   );
+
+  const changeAudioClips = (next: AnimationAudioClip[]) =>
+    onChangeTimelineRef.current({ ...timelineRef.current, audioClips: next });
+
+  const changeAudioClip = (clip: AnimationAudioClip) =>
+    changeAudioClips(
+      (timelineRef.current.audioClips ?? []).map((c) => (c.id === clip.id ? clip : c))
+    );
+
+  const selectAudioClip = (id: string | null) => {
+    setSelectedAudioId(id);
+    setSelectedCelStarts([]);
+    setCelActionsMenu(null);
+    timelineRootRef.current?.focus?.({ preventScroll: true });
+  };
+
+  const deleteSelectedAudio = () => {
+    changeAudioClips((timelineRef.current.audioClips ?? []).filter((c) => c.id !== selectedAudioId));
+    setSelectedAudioId(null);
+  };
+  const deleteSelectedAudioRef = useRef(deleteSelectedAudio);
+  deleteSelectedAudioRef.current = deleteSelectedAudio;
+
+  /** Adds each file as its own row, starting at the playhead; all of them are one undo step. */
+  const handleImportAudio = async (files: File[]) => {
+    if (files.length === 0) return;
+    const documentId = activeDocumentId;
+    const startFrame = timeline.currentFrame;
+    const added: AnimationAudioClip[] = [];
+    setIsImportingAudio(true);
+    try {
+      for (const file of files) {
+        if ((timelineRef.current.audioClips?.length ?? 0) + added.length >= MAX_AUDIO_CLIPS) {
+          throw new Error(t('The timeline can hold up to {count} sounds', { count: MAX_AUDIO_CLIPS }));
+        }
+        added.push({
+          ...(await importAudioFile(file)),
+          id: `audio-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          startFrame,
+          trimStart: 0,
+          volume: 1,
+        });
+      }
+    } catch (err) {
+      console.warn('[audio] Import failed:', err);
+      uiStoreActions.showToast(err instanceof Error && err.message ? err.message : String(err));
+    }
+    setIsImportingAudio(false);
+    // Not into another document, if it was switched while the files were loading
+    if (added.length === 0 || useDocumentStore.getState().activeDocumentId !== documentId) return;
+    changeAudioClips([...(timelineRef.current.audioClips ?? []), ...added]);
+    selectAudioClip(added[added.length - 1].id);
+  };
 
   const handleRulerPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
@@ -545,16 +657,14 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
     e.preventDefault();
     e.stopPropagation();
     setCelActionsMenu(null);
+    setSelectedAudioId(null);
 
     const downFrame = clientXToFrame(e.clientX, timelineRef.current.totalFrames);
     startMarqueeSelection(e.clientX, downFrame, {
       additive: e.ctrlKey || e.metaKey,
       onSimpleClick: () => {
         setSelectedCelStarts([]);
-        onChangeTimelineRef.current({
-          ...timelineRef.current,
-          currentFrame: downFrame,
-        });
+        seekToFrame(downFrame);
       },
     });
   };
@@ -568,6 +678,7 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
     e.preventDefault();
     e.stopPropagation();
     setCelActionsMenu(null);
+    setSelectedAudioId(null);
 
     const startTl = timelineRef.current;
     const downFrame = clientXToFrame(e.clientX, startTl.totalFrames);
@@ -987,28 +1098,19 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
 
       if (e.code === 'Home') {
         e.preventDefault();
-        onChangeTimeline({
-          ...timeline,
-          currentFrame: 0,
-        });
+        seekToFrame(0);
       } else if (e.code === 'ArrowLeft') {
         e.preventDefault();
-        onChangeTimeline({
-          ...timeline,
-          currentFrame: Math.max(0, timeline.currentFrame - 1),
-        });
+        seekToFrame(timeline.currentFrame - 1);
       } else if (e.code === 'ArrowRight') {
         e.preventDefault();
-        onChangeTimeline({
-          ...timeline,
-          currentFrame: Math.min(timeline.totalFrames - 1, timeline.currentFrame + 1),
-        });
+        seekToFrame(timeline.currentFrame + 1);
       }
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [timeline, onChangeTimeline, handleNudgeActiveCel, celActionsMenu]);
+  }, [timeline, seekToFrame, handleNudgeActiveCel, celActionsMenu]);
 
   const applyTotalFrames = (raw: string) => {
     const parsed = parseInt(raw, 10);
@@ -1043,6 +1145,10 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
         setExportProgress(t('Rendering {current}/{total}...', { current, total }));
       };
 
+      const audio =
+        includeAudio && !silentFormats.includes(exportFormat)
+          ? await renderAudioMix(timeline.audioClips, timeline.fps, timeline.totalFrames)
+          : null;
       let blob: Blob;
       let filename = `animation_${Date.now()}`;
 
@@ -1059,11 +1165,19 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
           dimensions,
           onProgress,
           activeDocumentId,
-          exportFormat
+          exportFormat,
+          audio
         );
         filename += `.${exportFormat}`;
       } else {
-        blob = await exportAnimationToPngZip(timeline, layers, dimensions, onProgress, activeDocumentId);
+        blob = await exportAnimationToPngZip(
+          timeline,
+          layers,
+          dimensions,
+          onProgress,
+          activeDocumentId,
+          audio
+        );
         filename += '.zip';
       }
 
@@ -1093,6 +1207,7 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
       ) ?? null
     : null;
 
+  const popupBottom = 78 + visibleAudioRows * AUDIO_ROW_HEIGHT;
   const frameWidth = zoom.frameWidth;
   const rulerStep =
     RULER_LABEL_STEPS.find((step) => step * frameWidth >= MIN_RULER_LABEL_SPACING) ?? 1000;
@@ -1204,7 +1319,7 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
         <div className="flex items-center space-x-1.5">
           <button
             type="button"
-            onClick={() => onChangeTimeline({ ...timeline, currentFrame: 0 })}
+            onClick={() => seekToFrame(0)}
             className="p-1 hover:bg-ui-control-hover rounded-ui-xs text-ui-icon-muted hover:text-ui-primary transition-colors cursor-pointer"
             title={t('First Frame (Home)')}
           >
@@ -1212,12 +1327,7 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
           </button>
           <button
             type="button"
-            onClick={() =>
-              onChangeTimeline({
-                ...timeline,
-                currentFrame: Math.max(0, timeline.currentFrame - 1),
-              })
-            }
+            onClick={() => seekToFrame(timeline.currentFrame - 1)}
             className="p-1 hover:bg-ui-control-hover rounded-ui-xs text-ui-icon-muted hover:text-ui-primary transition-colors cursor-pointer"
             title={t('Previous Frame (Left Arrow)')}
           >
@@ -1238,12 +1348,7 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
           </button>
           <button
             type="button"
-            onClick={() =>
-              onChangeTimeline({
-                ...timeline,
-                currentFrame: Math.min(timeline.totalFrames - 1, timeline.currentFrame + 1),
-              })
-            }
+            onClick={() => seekToFrame(timeline.currentFrame + 1)}
             className="p-1 hover:bg-ui-control-hover rounded-ui-xs text-ui-icon-muted hover:text-ui-primary transition-colors cursor-pointer"
             title={t('Next Frame (Right Arrow)')}
           >
@@ -1361,6 +1466,31 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
               </div>
             )}
           </div>
+
+          <button
+            type="button"
+            data-testid="animation-add-audio-btn"
+            disabled={isImportingAudio}
+            onClick={() => audioInputRef.current?.click()}
+            className="px-2 py-1 bg-ui-control hover:bg-ui-control-hover border border-ui-subtle text-ui-primary rounded-ui-sm text-[11px] font-medium flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-default"
+            title={t('Add a sound file at the playhead')}
+          >
+            <Music className="w-3 h-3" />
+            <span>{isImportingAudio ? t('Loading...') : t('+ Sound')}</span>
+          </button>
+          <input
+            ref={audioInputRef}
+            type="file"
+            accept={AUDIO_FILE_ACCEPT}
+            multiple
+            hidden
+            data-testid="animation-audio-input"
+            onChange={(e) => {
+              const files = Array.from(e.target.files ?? []);
+              e.target.value = '';
+              void handleImportAudio(files);
+            }}
+          />
 
           {/* Drag-Select Cels Mode Toggle */}
           <button
@@ -1624,252 +1754,308 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
 
       {/* 2. Interactive Scrubber & Rearrangeable Cel Timeline Track */}
       <div className="px-3 py-2 flex flex-col space-y-1.5 bg-ui-void">
-        <div
-          ref={zoom.viewportRef}
-          onScroll={zoom.onScroll}
-          className="overflow-x-auto rounded-ui-sm border border-ui-default bg-ui-input"
-        >
-          <div
-            ref={scrubberRef}
-            style={{
-              minWidth: `${zoom.trackMinWidth}px`,
-              width: '100%',
-            }}
-            className="relative h-[62px] overflow-hidden flex flex-col justify-between"
-          >
-            {/* Top Frame Tick Ruler (always scrubs playhead) */}
+        <div className="flex rounded-ui-sm border border-ui-default bg-ui-input overflow-hidden">
+          {audioClips.length > 0 && (
             <div
-              data-testid="animation-frame-ruler"
-              onPointerDown={handleRulerPointerDown}
-              className="relative h-5 border-b border-ui-subtle bg-ui-header shrink-0 cursor-pointer"
+              ref={audioHeadersRef}
+              style={{ maxHeight: CEL_AREA_HEIGHT + visibleAudioRows * AUDIO_ROW_HEIGHT }}
+              className="w-28 shrink-0 border-r border-ui-default overflow-hidden flex flex-col"
             >
-              {rulerFrames.map((f) => (
+              <div
+                style={{ height: CEL_AREA_HEIGHT }}
+                className="sticky top-0 z-10 bg-ui-input shrink-0"
+              />
+              <AudioTrackHeaders
+                clips={audioClips}
+                selectedId={selectedAudioId}
+                onSelect={selectAudioClip}
+                onChange={changeAudioClip}
+              />
+            </div>
+          )}
+          <div
+            ref={zoom.viewportRef}
+            onScroll={(e) => {
+              zoom.onScroll();
+              if (audioHeadersRef.current) {
+                audioHeadersRef.current.scrollTop = e.currentTarget.scrollTop;
+              }
+            }}
+            style={
+              audioClips.length > MAX_VISIBLE_AUDIO_ROWS
+                ? {
+                    maxHeight:
+                      CEL_AREA_HEIGHT + visibleAudioRows * AUDIO_ROW_HEIGHT + SCROLLBAR_HEIGHT,
+                  }
+                : undefined
+            }
+            className="flex-1 min-w-0 overflow-x-auto"
+          >
+            <div
+              ref={scrubberRef}
+              style={{
+                minWidth: `${zoom.trackMinWidth}px`,
+                width: '100%',
+                height: CEL_AREA_HEIGHT + audioClips.length * AUDIO_ROW_HEIGHT,
+              }}
+              className="relative overflow-clip"
+            >
+              {/* The ruler and the cels stay in place while many sounds are scrolled */}
+              <div
+                style={{ height: CEL_AREA_HEIGHT }}
+                className="sticky top-0 z-20 bg-ui-input flex flex-col justify-between"
+              >
+                {/* Top Frame Tick Ruler (always scrubs playhead) */}
                 <div
-                  key={f}
-                  style={{
-                    left: `${(f / displayTimeline.totalFrames) * 100}%`,
-                    width: rulerStep === 1 ? `${100 / displayTimeline.totalFrames}%` : undefined,
-                  }}
-                  className={`absolute inset-y-0 border-ui-subtle flex items-center text-[9px] font-ui-mono tabular-nums select-none ${
-                    rulerStep === 1 ? 'border-r justify-center' : 'border-l pl-0.5'
-                  } ${
-                    f === 0 || (f + 1) % 5 === 0
-                      ? 'text-ui-primary font-semibold'
-                      : 'text-ui-muted text-[8px]'
+                  data-testid="animation-frame-ruler"
+                  onPointerDown={handleRulerPointerDown}
+                  className="relative h-5 border-b border-ui-subtle bg-ui-header shrink-0 cursor-pointer"
+                >
+                  {rulerFrames.map((f) => (
+                    <div
+                      key={f}
+                      style={{
+                        left: `${(f / displayTimeline.totalFrames) * 100}%`,
+                        width: rulerStep === 1 ? `${100 / displayTimeline.totalFrames}%` : undefined,
+                      }}
+                      className={`absolute inset-y-0 border-ui-subtle flex items-center text-[9px] font-ui-mono tabular-nums select-none ${
+                        rulerStep === 1 ? 'border-r justify-center' : 'border-l pl-0.5'
+                      } ${
+                        f === 0 || (f + 1) % 5 === 0
+                          ? 'text-ui-primary font-semibold'
+                          : 'text-ui-muted text-[8px]'
+                      }`}
+                    >
+                      {f + 1}
+                    </div>
+                  ))}
+                </div>
+
+                {/* Cel Slots Background Grid + Contiguous Rearrangeable Cel Spans */}
+                <div
+                  data-testid="animation-cel-track"
+                  onPointerDown={handleTrackPointerDown}
+                  style={
+                    frameWidth >= 6
+                      ? columnLines(
+                          displayTimeline.totalFrames,
+                          'var(--ui-border-subtle)',
+                          frameWidth >= 16 ? 'var(--ui-text-disabled)' : undefined
+                        )
+                      : undefined
+                  }
+                  className={`relative h-[42px] shrink-0 ${
+                    isDragSelectMode ? 'cursor-crosshair' : 'cursor-pointer'
                   }`}
                 >
-                  {f + 1}
-                </div>
-              ))}
-            </div>
-
-            {/* Cel Slots Background Grid + Contiguous Rearrangeable Cel Spans */}
-            <div
-              data-testid="animation-cel-track"
-              onPointerDown={handleTrackPointerDown}
-              style={
-                frameWidth >= 6
-                  ? columnLines(
-                      displayTimeline.totalFrames,
-                      'var(--ui-border-subtle)',
-                      frameWidth >= 16 ? 'var(--ui-text-disabled)' : undefined
-                    )
-                  : undefined
-              }
-              className={`relative h-[42px] shrink-0 ${
-                isDragSelectMode ? 'cursor-crosshair' : 'cursor-pointer'
-              }`}
-            >
-              {/* Current Frame Highlight */}
-              <div
-                className="absolute inset-y-0 bg-ui-accent-subtle/60 pointer-events-none"
-                style={{
-                  left: `${(displayTimeline.currentFrame / displayTimeline.totalFrames) * 100}%`,
-                  width: `${100 / displayTimeline.totalFrames}%`,
-                }}
-              />
-
-              {/* Contiguous Cel Span Blocks (draggable to rearrange, right-edge resizable, Shift/Select-mode drag-selectable, right-click to split/duplicate) */}
-              {celSpans.map((span) => {
-                if (
-                  span.startFrame >= zoom.lastVisibleFrame ||
-                  span.startFrame + span.duration <= zoom.firstVisibleFrame
-                ) {
-                  return null;
-                }
-                const spanWidth = span.duration * frameWidth;
-                // Little room: a name the user gave matters more than the frame count
-                const isNarrow = spanWidth < 84;
-                const showName = !isNarrow || renamedLayerIds.has(span.layerId);
-                const showCount = !isNarrow || !showName || (span.duration > 1 && spanWidth >= 56);
-                const isCurrentSpan =
-                  displayTimeline.currentFrame >= span.startFrame &&
-                  displayTimeline.currentFrame < span.startFrame + span.duration;
-                const isSelectedSpan = selectedStartSet.has(span.startFrame);
-                const isBeingDragged =
-                  dragPreview !== null &&
-                  ((dragPreview.mode === 'batch-resize' && isSelectedSpan) ||
-                    (dragPreview.layerId === span.layerId &&
-                      span.startFrame === dragPreview.activeStartFrame));
-                const layerName =
-                  layerNameById.get(span.layerId) ||
-                  t('Cel {index}', { index: span.celIndex });
-                const startNum = span.startFrame + 1;
-                const endNum = span.startFrame + span.duration;
-                const frameRangeLabel =
-                  span.duration > 1 ? `F${startNum}–F${endNum}` : `F${startNum}`;
-                const tooltip =
-                  span.duration > 1
-                    ? t('{name} · {range} ({count} frames) — Drag to rearrange, drag right edge to adjust frame count', {
-                        name: layerName,
-                        range: frameRangeLabel,
-                        count: span.duration,
-                      })
-                    : t('{name} · {range} (1 frame) — Drag to rearrange, drag right edge to adjust frame count', {
-                        name: layerName,
-                        range: frameRangeLabel,
-                      });
-
-                return (
+                  {/* Current Frame Highlight */}
                   <div
-                    key={`${span.layerId}-${span.startFrame}`}
-                    data-testid={`animation-cel-span-${span.startFrame}`}
-                    data-cel-layer-id={span.layerId}
-                    data-cel-start-frame={span.startFrame}
-                    data-cel-duration={span.duration}
-                    data-cel-selected={isSelectedSpan ? 'true' : 'false'}
+                    className="absolute inset-y-0 bg-ui-accent-subtle/60 pointer-events-none"
                     style={{
-                      left: `${(span.startFrame / displayTimeline.totalFrames) * 100}%`,
-                      width: `${(span.duration / displayTimeline.totalFrames) * 100}%`,
-                    }}
-                    onPointerDown={(e) => handleCelBodyPointerDown(e, span)}
-                    onDoubleClick={(e) => startCelRename(span.layerId, popupLeft(e.clientX))}
-                    onContextMenu={(e) => handleCelContextMenu(e, span)}
-                    title={tooltip}
-                    className={`group absolute top-1 bottom-1 z-10 select-none ${
-                      spanWidth >= 12 ? 'px-0.5' : ''
-                    } ${
-                      isDragSelectMode
-                        ? 'cursor-crosshair'
-                        : isBeingDragged
-                          ? 'z-20 cursor-grabbing'
-                          : 'cursor-grab'
-                    }`}
-                  >
-                    <div
-                      className={`relative w-full h-full rounded-ui-xs flex items-center justify-between overflow-hidden transition-colors border ${
-                        spanWidth >= 16 ? 'pl-1 pr-2' : ''
-                      } ${
-                        isCurrentSpan
-                          ? 'bg-ui-accent text-ui-accent-contrast border-transparent font-semibold shadow-sm'
-                          : isSelectedSpan
-                            ? 'bg-ui-accent-subtle text-ui-accent border-ui-accent font-medium shadow-sm'
-                            : 'bg-ui-control text-ui-primary hover:bg-ui-control-hover border-ui-default'
-                      } ${
-                        isSelectedSpan
-                          ? 'ring-2 ring-ui-accent ring-offset-1 ring-offset-ui-input'
-                          : ''
-                      } ${isBeingDragged ? 'ring-2 ring-ui-accent-border brightness-110' : ''}`}
-                    >
-                      {/* Subtle internal frame-boundary ticks for multi-frame held cels */}
-                      {span.duration > 1 && frameWidth >= 6 && (
-                        <div
-                          style={columnLines(span.duration, 'currentColor')}
-                          className={`absolute inset-x-0 top-1 bottom-1 pointer-events-none ${
-                            isCurrentSpan ? 'opacity-20' : 'opacity-10'
-                          }`}
-                        />
-                      )}
-
-                      {/* Drawing Label + Per-Cel Frame Count Badge (as much as fits) */}
-                      {spanWidth >= 16 && showName && (
-                        <div className="flex items-center gap-0.5 min-w-0 relative z-[1]">
-                          {!isNarrow && <GripVertical className="w-2.5 h-2.5 opacity-50 shrink-0" />}
-                          <span
-                            data-testid={`animation-cel-name-${span.startFrame}`}
-                            className="text-[9px] truncate leading-none"
-                          >
-                            {layerName}
-                          </span>
-                        </div>
-                      )}
-                      {spanWidth >= 16 && showCount && (
-                        <span
-                          data-testid={`animation-cel-frame-count-${span.startFrame}`}
-                          className={`relative z-[1] font-ui-mono tabular-nums text-[9px] leading-none ${
-                            showName
-                              ? `shrink-0 ml-1 px-1 py-0.5 rounded-ui-xs ${
-                                  isCurrentSpan
-                                    ? 'bg-black/20 text-current'
-                                    : 'bg-ui-input text-ui-secondary border border-ui-subtle'
-                                }`
-                              : 'w-full text-center truncate'
-                          }`}
-                        >
-                          {span.duration}f
-                        </span>
-                      )}
-
-                      {/* Right-edge Resize Handle for adjusting this cel's frame count (or all selected cels together) */}
-                      {spanWidth >= 16 && (
-                        <div
-                          data-testid={`animation-cel-resize-handle-${span.startFrame}`}
-                          onDoubleClick={(e) => e.stopPropagation()}
-                          onPointerDown={(e) => handleCelResizePointerDown(e, span)}
-                          title={
-                            isMultiSelected && isSelectedSpan
-                              ? t('Drag edge to adjust frame count of all {count} selected cels', {
-                                  count: selectedSpans.length,
-                                })
-                              : t('Drag edge to adjust frame count')
-                          }
-                          className={`absolute top-0 bottom-0 right-0 w-2 z-[2] cursor-ew-resize flex items-center justify-center ${
-                            isCurrentSpan
-                              ? 'hover:bg-black/20'
-                              : 'hover:bg-ui-accent/25'
-                          }`}
-                        >
-                          <div
-                            className={`w-[2px] h-3.5 rounded-full transition-opacity ${
-                              isCurrentSpan
-                                ? 'bg-current opacity-40 group-hover:opacity-90'
-                                : 'bg-ui-muted opacity-40 group-hover:opacity-100'
-                            }`}
-                          />
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-
-              {/* Live Marquee Drag-Selection Band */}
-              {selectionMarquee && (() => {
-                const lo = Math.min(selectionMarquee.startFrame, selectionMarquee.endFrame);
-                const hi = Math.max(selectionMarquee.startFrame, selectionMarquee.endFrame);
-                return (
-                  <div
-                    data-testid="animation-cel-marquee"
-                    className="absolute top-0.5 bottom-0.5 z-20 pointer-events-none rounded-ui-xs border border-ui-accent bg-ui-accent/20"
-                    style={{
-                      left: `${(lo / displayTimeline.totalFrames) * 100}%`,
-                      width: `${((hi - lo + 1) / displayTimeline.totalFrames) * 100}%`,
+                      left: `${(displayTimeline.currentFrame / displayTimeline.totalFrames) * 100}%`,
+                      width: `${100 / displayTimeline.totalFrames}%`,
                     }}
                   />
-                );
-              })()}
-            </div>
 
-            {/* Scrub Playhead Line */}
-            <div
-              className="absolute top-0 bottom-0 pointer-events-none z-30 transition-all duration-75 flex flex-col items-center"
-              style={{
-                left: `${((displayTimeline.currentFrame + 0.5) / displayTimeline.totalFrames) * 100}%`,
-                transform: 'translateX(-50%)',
-              }}
-            >
-              <div className="w-2.5 h-1.5 bg-ui-danger rounded-b" />
-              <div className="w-[1.5px] h-full bg-ui-danger" />
+                  {/* Contiguous Cel Span Blocks (draggable to rearrange, right-edge resizable, Shift/Select-mode drag-selectable, right-click to split/duplicate) */}
+                  {celSpans.map((span) => {
+                    if (
+                      span.startFrame >= zoom.lastVisibleFrame ||
+                      span.startFrame + span.duration <= zoom.firstVisibleFrame
+                    ) {
+                      return null;
+                    }
+                    const spanWidth = span.duration * frameWidth;
+                    // Little room: a name the user gave matters more than the frame count
+                    const isNarrow = spanWidth < 84;
+                    const showName = !isNarrow || renamedLayerIds.has(span.layerId);
+                    const showCount = !isNarrow || !showName || (span.duration > 1 && spanWidth >= 56);
+                    const isCurrentSpan =
+                      displayTimeline.currentFrame >= span.startFrame &&
+                      displayTimeline.currentFrame < span.startFrame + span.duration;
+                    const isSelectedSpan = selectedStartSet.has(span.startFrame);
+                    const isBeingDragged =
+                      dragPreview !== null &&
+                      ((dragPreview.mode === 'batch-resize' && isSelectedSpan) ||
+                        (dragPreview.layerId === span.layerId &&
+                          span.startFrame === dragPreview.activeStartFrame));
+                    const layerName =
+                      layerNameById.get(span.layerId) ||
+                      t('Cel {index}', { index: span.celIndex });
+                    const startNum = span.startFrame + 1;
+                    const endNum = span.startFrame + span.duration;
+                    const frameRangeLabel =
+                      span.duration > 1 ? `F${startNum}–F${endNum}` : `F${startNum}`;
+                    const tooltip =
+                      span.duration > 1
+                        ? t('{name} · {range} ({count} frames) — Drag to rearrange, drag right edge to adjust frame count', {
+                            name: layerName,
+                            range: frameRangeLabel,
+                            count: span.duration,
+                          })
+                        : t('{name} · {range} (1 frame) — Drag to rearrange, drag right edge to adjust frame count', {
+                            name: layerName,
+                            range: frameRangeLabel,
+                          });
+
+                    return (
+                      <div
+                        key={`${span.layerId}-${span.startFrame}`}
+                        data-testid={`animation-cel-span-${span.startFrame}`}
+                        data-cel-layer-id={span.layerId}
+                        data-cel-start-frame={span.startFrame}
+                        data-cel-duration={span.duration}
+                        data-cel-selected={isSelectedSpan ? 'true' : 'false'}
+                        style={{
+                          left: `${(span.startFrame / displayTimeline.totalFrames) * 100}%`,
+                          width: `${(span.duration / displayTimeline.totalFrames) * 100}%`,
+                        }}
+                        onPointerDown={(e) => handleCelBodyPointerDown(e, span)}
+                        onDoubleClick={(e) => startCelRename(span.layerId, popupLeft(e.clientX))}
+                        onContextMenu={(e) => handleCelContextMenu(e, span)}
+                        title={tooltip}
+                        className={`group absolute top-1 bottom-1 z-10 select-none ${
+                          spanWidth >= 12 ? 'px-0.5' : ''
+                        } ${
+                          isDragSelectMode
+                            ? 'cursor-crosshair'
+                            : isBeingDragged
+                              ? 'z-20 cursor-grabbing'
+                              : 'cursor-grab'
+                        }`}
+                      >
+                        <div
+                          className={`relative w-full h-full rounded-ui-xs flex items-center justify-between overflow-hidden transition-colors border ${
+                            spanWidth >= 16 ? 'pl-1 pr-2' : ''
+                          } ${
+                            isCurrentSpan
+                              ? 'bg-ui-accent text-ui-accent-contrast border-transparent font-semibold shadow-sm'
+                              : isSelectedSpan
+                                ? 'bg-ui-accent-subtle text-ui-accent border-ui-accent font-medium shadow-sm'
+                                : 'bg-ui-control text-ui-primary hover:bg-ui-control-hover border-ui-default'
+                          } ${
+                            isSelectedSpan
+                              ? 'ring-2 ring-ui-accent ring-offset-1 ring-offset-ui-input'
+                              : ''
+                          } ${isBeingDragged ? 'ring-2 ring-ui-accent-border brightness-110' : ''}`}
+                        >
+                          {/* Subtle internal frame-boundary ticks for multi-frame held cels */}
+                          {span.duration > 1 && frameWidth >= 6 && (
+                            <div
+                              style={columnLines(span.duration, 'currentColor')}
+                              className={`absolute inset-x-0 top-1 bottom-1 pointer-events-none ${
+                                isCurrentSpan ? 'opacity-20' : 'opacity-10'
+                              }`}
+                            />
+                          )}
+
+                          {/* Drawing Label + Per-Cel Frame Count Badge (as much as fits) */}
+                          {spanWidth >= 16 && showName && (
+                            <div className="flex items-center gap-0.5 min-w-0 relative z-[1]">
+                              {!isNarrow && <GripVertical className="w-2.5 h-2.5 opacity-50 shrink-0" />}
+                              <span
+                                data-testid={`animation-cel-name-${span.startFrame}`}
+                                className="text-[9px] truncate leading-none"
+                              >
+                                {layerName}
+                              </span>
+                            </div>
+                          )}
+                          {spanWidth >= 16 && showCount && (
+                            <span
+                              data-testid={`animation-cel-frame-count-${span.startFrame}`}
+                              className={`relative z-[1] font-ui-mono tabular-nums text-[9px] leading-none ${
+                                showName
+                                  ? `shrink-0 ml-1 px-1 py-0.5 rounded-ui-xs ${
+                                      isCurrentSpan
+                                        ? 'bg-black/20 text-current'
+                                        : 'bg-ui-input text-ui-secondary border border-ui-subtle'
+                                    }`
+                                  : 'w-full text-center truncate'
+                              }`}
+                            >
+                              {span.duration}f
+                            </span>
+                          )}
+
+                          {/* Right-edge Resize Handle for adjusting this cel's frame count (or all selected cels together) */}
+                          {spanWidth >= 16 && (
+                            <div
+                              data-testid={`animation-cel-resize-handle-${span.startFrame}`}
+                              onDoubleClick={(e) => e.stopPropagation()}
+                              onPointerDown={(e) => handleCelResizePointerDown(e, span)}
+                              title={
+                                isMultiSelected && isSelectedSpan
+                                  ? t('Drag edge to adjust frame count of all {count} selected cels', {
+                                      count: selectedSpans.length,
+                                    })
+                                  : t('Drag edge to adjust frame count')
+                              }
+                              className={`absolute top-0 bottom-0 right-0 w-2 z-[2] cursor-ew-resize flex items-center justify-center ${
+                                isCurrentSpan
+                                  ? 'hover:bg-black/20'
+                                  : 'hover:bg-ui-accent/25'
+                              }`}
+                            >
+                              <div
+                                className={`w-[2px] h-3.5 rounded-full transition-opacity ${
+                                  isCurrentSpan
+                                    ? 'bg-current opacity-40 group-hover:opacity-90'
+                                    : 'bg-ui-muted opacity-40 group-hover:opacity-100'
+                                }`}
+                              />
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+
+                  {/* Live Marquee Drag-Selection Band */}
+                  {selectionMarquee && (() => {
+                    const lo = Math.min(selectionMarquee.startFrame, selectionMarquee.endFrame);
+                    const hi = Math.max(selectionMarquee.startFrame, selectionMarquee.endFrame);
+                    return (
+                      <div
+                        data-testid="animation-cel-marquee"
+                        className="absolute top-0.5 bottom-0.5 z-20 pointer-events-none rounded-ui-xs border border-ui-accent bg-ui-accent/20"
+                        style={{
+                          left: `${(lo / displayTimeline.totalFrames) * 100}%`,
+                          width: `${((hi - lo + 1) / displayTimeline.totalFrames) * 100}%`,
+                        }}
+                      />
+                    );
+                  })()}
+                </div>
+              </div>
+
+              {audioClips.length > 0 && (
+                <AudioTrackRows
+                  clips={audioClips}
+                  sources={audioSources}
+                  selectedId={selectedAudioId}
+                  fps={timeline.fps}
+                  totalFrames={displayTimeline.totalFrames}
+                  frameWidth={frameWidth}
+                  firstVisibleFrame={zoom.firstVisibleFrame}
+                  lastVisibleFrame={zoom.lastVisibleFrame}
+                  onSelect={selectAudioClip}
+                  onChange={changeAudioClip}
+                  onSeek={handleScrub}
+                />
+              )}
+
+              {/* Scrub Playhead Line */}
+              <div
+                className="absolute top-0 bottom-0 pointer-events-none z-30 transition-all duration-75 flex flex-col items-center"
+                style={{
+                  left: `${((displayTimeline.currentFrame + 0.5) / displayTimeline.totalFrames) * 100}%`,
+                  transform: 'translateX(-50%)',
+                }}
+              >
+                <div className="w-2.5 h-1.5 bg-ui-danger rounded-b" />
+                <div className="w-[1.5px] h-full bg-ui-danger" />
+              </div>
             </div>
           </div>
         </div>
@@ -1881,8 +2067,8 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
             data-testid="animation-cel-actions-menu"
             data-native-occluder="true"
             role="menu"
-            style={{ left: `${celActionsMenu.left ?? 12}px` }}
-            className="absolute bottom-[78px] w-56 bg-ui-elevated border border-ui-default rounded-ui-md py-1 shadow-ui-popover z-50 flex flex-col"
+            style={{ left: `${celActionsMenu.left ?? 12}px`, bottom: popupBottom }}
+            className="absolute w-56 bg-ui-elevated border border-ui-default rounded-ui-md py-1 shadow-ui-popover z-50 flex flex-col"
           >
             {renderCelActionsMenuItems()}
           </div>
@@ -1891,8 +2077,8 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
         {celRename && (
           <div
             data-native-occluder="true"
-            style={{ left: `${celRename.left}px` }}
-            className="absolute bottom-[78px] w-56 bg-ui-elevated border border-ui-default rounded-ui-md p-1.5 shadow-ui-popover z-50"
+            style={{ left: `${celRename.left}px`, bottom: popupBottom }}
+            className="absolute w-56 bg-ui-elevated border border-ui-default rounded-ui-md p-1.5 shadow-ui-popover z-50"
           >
             <input
               ref={celRenameInputRef}
@@ -1916,7 +2102,19 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
         {/* Cel Info, Frame Count & Rearrangement Bar (switches to Batch Frame Control when multiple cels are selected) */}
         <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-ui-muted px-1">
           <div className="flex items-center flex-wrap gap-2">
-            {isMultiSelected ? (
+            {selectedAudio ? (
+              <AudioClipControls
+                key={selectedAudio.id}
+                clip={selectedAudio}
+                fps={timeline.fps}
+                totalFrames={timeline.totalFrames}
+                onChange={changeAudioClip}
+                onFitTimeline={() =>
+                  applyTotalFrames(String(getFramesForAudioClip(selectedAudio, timeline.fps)))
+                }
+                onDelete={deleteSelectedAudio}
+              />
+            ) : isMultiSelected ? (
               <>
                 <span
                   data-testid="animation-multi-cel-badge"
@@ -2277,6 +2475,30 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
               <div>{t('Total Frames: {count}', { count: timeline.totalFrames })}</div>
               {exportFormat === 'mp4' && <div>{t('MP4 has no transparency: empty areas turn white')}</div>}
             </div>
+
+            {audioClips.some(isAudible) &&
+              (silentFormats.includes(exportFormat) ? (
+                <div className="text-[11px] text-ui-muted">
+                  {exportFormat === 'gif' || exportFormat === 'apng'
+                    ? t('This format has no sound')
+                    : t("This system can't add sound to this format")}
+                </div>
+              ) : (
+                <label className="flex items-center gap-2 text-[11px] text-ui-primary cursor-pointer">
+                  <input
+                    type="checkbox"
+                    data-testid="animation-export-include-audio"
+                    checked={includeAudio}
+                    disabled={isExporting}
+                    onChange={(e) => setIncludeAudio(e.target.checked)}
+                  />
+                  <span>
+                    {exportFormat === 'png-zip'
+                      ? t('Add the sound as audio.wav')
+                      : t('Include sound')}
+                  </span>
+                </label>
+              ))}
 
             {exportError && (
               <div

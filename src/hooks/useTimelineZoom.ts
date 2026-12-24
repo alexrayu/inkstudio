@@ -107,6 +107,9 @@ export function useTimelineZoom({ totalFrames, currentFrame, isPlaying }: UseTim
         const x = e.clientX - el.getBoundingClientRect().left;
         zoomBy(Math.exp(-e.deltaY * lines * 0.002), x);
       } else if (!e.shiftKey && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        // More sounds than fit: over their rows the wheel scrolls through them
+        const overflows = el.scrollHeight > el.clientHeight + 1;
+        if (overflows && (e.target as Element).closest?.('[data-testid="animation-audio-rows"]')) return;
         e.preventDefault();
         el.scrollLeft += e.deltaY * lines;
         syncView();

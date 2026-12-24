@@ -20,6 +20,7 @@ import {
   setCelSpanDuration,
   setFrameCel,
 } from '../animationEngine';
+import type { EncodedAudio } from '../audioEncoder';
 import { EncodedSample, writeMp4, writeWebm } from '../videoEncoder';
 
 const size = { width: 4, height: 4 };
@@ -70,6 +71,18 @@ describe('animation export', () => {
       ['frame_0005.png', 3],
     ]);
     expect(progress).toHaveBeenLastCalledWith(5, 5);
+  });
+
+  it('adds the sound to the PNG sequence as a 16-bit stereo WAV', async () => {
+    exportImage.mockImplementation(async () => new Uint8Array([1]));
+    const mono = new Float32Array([0, 0.5, -1, 2]);
+    const audio = { sampleRate: 48000, length: 4, numberOfChannels: 1, getChannelData: () => mono };
+    const blob = await exportAnimationToPngZip(heldTimeline(), [], size, undefined, null, audio);
+    const wav = unzipSync(new Uint8Array(await blob.arrayBuffer()))['audio.wav'];
+    const view = new DataView(wav.buffer, wav.byteOffset);
+    expect(wav.length).toBe(44 + 4 * 4);
+    expect([view.getUint16(22, true), view.getUint32(24, true), view.getUint32(40, true)]).toEqual([2, 48000, 16]);
+    expect([0, 1, 2, 3].map((i) => view.getInt16(44 + i * 4 + 2, true))).toEqual([0, 16384, -32767, 32767]);
   });
 
   it('fails instead of exporting blank frames when a frame cannot be rendered', async () => {
@@ -128,6 +141,43 @@ describe('video containers', () => {
     // 5 frames at 12 fps
     expect(view.getUint32(box('mdhd') + 16) / view.getUint32(box('mdhd') + 12)).toBeCloseTo(5 / 12);
     expect(view.getUint32(box('mdat') - 8)).toBe(file.length - (box('mdat') - 8));
+  });
+
+  /** 30 packets of 1024 samples: 0.64 s of sound for 5 frames at 8 fps */
+  const audio: EncodedAudio = {
+    sampleRate: 48000,
+    channels: 2,
+    description: new Uint8Array([17, 144]),
+    priming: 720,
+    length: 30000,
+    samplesPerPacket: 1024,
+    packets: Array.from({ length: 30 }, (_, i) => new Uint8Array([100 + i, 7])),
+  };
+
+  it('writes the MP4 sound as a second track that skips the encoder delay', async () => {
+    const track = { width: 4, height: 2, fps: 8, avcC: new Uint8Array([1, 100, 0, 40]) };
+    const file = await concat(writeMp4(track, samples, audio));
+    const view = new DataView(file.buffer);
+    const soundTrack = indexOf(file, chars('soun')) - 200;
+    const box = (type: string) => indexOf(file, chars(type), soundTrack) + 4;
+
+    expect(file[view.getUint32(box('stco') + 8)]).toBe(100);
+    expect(view.getUint32(box('stsz') + 8)).toBe(30);
+    // Edit list: as long as the video, from sample 720 on
+    expect([view.getUint32(box('elst') + 8), view.getUint32(box('elst') + 12)]).toEqual([5000, 720]);
+    expect(view.getUint32(box('mdat') - 8)).toBe(file.length - (box('mdat') - 8));
+  });
+
+  it('puts every WebM sound packet into the cluster of its time', async () => {
+    const track = { width: 4, height: 2, fps: 8, codecId: 'V_VP9' as const };
+    const file = await concat(writeWebm(track, samples, audio));
+    const second = indexOf(file, [0x1f, 0x43, 0xb6, 0x75], indexOf(file, [0x1f, 0x43, 0xb6, 0x75]) + 4);
+    const position = (packet: number) => indexOf(file, [0x80, 100 + packet, 7]);
+    const positions = audio.packets.map((_, i) => position(i));
+    expect(positions.every((p, i) => p > 0 && (i === 0 || p > positions[i - 1]))).toBe(true);
+    // The second keyframe is at 375 ms; packet 17 plays at 363 ms, packet 18 at 384 ms
+    expect(position(17)).toBeLessThan(second);
+    expect(position(18)).toBeGreaterThan(second);
   });
 
   it('points the WebM cues at the clusters and marks alpha only when there is some', async () => {

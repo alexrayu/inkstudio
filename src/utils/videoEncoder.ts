@@ -7,6 +7,7 @@
  */
 
 import { t } from '../i18n';
+import { EncodedAudio, PcmAudio, encodeAudio, isAudioExportSupported } from './audioEncoder';
 
 export type VideoContainer = 'webm' | 'mp4';
 
@@ -23,6 +24,8 @@ export interface EncodeVideoOptions {
   frameCount: number;
   /** Return the same object for a repeated frame to skip converting its pixels again. */
   getFrame: (index: number) => Promise<VideoFrameImage>;
+  /** Sound as long as the video */
+  audio?: PcmAudio | null;
   onProgress?: (current: number, total: number) => void;
 }
 
@@ -100,9 +103,27 @@ function ebml(id: number, ...content: Bytes[]): Bytes[] {
   return [...ebmlTag(id, byteLength(content)), ...content];
 }
 
+function webmAudioTrack(audio: EncodedAudio): Bytes[] {
+  const rate = new Uint8Array(8);
+  new DataView(rate.buffer).setFloat64(0, audio.sampleRate);
+  return ebml(
+    0xae,
+    ...ebml(0xd7, ebmlUint(2)),
+    ...ebml(0x73c5, ebmlUint(2)),
+    ...ebml(0x9c, ebmlUint(0)),
+    ...ebml(0x83, ebmlUint(2)),
+    ...ebml(0x86, ascii('A_OPUS')),
+    ...ebml(0x56aa, ebmlUint(Math.round((audio.priming * 1e9) / audio.sampleRate))),
+    ...ebml(0x56bb, ebmlUint(80_000_000)), // Opus needs 80 ms to settle after seeking
+    ...ebml(0x63a2, audio.description),
+    ...ebml(0xe1, ...ebml(0xb5, rate), ...ebml(0x9f, ebmlUint(audio.channels)))
+  );
+}
+
 export function writeWebm(
   track: VideoTrackInfo & { codecId: 'V_VP9' | 'V_VP8' },
-  samples: readonly EncodedSample[]
+  samples: readonly EncodedSample[],
+  audio?: EncodedAudio | null
 ): Bytes[] {
   const { width, height, fps } = track;
   const hasAlpha = samples.some((s) => s.alpha);
@@ -142,22 +163,38 @@ export function writeWebm(
           ...ebml(0x55bb, ebmlUint(BT709_CODE))
         )
       )
-    )
+    ),
+    ...(audio ? webmAudioTrack(audio) : [])
   );
+  const audioTimeMs = (packet: number) =>
+    audio ? Math.round((packet * audio.samplesPerPacket * 1000) / audio.sampleRate) : Infinity;
 
   // Each keyframe starts a cluster, which keeps block offsets far below their 16-bit limit
   const clusters: Array<{ time: number; parts: Bytes[] }> = [];
   let index = 0;
+  let packet = 0;
   while (index < samples.length) {
     const start = index;
     const clusterTime = timeMs(start);
     const blocks: Bytes[] = [];
+    const blockHeader = (trackNumber: number, time: number, flags: number): Bytes => {
+      const header = new Uint8Array(4);
+      header[0] = 0x80 | trackNumber;
+      new DataView(header.buffer).setInt16(1, time - clusterTime);
+      header[3] = flags;
+      return header;
+    };
+    const writeAudioBefore = (time: number) => {
+      while (audio && packet < audio.packets.length && audioTimeMs(packet) < time) {
+        blocks.push(
+          ...ebml(0xa3, blockHeader(2, audioTimeMs(packet), 0x80), audio.packets[packet])
+        );
+        packet += 1;
+      }
+    };
     do {
       const { data, alpha, key } = samples[index];
       const time = timeMs(index);
-      const header = new Uint8Array(4);
-      header[0] = 0x81; // track 1
-      new DataView(header.buffer).setInt16(1, time - clusterTime);
       const references: Bytes[] = [];
       if (!key) {
         const previous = new Uint8Array(2);
@@ -167,7 +204,7 @@ export function writeWebm(
       blocks.push(
         ...ebml(
           0xa0,
-          ...ebml(0xa1, header, data),
+          ...ebml(0xa1, blockHeader(1, time, 0), data),
           ...(alpha
             ? ebml(0x75a1, ...ebml(0xa6, ...ebml(0xee, ebmlUint(1)), ...ebml(0xa5, alpha)))
             : []),
@@ -176,6 +213,7 @@ export function writeWebm(
         )
       );
       index += 1;
+      writeAudioBefore(index < samples.length ? timeMs(index) : Infinity);
     } while (index < samples.length && !samples[index].key);
     clusters.push({
       time: clusterTime,
@@ -242,10 +280,60 @@ function box(type: string, ...content: Bytes[]): Bytes[] {
 }
 
 const UNITY_MATRIX = [0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000];
+/** Length of the alternating pieces of picture and sound in the file */
+const MP4_CHUNK_SEC = 1;
+
+interface Mp4Track {
+  timescale: number;
+  sampleTicks: number;
+  samples: readonly Bytes[];
+  /** Position of the first real sample; earlier ones are encoder padding */
+  mediaStart: number;
+  handler: 'vide' | 'soun';
+  mediaHeader: Bytes[];
+  sampleEntry: Bytes[];
+  keyframes?: number[];
+  width: number;
+  height: number;
+}
+
+function aacSampleEntry(audio: EncodedAudio): Bytes[] {
+  const descriptor = (tag: number, ...content: Bytes[]): Bytes[] => [
+    Uint8Array.of(tag, 0x80, 0x80, 0x80, byteLength(content)),
+    ...content,
+  ];
+  const bytes = audio.packets.reduce((sum, p) => sum + p.length, 0);
+  const seconds = (audio.packets.length * audio.samplesPerPacket) / audio.sampleRate;
+  const bitrate = Math.round((bytes * 8) / seconds);
+  return box(
+    'mp4a',
+    new Uint8Array(6),
+    u16(1),
+    new Uint8Array(8),
+    u16(audio.channels, 16, 0, 0),
+    u32(audio.sampleRate * 0x10000),
+    ...box(
+      'esds',
+      u32(0),
+      ...descriptor(
+        3,
+        Uint8Array.of(0, 0, 0),
+        ...descriptor(
+          4,
+          Uint8Array.of(0x40, 0x15, 0, 0, 0), // AAC, audio stream
+          u32(bitrate, bitrate),
+          ...descriptor(5, audio.description)
+        ),
+        ...descriptor(6, Uint8Array.of(2))
+      )
+    )
+  );
+}
 
 export function writeMp4(
   track: VideoTrackInfo & { avcC: Bytes },
-  samples: readonly EncodedSample[]
+  samples: readonly EncodedSample[],
+  audio?: EncodedAudio | null
 ): Bytes[] {
   const { width, height, fps } = track;
   const frameTicks = 1000;
@@ -265,7 +353,100 @@ export function writeMp4(
     ...box('avcC', track.avcC),
     ...box('colr', ascii('nclx'), u16(BT709_CODE, BT709_CODE, BT709_CODE), new Uint8Array(1))
   );
-  const keyframes = samples.flatMap((s, i) => (s.key ? [i + 1] : []));
+  const tracks: Mp4Track[] = [
+    {
+      timescale,
+      sampleTicks: frameTicks,
+      samples: samples.map((s) => s.data),
+      mediaStart: 0,
+      handler: 'vide',
+      mediaHeader: box('vmhd', u32(1, 0, 0)),
+      sampleEntry,
+      keyframes: samples.flatMap((s, i) => (s.key ? [i + 1] : [])),
+      width,
+      height,
+    },
+  ];
+  if (audio) {
+    tracks.push({
+      timescale: audio.sampleRate,
+      sampleTicks: audio.samplesPerPacket,
+      samples: audio.packets,
+      mediaStart: audio.priming,
+      handler: 'soun',
+      mediaHeader: box('smhd', u32(0, 0)),
+      sampleEntry: aacSampleEntry(audio),
+      width: 0,
+      height: 0,
+    });
+  }
+
+  // Picture and sound alternate, so a player doesn't have to jump between two ends of the file
+  const media: Bytes[] = [];
+  const chunks = tracks.map(() => [] as Array<{ offset: number; count: number }>);
+  const written = tracks.map(() => 0);
+  let mediaLength = 0;
+  for (let second = MP4_CHUNK_SEC; written.some((n, i) => n < tracks[i].samples.length); second += MP4_CHUNK_SEC) {
+    tracks.forEach((tr, i) => {
+      const from = written[i];
+      const to = Math.min(tr.samples.length, Math.ceil((second * tr.timescale) / tr.sampleTicks));
+      if (to <= from) return;
+      chunks[i].push({ offset: mediaLength, count: to - from });
+      for (let s = from; s < to; s++) {
+        media.push(tr.samples[s]);
+        mediaLength += tr.samples[s].length;
+      }
+      written[i] = to;
+    });
+  }
+
+  const writeTrack = (tr: Mp4Track, index: number, mediaOffset: number): Bytes[] => {
+    const mediaDuration = tr.samples.length * tr.sampleTicks;
+    // Runs of chunks with the same number of samples
+    const runs = chunks[index].flatMap(({ count }, i, all) =>
+      i === 0 || count !== all[i - 1].count ? [i + 1, count, 1] : []
+    );
+    return box(
+      'trak',
+      ...box(
+        'tkhd',
+        u32(3, 0, 0, index + 1, 0, duration, 0, 0),
+        u16(0, 0, tr.handler === 'soun' ? 0x100 : 0, 0),
+        u32(...UNITY_MATRIX, tr.width * 0x10000, tr.height * 0x10000)
+      ),
+      ...(tr.handler === 'soun'
+        ? box('edts', ...box('elst', u32(0, 1, duration, tr.mediaStart, 0x10000)))
+        : []),
+      ...box(
+        'mdia',
+        ...box('mdhd', u32(0, 0, 0, tr.timescale, mediaDuration), u16(0x55c4, 0)),
+        ...box(
+          'hdlr',
+          u32(0, 0),
+          ascii(tr.handler),
+          u32(0, 0, 0),
+          ascii(tr.handler === 'soun' ? 'SoundHandler\0' : 'VideoHandler\0')
+        ),
+        ...box(
+          'minf',
+          ...tr.mediaHeader,
+          ...box('dinf', ...box('dref', u32(0, 1), ...box('url ', u32(1)))),
+          ...box(
+            'stbl',
+            ...box('stsd', u32(0, 1), ...tr.sampleEntry),
+            ...box('stts', u32(0, 1, tr.samples.length, tr.sampleTicks)),
+            ...(tr.keyframes ? box('stss', u32(0, tr.keyframes.length, ...tr.keyframes)) : []),
+            ...box('stsc', u32(0, runs.length / 3, ...runs)),
+            ...box('stsz', u32(0, 0, tr.samples.length, ...tr.samples.map((s) => s.length))),
+            ...box(
+              'stco',
+              u32(0, chunks[index].length, ...chunks[index].map((c) => mediaOffset + c.offset))
+            )
+          )
+        )
+      )
+    );
+  };
 
   const writeMoov = (mediaOffset: number): Bytes[] =>
     box(
@@ -274,48 +455,20 @@ export function writeMp4(
         'mvhd',
         u32(0, 0, 0, timescale, duration, 0x10000),
         u16(0x100, 0),
-        u32(0, 0, ...UNITY_MATRIX, 0, 0, 0, 0, 0, 0, 2)
+        u32(0, 0, ...UNITY_MATRIX, 0, 0, 0, 0, 0, 0, tracks.length + 1)
       ),
-      ...box(
-        'trak',
-        ...box(
-          'tkhd',
-          u32(3, 0, 0, 1, 0, duration, 0, 0),
-          u16(0, 0, 0, 0),
-          u32(...UNITY_MATRIX, width * 0x10000, height * 0x10000)
-        ),
-        ...box(
-          'mdia',
-          ...box('mdhd', u32(0, 0, 0, timescale, duration), u16(0x55c4, 0)),
-          ...box('hdlr', u32(0, 0), ascii('vide'), u32(0, 0, 0), ascii('VideoHandler\0')),
-          ...box(
-            'minf',
-            ...box('vmhd', u32(1, 0, 0)),
-            ...box('dinf', ...box('dref', u32(0, 1), ...box('url ', u32(1)))),
-            ...box(
-              'stbl',
-              ...box('stsd', u32(0, 1), ...sampleEntry),
-              ...box('stts', u32(0, 1, samples.length, frameTicks)),
-              ...box('stss', u32(0, keyframes.length, ...keyframes)),
-              ...box('stsc', u32(0, 1, 1, samples.length, 1)),
-              ...box('stsz', u32(0, 0, samples.length, ...samples.map((s) => s.data.length))),
-              ...box('stco', u32(0, 1, mediaOffset))
-            )
-          )
-        )
-      )
+      ...tracks.flatMap((tr, i) => writeTrack(tr, i, mediaOffset))
     );
 
   const ftyp = box('ftyp', ascii('isom'), u32(0x200), ascii('isomiso2avc1mp41'));
   const moovLength = byteLength(writeMoov(0));
-  const media = samples.map((s) => s.data);
+  // Long videos have too many parts to pass as arguments
   return [
-    ...ftyp,
-    ...writeMoov(byteLength(ftyp) + moovLength + 8),
-    u32(8 + byteLength(media)),
-    ascii('mdat'),
-    ...media,
-  ];
+    ftyp,
+    writeMoov(byteLength(ftyp) + moovLength + 8),
+    [u32(8 + mediaLength), ascii('mdat')],
+    media,
+  ].flat();
 }
 
 // ---------------------------------------------------------------------------
@@ -362,10 +515,14 @@ function pickRecorderMimeType(container: VideoContainer): string | null {
   return candidates.find((m) => MediaRecorder.isTypeSupported(m)) ?? null;
 }
 
-/** Whether this system has an encoder for the format. */
-export async function isVideoExportSupported(container: VideoContainer): Promise<boolean> {
-  if (await pickEncoderConfig(container, 1280, 720, 24)) return true;
-  return pickRecorderMimeType(container) !== null;
+/** What this system can write in the format. Real-time recording has no sound. */
+export async function getVideoExportSupport(
+  container: VideoContainer
+): Promise<{ video: boolean; audio: boolean }> {
+  if (await pickEncoderConfig(container, 1280, 720, 24)) {
+    return { video: true, audio: await isAudioExportSupported(container) };
+  }
+  return { video: pickRecorderMimeType(container) !== null, audio: false };
 }
 
 /** Video codecs store color at half resolution, so both sides must be even. */
@@ -511,6 +668,8 @@ async function encodeWithWebCodecs(
     duration: Math.round(1e6 / fps),
   });
 
+  // First, so that a sound problem shows up before minutes of rendering
+  const audio = options.audio ? await encodeAudio(options.audio, container) : null;
   const color = new StreamEncoder(config);
   let alpha: StreamEncoder | null = null;
   try {
@@ -556,9 +715,13 @@ async function encodeWithWebCodecs(
       const avcC = ArrayBuffer.isView(description)
         ? new Uint8Array(description.buffer, description.byteOffset, description.byteLength)
         : new Uint8Array(description);
-      parts = writeMp4({ ...track, avcC: avcC.slice() }, samples);
+      parts = writeMp4({ ...track, avcC: avcC.slice() }, samples, audio);
     } else {
-      parts = writeWebm({ ...track, codecId: config.codec === 'vp8' ? 'V_VP8' : 'V_VP9' }, samples);
+      parts = writeWebm(
+        { ...track, codecId: config.codec === 'vp8' ? 'V_VP8' : 'V_VP9' },
+        samples,
+        audio
+      );
     }
     return new Blob(parts, { type: MIME_TYPES[container] });
   } finally {
@@ -626,6 +789,9 @@ export async function encodeVideo(options: EncodeVideoOptions): Promise<Blob> {
   if (config) return encodeWithWebCodecs(options, config, firstFrame);
 
   const mimeType = pickRecorderMimeType(options.container);
+  if (mimeType && options.audio) {
+    throw new Error(t('This system can\'t add sound to this format'));
+  }
   if (mimeType) return encodeWithMediaRecorder(options, mimeType, firstFrame, size);
 
   throw new Error(t('This system has no encoder for this video format. Try another one.'));

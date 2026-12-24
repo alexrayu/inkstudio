@@ -88,6 +88,7 @@ import {
 import { extractFilenameFromPath, getExtensionLower } from '../utils/fileDropImport';
 import {
   isDisabledAnimationTimelineMarker,
+  parkLoadedAnimationTimeline,
   recoverAnimationTimelineFromCelLayers,
   sanitizeLoadedAnimationTimeline,
 } from '../utils/animationEngine';
@@ -1115,6 +1116,7 @@ export function useDocumentLifecycle({
         const resolvedSourcePath = realDiskPath;
         const safeCanvasTexture = sanitizeCanvasTextureSettings(doc.canvasTexture);
         let resolvedAnimationTimeline = sanitizeLoadedAnimationTimeline(doc.animationTimeline);
+        parkLoadedAnimationTimeline(newDocId, doc.animationTimeline);
         // Rebuild a lost timeline from cel layers, unless the file says it was turned off.
         const recoveredOrphanedTimeline =
           !resolvedAnimationTimeline &&
@@ -1481,6 +1483,7 @@ export function useDocumentLifecycle({
         const restoredPersp = (restoredMeta.perspectiveRuler as any) ?? null;
         const restoredStraight = (restoredMeta.straightRuler as any) ?? null;
         let restoredAnim = sanitizeLoadedAnimationTimeline(restoredMeta.animationTimeline as any);
+        parkLoadedAnimationTimeline(session.session_id, restoredMeta.animationTimeline);
         if (
           !restoredAnim &&
           !isDisabledAnimationTimelineMarker(restoredMeta.animationTimeline) &&

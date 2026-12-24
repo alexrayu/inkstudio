@@ -1515,6 +1515,18 @@ export async function registerNativeToneTexture(
   }
 }
 
+/** Stores a sound file for the animation timeline and returns its `audio:<sha-256>` id. */
+export async function storeNativeAudioSource(bytes: Uint8Array): Promise<string> {
+  const invoke = await getTauriInvoke();
+  return invoke<string>('native_audio_source_put', bytes);
+}
+
+/** Original bytes of a timeline sound, or `null` when this computer doesn't have the file. */
+export async function readNativeAudioSource(id: string): Promise<ArrayBuffer | null> {
+  const bytes = await invokeNative<ArrayBuffer>('native_audio_source_get', { id });
+  return bytes.byteLength > 0 ? bytes : null;
+}
+
 /** True when the engine already holds a user tone texture (e.g. restored from an opened `.ink`). */
 export async function hasNativeToneTexture(id: string): Promise<boolean> {
   if (registeredToneTextureIds.has(id)) return true;

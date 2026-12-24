@@ -12,6 +12,8 @@ import {
   flattenNativeDocument,
 } from './nativeEngineBridge';
 import { encodeVideo, evenVideoSize, VideoContainer } from './videoEncoder';
+import { PcmAudio, writeWav } from './audioEncoder';
+import { sanitizeAudioClips } from './animationAudioClips';
 
 /** Every drawing is a layer, so memory runs out long before a higher limit would be useful. */
 export const MAX_ANIMATION_FRAMES = 3600;
@@ -140,10 +142,17 @@ function createDefaultOnionSkin(): OnionSkinSettings {
  * timeline is off. It keeps a valid (empty) timeline shape so older app versions that do not know
  * the `disabled` flag still open the file without errors.
  */
-export type DisabledAnimationTimelineMarker = AnimationTimeline & { disabled: true };
+export type DisabledAnimationTimelineMarker = AnimationTimeline & {
+  disabled: true;
+  /** What to bring back when the timeline is turned on again */
+  parked?: AnimationTimeline;
+};
 
-export function createDisabledAnimationTimelineMarker(): DisabledAnimationTimelineMarker {
+export function createDisabledAnimationTimelineMarker(
+  parked?: AnimationTimeline | null
+): DisabledAnimationTimelineMarker {
   return {
+    ...(parked ? { parked: { ...parked, isPlaying: false } } : {}),
     fps: 12,
     totalFrames: 24,
     currentFrame: 0,
@@ -161,6 +170,47 @@ export function isDisabledAnimationTimelineMarker(raw: unknown): boolean {
     typeof raw === 'object' &&
     (raw as { disabled?: unknown }).disabled === true
   );
+}
+
+/** Timelines that were turned off, by document, with their cel lengths and sounds. */
+const parkedTimelines = new Map<string, AnimationTimeline>();
+
+export function parkAnimationTimeline(docId: string, timeline: AnimationTimeline): void {
+  parkedTimelines.set(docId, timeline);
+}
+
+export function getParkedAnimationTimeline(docId: string): AnimationTimeline | null {
+  return parkedTimelines.get(docId) ?? null;
+}
+
+/** Remembers the timeline of a just opened document that was saved with the timeline off. */
+export function parkLoadedAnimationTimeline(docId: string, raw: unknown): void {
+  if (!isDisabledAnimationTimelineMarker(raw)) return;
+  const parked = sanitizeLoadedAnimationTimeline((raw as DisabledAnimationTimelineMarker).parked);
+  if (parked) parkAnimationTimeline(docId, parked);
+}
+
+/**
+ * Turns the timeline back on as it was. `fallback` is the one rebuilt from the layers; it is used
+ * when nothing was remembered, and for drawings added or removed in the meantime.
+ */
+export function restoreParkedAnimationTimeline(
+  docId: string | null,
+  fallback: AnimationTimeline,
+  layers: ReadonlyArray<{ id: string }>
+): AnimationTimeline {
+  const parked = docId ? parkedTimelines.get(docId) : undefined;
+  if (!parked) return fallback;
+  const layerIds = new Set(layers.map((l) => l.id));
+  const cels: Record<number, string> = {};
+  for (const [frame, layerId] of Object.entries(parked.cels)) {
+    if (layerIds.has(layerId)) cels[Number(frame)] = layerId;
+  }
+  return {
+    ...parked,
+    cels: Object.keys(cels).length > 0 ? cels : fallback.cels,
+    isPlaying: false,
+  };
 }
 
 /**
@@ -209,11 +259,13 @@ export function sanitizeLoadedAnimationTimeline(
         }
       : baseOnion;
 
+  const audioClips = sanitizeAudioClips(raw.audioClips);
   return {
     fps,
     totalFrames,
     currentFrame,
     cels,
+    ...(audioClips ? { audioClips } : {}),
     onionSkin,
     isPlaying: false,
     loop: raw.loop !== false,
@@ -1328,7 +1380,8 @@ export async function exportAnimationToPngZip(
   _layers: LayerItem[],
   _dimensions: { width: number; height: number },
   onProgress?: (current: number, total: number) => void,
-  docId?: string | null
+  docId?: string | null,
+  audio?: PcmAudio | null
 ): Promise<Blob> {
   const total = timeline.totalFrames;
   const parts: Blob[] = [];
@@ -1350,17 +1403,21 @@ export async function exportAnimationToPngZip(
     })
   );
 
-  for (let f = 0; f < total; f++) {
-    onProgress?.(f + 1, total);
-    const pngBytes = await getFrame(f);
-    const file = new ZipPassThrough(`frame_${String(f + 1).padStart(4, '0')}.png`);
+  const addFile = (name: string, bytes: Uint8Array) => {
+    const file = new ZipPassThrough(name);
     zip.add(file);
-    file.push(pngBytes, true);
+    file.push(bytes, true);
     if (zipError) throw zipError;
     if (size > ZIP_MAX_BYTES) {
       throw new Error(t('The PNG sequence is larger than 4 GB. Export fewer frames at a time.'));
     }
+  };
+
+  for (let f = 0; f < total; f++) {
+    onProgress?.(f + 1, total);
+    addFile(`frame_${String(f + 1).padStart(4, '0')}.png`, await getFrame(f));
   }
+  if (audio) addFile('audio.wav', writeWav(audio));
   zip.end();
   if (zipError) throw zipError;
 
@@ -1376,10 +1433,12 @@ export async function exportAnimationToVideo(
   _dimensions: { width: number; height: number },
   onProgress?: (current: number, total: number) => void,
   docId?: string | null,
-  container: VideoContainer = 'webm'
+  container: VideoContainer = 'webm',
+  audio?: PcmAudio | null
 ): Promise<Blob> {
   return encodeVideo({
     container,
+    audio,
     fps: Math.max(1, Math.round(timeline.fps) || 12),
     frameCount: timeline.totalFrames,
     onProgress,

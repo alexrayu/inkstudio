@@ -736,11 +736,28 @@ export interface OnionSkinSettings {
   opacity: number;
 }
 
+/** A sound on the animation timeline. The file itself is kept by `services/animationAudio`. */
+export interface AnimationAudioClip {
+  id: string;
+  /** `audio:<hash>` of the original file, embedded into the `.ink` project */
+  sourceId: string;
+  name: string;
+  startFrame: number;
+  /** Seconds skipped at the beginning of the file */
+  trimStart: number;
+  /** Seconds played */
+  duration: number;
+  /** 1 is the original loudness, up to 2 */
+  volume: number;
+  muted?: boolean;
+}
+
 export interface AnimationTimeline {
   fps: number;
   totalFrames: number;
   currentFrame: number;
   cels: Record<number, string>; // Mapping frame index to layer ID
+  audioClips?: AnimationAudioClip[];
   onionSkin: OnionSkinSettings;
   isPlaying?: boolean;
   loop?: boolean;

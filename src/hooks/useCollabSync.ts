@@ -73,6 +73,7 @@ import {
 } from '../utils/collabEditGuard';
 import { routeCollabLocalPixels } from '../utils/collabLocalPixelsRouter';
 import { runLayerTreeDiffStep } from '../utils/collabLayerTreeDiff';
+import { parkAnimationTimeline } from '../utils/animationEngine';
 import {
   LayerTreeFlushOptions,
   LayerTreeFlushResult,
@@ -915,7 +916,13 @@ export function useCollabSync({
   }, []);
 
   const handleRemoteAnimationSync = useCallback((timeline: AnimationTimeline | null) => {
-    const normalized = normalizeAnimForSync(timeline, null);
+    let normalized = normalizeAnimForSync(timeline, null);
+    // App versions without sound send no list at all; that must not delete the sounds here
+    const { animationTimeline: local, activeDocumentId: localDocId } = useDocumentStore.getState();
+    if (normalized && !normalized.audioClips && local?.audioClips) {
+      normalized = { ...normalized, audioClips: local.audioClips };
+    }
+    if (!normalized && local && localDocId) parkAnimationTimeline(localDocId, local);
     lastSyncedAnimationRef.current = normalized;
     documentStoreActions.setAnimationTimeline(normalized);
     const activeDocId = useDocumentStore.getState().activeDocumentId;

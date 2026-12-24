@@ -906,6 +906,70 @@ describe('AnimationTimeline UI — Cel Rearrangement & Individual Frame Counts',
     expect(getLatest().totalFrames).toBe(121);
   });
 
+  it('moves a sound by whole frames, cancels on Escape and deletes the selected one', async () => {
+    const clip = { sourceId: 'audio:missing', trimStart: 0, duration: 1, volume: 1 };
+    const initial: TimelineData = {
+      ...createDefaultAnimationTimeline(),
+      totalFrames: 32,
+      audioClips: [
+        { ...clip, id: 'voice', name: 'Voice', startFrame: 4 },
+        { ...clip, id: 'steps', name: 'Steps', startFrame: 0 },
+      ],
+    };
+    let commits = 0;
+    const { Harness, getLatest } = createHarness(initial, () => commits++);
+    await mount(<Harness />);
+    // The track is 960 px wide: 30 px per frame
+    const press = (testId: string, clientX: number) =>
+      act(() => {
+        invokeReactProp(dom.container.findByTestId(testId), 'onPointerDown', {
+          button: 0,
+          clientX,
+          preventDefault: () => {},
+          stopPropagation: () => {},
+        });
+      });
+    const send = (type: string, init: Record<string, unknown> = {}) =>
+      act(() => {
+        dom.window.dispatchEvent({
+          type,
+          target: null,
+          preventDefault: () => {},
+          stopPropagation: () => {},
+          ...init,
+        });
+      });
+    const starts = () => getLatest().audioClips!.map((c) => c.startFrame);
+
+    press('animation-audio-clip-voice', 130);
+    send('pointermove', { clientX: 130 + 3 * 30 });
+    expect(starts()).toEqual([4, 0]);
+    send('pointerup');
+    expect(starts()).toEqual([7, 0]);
+
+    // The volume is saved once, when the slider is released
+    const volume = () => dom.container.findByTestId('animation-audio-volume');
+    const commitsBefore = commits;
+    for (const value of ['0.8', '0.6']) {
+      act(() => invokeReactProp(volume(), 'onChange', { target: { value } }));
+    }
+    expect(commits).toBe(commitsBefore);
+    act(() => invokeReactProp(volume(), 'onPointerUp'));
+    expect([commits, getLatest().audioClips![0].volume]).toEqual([commitsBefore + 1, 0.6]);
+
+    press('animation-audio-clip-voice', 220);
+    send('pointermove', { clientX: 400 });
+    send('keydown', { key: 'Escape' });
+    expect(starts()).toEqual([7, 0]);
+
+    press('animation-audio-clip-voice', 220);
+    send('pointerup');
+    send('keydown', { key: 'Delete' });
+    expect(getLatest().audioClips!.map((c) => c.id)).toEqual(['steps']);
+    send('keydown', { key: 'Delete' });
+    expect(getLatest().audioClips).toHaveLength(1);
+  });
+
   it('switches automatic cels off from the Add Cel menu', async () => {
     const before = useUiStore.getState().appSettings;
     const { Harness } = createHarness(createDefaultAnimationTimeline());

@@ -2,6 +2,7 @@
 //! preview encoding, software tile compositor (for thumbnails/previews/timelapse/merges),
 //! and in-process crash recovery WAL/checkpoint codecs.
 
+pub mod audio_sources;
 pub mod compositor_cpu;
 pub mod image_codec;
 pub mod ink_format;

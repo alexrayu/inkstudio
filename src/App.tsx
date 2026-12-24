@@ -17,6 +17,9 @@ import {
   applyCelInsertAction,
   createDefaultAnimationTimeline,
   createDisabledAnimationTimelineMarker,
+  getParkedAnimationTimeline,
+  parkAnimationTimeline,
+  restoreParkedAnimationTimeline,
   getCelSpanAtFrame,
   insertCelAtPlayhead,
   removeCelSpanAtFrame,
@@ -119,6 +122,9 @@ function analyzeAnimationTimelineDiff(
   // Playback only moves the playhead: the same objects need no deep comparison
   if (before.cels !== after.cels && JSON.stringify(before.cels) !== JSON.stringify(after.cels)) {
     return { changed: true, label: t('Update Animation Cels') };
+  }
+  if (before.audioClips !== after.audioClips) {
+    return { changed: true, label: t('Update Animation Sound') };
   }
   if (
     before.fps !== after.fps ||
@@ -250,6 +256,7 @@ export function App() {
           timeline !== null &&
           synced.timeline !== null &&
           synced.timeline.cels === timeline.cels &&
+          synced.timeline.audioClips === timeline.audioClips &&
           synced.timeline.onionSkin === timeline.onionSkin &&
           synced.timeline.fps === timeline.fps &&
           synced.timeline.totalFrames === timeline.totalFrames &&
@@ -257,13 +264,14 @@ export function App() {
         if (isNativeCanvasActive() && !onlyPlayheadMoved) {
           const persistable = timeline
             ? { ...timeline, isPlaying: false }
-            : createDisabledAnimationTimelineMarker();
+            : createDisabledAnimationTimelineMarker(getParkedAnimationTimeline(docId));
           const sig = timeline
             ? JSON.stringify({
                 fps: persistable.fps,
                 totalFrames: persistable.totalFrames,
                 loop: persistable.loop,
                 cels: persistable.cels,
+                audioClips: persistable.audioClips,
                 onionSkin: persistable.onionSkin,
               })
             : 'disabled';
@@ -278,8 +286,14 @@ export function App() {
   );
 
   const handleUpdateAnimationTimeline = useCallback(
-    (timeline: AnimationTimeline | null) => {
+    (nextTimeline: AnimationTimeline | null) => {
       const beforeTl = activeAnimationTimeline ?? null;
+      let timeline = nextTimeline;
+      if (activeDocumentId && !beforeTl && nextTimeline) {
+        timeline = restoreParkedAnimationTimeline(activeDocumentId, nextTimeline, layerMgr.layers);
+      } else if (activeDocumentId && beforeTl && !nextTimeline) {
+        parkAnimationTimeline(activeDocumentId, beforeTl);
+      }
       const diff = analyzeAnimationTimelineDiff(beforeTl, timeline);
       applyAnimationTimelineState(timeline, diff.changed);
       if (diff.changed) {
@@ -304,7 +318,13 @@ export function App() {
         );
       }
     },
-    [activeAnimationTimeline, applyAnimationTimelineState, layerMgr.activeLayerId]
+    [
+      activeAnimationTimeline,
+      activeDocumentId,
+      applyAnimationTimelineState,
+      layerMgr.activeLayerId,
+      layerMgr.layers,
+    ]
   );
 
   const handleAddAnimationCel = useCallback(
@@ -312,7 +332,13 @@ export function App() {
       const beforeLayers = layerMgr.layersRef.current;
       const beforeActiveLayerId = layerMgr.activeLayerId;
       const beforeTl = activeAnimationTimeline ?? null;
-      const baseTl = beforeTl || createDefaultAnimationTimeline(beforeLayers);
+      const baseTl =
+        beforeTl ||
+        restoreParkedAnimationTimeline(
+          useDocumentStore.getState().activeDocumentId,
+          createDefaultAnimationTimeline(beforeLayers),
+          beforeLayers
+        );
       const validLayerIds = new Set(beforeLayers.map((l) => l.id));
 
       const newLayerId = `layer-cel-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
