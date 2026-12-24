@@ -5579,3 +5579,78 @@ mod posed_layers {
         }
     }
 }
+
+/// Every masked layer of a 4420x3595 px page keeps its own tiles on the zoomed-out canvas and in
+/// the Navigator thumbnail. One such mask already has more tiles than a 256 MB cache holds.
+#[test]
+fn test_large_masked_page_on_canvas_and_in_navigator() {
+    let _dx12_guard = crate::lock_dx12_test();
+    const W: u32 = 4420;
+    const H: u32 = 3595;
+    let owner = |x: u32, y: u32| (x / 256 + y / 256) % 3;
+    let color = |i: u32| [30 + i as u8 * 90, 200 - i as u8 * 70, 90];
+    let tile_corner = |x: u32, y: u32| (x % 256, y % 256) == (0, 0);
+    let pixels = || (0..W * H).map(|n| (n % W, n / W));
+
+    let mut doc = make_empty_doc("doc-large-masked", W, H);
+    let page = RectI32::new(0, 0, W, H);
+    for i in 0..3 {
+        let [r, g, b] = color(i);
+        // The corner pixels keep tiles from being stored as one uniform color
+        let art: Vec<u8> = pixels()
+            .flat_map(|(x, y)| if tile_corner(x, y) { [0, 0, 0, 255] } else { [r, g, b, 255] })
+            .collect();
+        let mask: Vec<u8> = pixels()
+            .map(|(x, y)| if (owner(x, y) == i) != tile_corner(x, y) { 255 } else { 0 })
+            .collect();
+        let mut meta = LayerNodeMeta::new_raster(format!("art{i}"), "Art");
+        meta.has_mask = true;
+        meta.mask_enabled = Some(true);
+        let mut grid = SparseLayerGrid::new(TileFormat::Color32Bit);
+        grid.write_rgba8_rect(&art, page, 128, None).unwrap();
+        grid.init_mask(0);
+        grid.write_mask8_rect(&mask, page, None).unwrap();
+        doc.layers.push(LayerNode { meta, grid });
+    }
+
+    // `offset` is the page's top left corner in the picture, in pixels
+    let check = |(w, h, rgba): (u32, u32, Vec<u8>), scale: f32, offset: f32, view: &str| {
+        let mut checked = 0;
+        for (tx, ty) in (0..H / 256).flat_map(|ty| (0..W / 256).map(move |tx| (tx, ty))) {
+            let (x, y) = (tx * 256 + 128, ty * 256 + 128);
+            let px = (x as f32 * scale + offset) as i32;
+            let py = (y as f32 * scale + offset) as i32;
+            if px < 0 || py < 0 || px >= w as i32 || py >= h as i32 {
+                continue;
+            }
+            let got = pixel_at(&rgba, w, px as u32, py as u32);
+            let want = color(owner(x, y));
+            assert!((0..3).all(|c| got[c].abs_diff(want[c]) <= 2), "{view}, tile ({tx}, {ty}): {got:?} for {want:?}");
+            checked += 1;
+        }
+        assert!(checked > 100, "{view}: only {checked} tiles in view");
+    };
+
+    let target = SurfaceTarget::Headless { width: 1414, height: 1150 };
+    let Ok(mut r) = GpuRenderer::new_with_vram(target, 1414, 1150, 256 << 20) else { return };
+    let options = FlattenOptions { max_dim: Some(256), ..Default::default() };
+    let thumbnail = r.render_document_flattened(&doc, None, &options).unwrap();
+    check(thumbnail, 256.0 / W as f32, 0.0, "navigator");
+
+    let display = CompositorDisplayConfig { show_checkerboard: false, ..Default::default() };
+    for (dpr, zoom, pan) in [(1.0, 0.32, 0.0), (1.0, 0.32, -90.0), (1.0, 0.497, 0.0), (2.0, 0.32, 0.0)] {
+        let size = |doc_px: u32| (doc_px as f32 * zoom * dpr) as u32;
+        let (width_px, height_px) = (size(W), size(H));
+        r.resize_surface(width_px, height_px);
+        let vp = ViewportRect { x_px: 0, y_px: 0, width_px, height_px, dpr };
+        let cam = CameraState {
+            pan_x: W as f32 * zoom * 0.5 + pan,
+            pan_y: H as f32 * zoom * 0.5 + pan,
+            zoom,
+            ..Default::default()
+        };
+        r.render_document_frame(&doc, None, &display, &vp, &cam, &[], false, false, &CursorConfig::default(), None, true);
+        let view = format!("canvas, dpr {dpr}, zoom {zoom}, pan {pan}");
+        check(r.readback_headless_rgba8().unwrap(), zoom * dpr, pan * dpr, &view);
+    }
+}
