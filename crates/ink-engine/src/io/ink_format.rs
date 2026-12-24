@@ -976,6 +976,55 @@ pub fn write_ink_document_to_file(
     Ok(result)
 }
 
+/// The archive entries and a manifest with a new, empty recording, if the document has one.
+fn replace_recording<'a>(
+    zip_bytes: &'a [u8],
+    recording_id: &str,
+) -> Option<(Vec<ParsedZipEntryRef<'a>>, Vec<u8>)> {
+    let entries = parse_zip_directory(zip_bytes).ok()?;
+    let entry = entries.iter().find(|e| e.name == "manifest.json")?;
+    let raw = inflate_zip_entry(entry, MAX_MANIFEST_BYTES).ok()?;
+    let mut manifest: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+    let timelapse = manifest.get_mut("timelapse")?.as_object_mut()?;
+    timelapse.get("recordingId")?;
+    // Without an id the app would look for a recording by file path and could find an old one.
+    timelapse.insert("recordingId".to_string(), recording_id.into());
+    timelapse.remove("nextIndex");
+    timelapse.insert("frameCount".to_string(), 0.into());
+    let manifest = serde_json::to_vec(&manifest).ok()?;
+    Some((entries, manifest))
+}
+
+/// Copies an `.ink` file for use as a separate document. The recording settings are kept, but the
+/// copy adds its frames to `recording_id` instead of the recording of the original.
+pub fn copy_ink_as_new_document(
+    source: &Path,
+    target: &Path,
+    recording_id: &str,
+) -> Result<(), String> {
+    let bytes = std::fs::read(source).map_err(|e| e.to_string())?;
+    let Some((entries, manifest)) = replace_recording(&bytes, recording_id) else {
+        return std::fs::write(target, &bytes).map_err(|e| e.to_string());
+    };
+    let file = File::create(target).map_err(|e| e.to_string())?;
+    let mut zip = StreamingZipWriter::new(BufWriter::with_capacity(256 * 1024, file));
+    for entry in entries {
+        zip.write_entry(if entry.name == "manifest.json" {
+            prepare_zip_entry(entry.name, &manifest, Some(6))?
+        } else {
+            PreparedZipEntry {
+                uncompressed_len: u32::try_from(entry.uncompressed_len)
+                    .map_err(|_| format!("ZIP entry {} exceeds 4 GB limit", entry.name))?,
+                name: entry.name,
+                compression_method: entry.compression_method,
+                crc32: entry.crc32,
+                compressed_data: entry.compressed_slice.to_vec(),
+            }
+        })?;
+    }
+    zip.finish().map(|_| ())
+}
+
 /// Serializes `doc` directly from Rust's sparse tile grids into a `.ink` v2 ZIP archive
 /// using Rayon multi-core parallel DEFLATE compression (zero JS pixel IPC!).
 pub fn serialize_ink_document(

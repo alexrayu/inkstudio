@@ -8,7 +8,7 @@
 use crate::{file_open::normalize_display_path, save_dialog::write_file_atomic};
 use ink_engine::{
     document::Point2D,
-    io::{read_ink_preview_from_file, write_ink_document_to_file},
+    io::{copy_ink_as_new_document, read_ink_preview_from_file, write_ink_document_to_file},
     CanvasColorMode, CanvasDimensions, ComicFrame, Document, LayerNode, LayerNodeMeta, LayerType,
     TileFormat,
 };
@@ -501,9 +501,10 @@ pub fn duplicate_pages(project_path: &Path, ids: &[String]) -> Result<ProjectSna
                 let name = names.take();
                 let target = pages_dir.join(&name);
                 new_files.0.push(target.clone());
-                std::fs::copy(&source, &target)
+                let id = random_id()?;
+                copy_ink_as_new_document(&source, &target, &format!("tl-{id}"))
                     .map_err(|e| format!("Failed to copy \"{}\": {e}", page.file))?;
-                Some(PageEntry { id: random_id()?, file: format!("{PAGES_DIR}/{name}") })
+                Some(PageEntry { id, file: format!("{PAGES_DIR}/{name}") })
             } else {
                 None
             };
@@ -738,6 +739,47 @@ mod tests {
         assert_eq!(std::fs::read_dir(tmp.0.join("Manga/removed")).unwrap().count(), 1);
         assert!(remove_pages(&path, &ids(&left)).is_err());
         assert_eq!(open(&path).unwrap().pages.len(), 4);
+    }
+
+    #[test]
+    fn a_duplicated_page_gets_its_own_recording() {
+        let tmp = TempDir::new();
+        let (path, snap) = make(&tmp, 1);
+        let original = Path::new(&snap.pages[0].path);
+        let mut doc = blank_page("recorded", &spec());
+        doc.timelapse = Some(serde_json::json!({
+            "recordingId": "rec-1", "enabled": true, "frameCount": 7, "nextIndex": 9, "fps": 24
+        }));
+        write_ink_document_to_file(&doc, original, 1, None).unwrap();
+        let before = std::fs::read(original).unwrap();
+
+        let page = duplicate_pages(&path, &ids(&snap)).unwrap().pages[1].clone();
+        let copy = page.path;
+        assert_eq!(std::fs::read(original).unwrap(), before);
+        let read = |bytes: &[u8]| ink_engine::io::parse_ink_document(bytes, "d", "d", 1).unwrap();
+        let (first, second) = (read(&before), read(&std::fs::read(&copy).unwrap()));
+        assert_eq!(
+            second.timelapse,
+            Some(serde_json::json!({
+                "recordingId": format!("tl-{}", page.id), "enabled": true, "frameCount": 0, "fps": 24
+            }))
+        );
+        assert_eq!(second.layers.len(), first.layers.len());
+        assert_eq!(
+            read_ink_preview_from_file(Path::new(&copy)),
+            read_ink_preview_from_file(original)
+        );
+    }
+
+    #[test]
+    fn an_unreadable_page_is_duplicated_unchanged() {
+        let tmp = TempDir::new();
+        let (path, snap) = make(&tmp, 1);
+        let mut bytes = std::fs::read(&snap.pages[0].path).unwrap();
+        bytes.truncate(bytes.len() / 2);
+        std::fs::write(&snap.pages[0].path, &bytes).unwrap();
+        let copy = duplicate_pages(&path, &ids(&snap)).unwrap().pages[1].path.clone();
+        assert_eq!(std::fs::read(copy).unwrap(), bytes);
     }
 
     #[test]
