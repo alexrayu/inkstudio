@@ -2919,6 +2919,17 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
             value={Math.round((brushSettings.opacity ?? 1.0) * 100)}
             onChange={(v) => handleUpdateBrushSettings({ opacity: v / 100 })}
           />
+          <ScrubSlider
+            data-testid="tool-property-stabilization"
+            label={t('Stabilization')}
+            title={t('Steadies the line while you draw. 0 turns it off, except in Pull-String mode (status bar).')}
+            min={0}
+            max={50}
+            step={1}
+            defaultValue={0}
+            value={brushSettings.stabilization ?? 0}
+            onChange={(v) => handleUpdateBrushSettings({ stabilization: v })}
+          />
           {isPaintTool(currentTool) && (
             <label className="flex items-center gap-2">
               <span className="text-[10.5px] text-ui-muted shrink-0">{t('Mode')}</span>
@@ -3182,23 +3193,13 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
             />
           </SectionDisclosure>
 
-          {/* 3. Stroke & Stabilization */}
+          {/* 3. Stroke */}
           <SectionDisclosure
-            title={t('Stabilization & Stroke')}
+            title={t('Stroke')}
             dense
             open={openAccordion === 'stroke'}
             onToggle={() => toggleAccordion('stroke')}
-            summary={`${brushSettings.stabilization ?? 15}`}
           >
-            <ScrubSlider
-              label={t('Stabilization')}
-              min={0}
-              max={50}
-              step={1}
-              defaultValue={15}
-              value={brushSettings.stabilization ?? 15}
-              onChange={(v) => handleUpdateBrushSettings({ stabilization: v })}
-            />
             <ScrubSlider
               label={t('Post-Correction')}
               min={0}
