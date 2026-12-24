@@ -26,7 +26,10 @@ import {
 } from '../../hooks/drawing/useShapeAndFillTools';
 import { screenToCanvas } from '../../utils/canvasUtils';
 import { getEffectivePhysicalDpr } from '../../utils/interfaceScale';
-import { resolvePointerModifierAction } from '../../utils/shortcutManager';
+import {
+  getEffectiveModifierKeysForTool,
+  resolvePointerModifierAction,
+} from '../../utils/shortcutManager';
 import {
   EYEDROPPER_OPTIONS_CHANGE_EVENT,
   NativeWebviewPenSample,
@@ -556,7 +559,7 @@ export function useCanvasPointerHandlers({
           modalOpen: false,
           textInputFocused: false,
           workspaceInteracting: false,
-          modifierKeys: uiState.appSettings.modifierKeys,
+          modifierKeys: getEffectiveModifierKeysForTool(uiState.appSettings.modifierKeys, liveTool),
         }),
         syncNativeFullBrushConfig(
           liveTool,
@@ -1553,7 +1556,9 @@ export function useCanvasPointerHandlers({
     releaseExternalFocus();
     if (quickPalettePos) setQuickPalettePos(null);
 
-    const modSettings = useUiStore.getState().appSettings.modifierKeys;
+    const uiState = useUiStore.getState();
+    const modSettings = uiState.appSettings.modifierKeys;
+    const activeModTool = uiState.isResizeCanvasModalOpen ? undefined : tool;
     const resolved = resolvePointerModifierAction(
       {
         button: e.button,
@@ -1564,7 +1569,8 @@ export function useCanvasPointerHandlers({
         altKey: e.altKey,
         isSpaceDown,
       },
-      modSettings
+      modSettings,
+      activeModTool
     );
     if (resolved) {
       if (useUiStore.getState().isResizeCanvasModalOpen) {
@@ -1598,7 +1604,9 @@ export function useCanvasPointerHandlers({
     releaseExternalFocus();
     if (quickPalettePos) setQuickPalettePos(null);
 
-    const modSettings = useUiStore.getState().appSettings.modifierKeys;
+    const uiState = useUiStore.getState();
+    const modSettings = uiState.appSettings.modifierKeys;
+    const activeModTool = uiState.isResizeCanvasModalOpen ? undefined : tool;
     const resolved = resolvePointerModifierAction(
       {
         button: e.button,
@@ -1609,7 +1617,8 @@ export function useCanvasPointerHandlers({
         altKey: e.altKey,
         isSpaceDown,
       },
-      modSettings
+      modSettings,
+      activeModTool
     );
 
     if (resolved) {
@@ -1936,7 +1945,8 @@ export function useCanvasPointerHandlers({
           // If WebView2 swallowed `pointerdown` during window activation / focus handoff,
           // seamlessly adopt the first in-contact `pointermove` as a fresh native pen stroke
           // instead of silently dropping the stroke until a mouse click occurs.
-          const modSettings = useUiStore.getState().appSettings.modifierKeys;
+          const uiState = useUiStore.getState();
+          const modSettings = uiState.appSettings.modifierKeys;
           const syntheticButton = (e.buttons & 32) !== 0 ? 5 : 0;
           const resolved = resolvePointerModifierAction(
             {
@@ -1948,7 +1958,8 @@ export function useCanvasPointerHandlers({
               altKey: e.altKey,
               isSpaceDown,
             },
-            modSettings
+            modSettings,
+            uiState.isResizeCanvasModalOpen ? undefined : tool
           );
           const isSpaceNav = resolved ? isNativeOwnedSpaceNav(resolved, e) : false;
           const isBlockingModifier =

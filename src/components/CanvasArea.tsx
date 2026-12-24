@@ -4,6 +4,7 @@ import { FloatingBrushPill } from './FloatingBrushPill';
 import { CanvasResizeMarqueeBackdrop } from './CanvasResizeOverlay';
 import {
   CanvasAreaProps,
+  SelectionCombineCursorMode,
   extractCoalescedEvents,
   getCursorStyle,
 } from './canvasArea/types';
@@ -15,6 +16,11 @@ import { CanvasViewportHud } from './canvasArea/CanvasViewportHud';
 import { NativeEngineRecoveryBanner } from './canvasArea/NativeEngineRecoveryBanner';
 import { GpuCrashFallbackNotice } from './canvasArea/GpuCrashFallbackNotice';
 import { useNativeEngineViewport } from '../hooks/useNativeEngineViewport';
+import { ModifierAction } from '../types/settings';
+import {
+  isSelectionCombineTool,
+  resolveHeldKeyModifierAction,
+} from '../utils/shortcutManager';
 
 export { extractCoalescedEvents };
 
@@ -68,6 +74,7 @@ export const CanvasArea: React.FC<CanvasAreaProps> = React.memo((props) => {
   } = props;
 
   const isResizeCanvasOpen = useUiStore((s) => s.isResizeCanvasModalOpen);
+  const modifierKeys = useUiStore((s) => s.appSettings.modifierKeys);
   const activeEditTarget = useDocumentStore((s) => s.activeEditTarget);
   const palettesHidden = useWorkspaceStore((s) => s.palettesHidden);
 
@@ -100,6 +107,37 @@ export const CanvasArea: React.FC<CanvasAreaProps> = React.memo((props) => {
   const isTransformActive = Boolean(props.transformSession?.active);
   const effectiveTool = isTransformActive ? 'transform' : tool;
 
+  const hasRawModifierFlags =
+    props.isCtrlDown !== undefined || props.isAltDown !== undefined;
+  const effectiveHeldModifierAction: ModifierAction = hasRawModifierFlags
+    ? resolveHeldKeyModifierAction(
+        {
+          ctrl: Boolean(props.isCtrlDown),
+          shift: Boolean(props.isShiftDown),
+          alt: Boolean(props.isAltDown),
+          space: Boolean(isSpaceDown),
+        },
+        modifierKeys,
+        isResizeCanvasOpen ? undefined : effectiveTool
+      )
+    : heldModifierAction;
+  const effectiveIsRotateModifier = hasRawModifierFlags
+    ? effectiveHeldModifierAction === 'rotate'
+    : isRotateModifier;
+  const selectionCombineMode: SelectionCombineCursorMode =
+    !isResizeCanvasOpen &&
+    isSelectionCombineTool(effectiveTool) &&
+    !isSpaceDown &&
+    !props.isCtrlDown
+      ? props.isShiftDown && props.isAltDown
+        ? 'intersect'
+        : props.isShiftDown
+          ? 'add'
+          : props.isAltDown
+            ? 'subtract'
+            : 'replace'
+      : 'replace';
+
   const isNativeBrushOrEraser =
     effectiveTool === 'brush' || effectiveTool === 'decoration' || effectiveTool === 'eraser';
   const {
@@ -126,7 +164,7 @@ export const CanvasArea: React.FC<CanvasAreaProps> = React.memo((props) => {
     isPanning,
     isRotating,
     isZoomDragging,
-    isRotateModifier,
+    isRotateModifier: effectiveIsRotateModifier,
     pan: livePan,
     zoom: liveZoom,
     rotation: liveRotation,
@@ -168,11 +206,11 @@ export const CanvasArea: React.FC<CanvasAreaProps> = React.memo((props) => {
     isPanning,
     isRotating,
     isZoomDragging,
-    isRotateModifier,
+    isRotateModifier: effectiveIsRotateModifier,
     hasOpenDocument,
     showCursorCoordinates,
     showPressureInStatusBar,
-    heldModifierAction,
+    heldModifierAction: effectiveHeldModifierAction,
     isResizingBrush,
     setIsResizingBrush,
     quickPalettePos,
@@ -261,15 +299,16 @@ export const CanvasArea: React.FC<CanvasAreaProps> = React.memo((props) => {
 
   const cursorStyleBase = {
     isResizingBrush,
-    heldModifierAction,
+    heldModifierAction: effectiveHeldModifierAction,
     isZoomDragging,
     isRotating,
-    isRotateModifier,
+    isRotateModifier: effectiveIsRotateModifier,
     isPanning,
     isSpaceDown,
     isResizeCanvasOpen,
     tool: effectiveTool,
     fillMethod: fillSettings?.method,
+    selectionCombineMode,
   };
 
   // Viewport bounds for positioning floating preview
@@ -373,10 +412,10 @@ export const CanvasArea: React.FC<CanvasAreaProps> = React.memo((props) => {
           isPanning ||
           isRotating ||
           isZoomDragging ||
-          isRotateModifier ||
-          heldModifierAction === 'pan' ||
-          heldModifierAction === 'rotate' ||
-          heldModifierAction === 'zoom-drag'
+          effectiveIsRotateModifier ||
+          effectiveHeldModifierAction === 'pan' ||
+          effectiveHeldModifierAction === 'rotate' ||
+          effectiveHeldModifierAction === 'zoom-drag'
         }
       />
 
