@@ -129,6 +129,9 @@ function analyzeAnimationTimelineDiff(
   if (before.camera !== after.camera) {
     return { changed: true, label: t('Update Animation Camera') };
   }
+  if (before.motions !== after.motions) {
+    return { changed: true, label: t('Update Layer Motion') };
+  }
   if (
     before.fps !== after.fps ||
     before.totalFrames !== after.totalFrames ||
@@ -261,6 +264,7 @@ export function App() {
           synced.timeline.cels === timeline.cels &&
           synced.timeline.audioClips === timeline.audioClips &&
           synced.timeline.camera === timeline.camera &&
+          synced.timeline.motions === timeline.motions &&
           synced.timeline.onionSkin === timeline.onionSkin &&
           synced.timeline.fps === timeline.fps &&
           synced.timeline.totalFrames === timeline.totalFrames &&
@@ -277,6 +281,7 @@ export function App() {
                 cels: persistable.cels,
                 audioClips: persistable.audioClips,
                 camera: persistable.camera,
+                motions: persistable.motions,
                 onionSkin: persistable.onionSkin,
               })
             : 'disabled';

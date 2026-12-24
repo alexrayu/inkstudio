@@ -6,6 +6,7 @@ import {
   selectIsAnyModalOpen,
   uiStoreActions,
   useAnimationCameraStore,
+  useLayerMotionStore,
   useDocumentStore,
   useToolStore,
   useUiStore,
@@ -633,8 +634,10 @@ export function useNativeEngineViewport({
   const appearance = useUiStore((s) => s.appSettings.appearance);
   const modifierKeys = useUiStore((s) => s.appSettings.modifierKeys);
   const isResizeCanvasModalOpen = useUiStore((s) => s.isResizeCanvasModalOpen);
-  // The pointer moves the camera frame instead of drawing
-  const isEditingCamera = useAnimationCameraStore((s) => s.isSelected && !s.isLookingThrough);
+  // The pointer moves the camera frame or a layer instead of drawing
+  const isMovingCamera = useAnimationCameraStore((s) => s.isSelected && !s.isLookingThrough);
+  const isMovingLayer = useLayerMotionStore((s) => s.selectedLayerId !== null);
+  const isEditingMovement = isMovingCamera || isMovingLayer;
   const wheelModeRaw = modifierKeys?.mouseWheel ?? 'zoom';
   const globalPressureCurve = useUiStore((s) => s.appSettings.pressureCurve);
   const isUpdaterModalOpen = useUpdaterStore((s) => s.isModalOpen);
@@ -1511,7 +1514,7 @@ export function useNativeEngineViewport({
     if (!nativeActive || !hasOpenDocument) return;
     const hideCursor =
       isModalOpen ||
-      isEditingCamera ||
+      isEditingMovement ||
       isSpaceDown ||
       isPanning ||
       isRotating ||
@@ -1549,7 +1552,7 @@ export function useNativeEngineViewport({
     cursorRotationSpec.source,
     cursorRotationSpec.orientationOffsetDeg,
     isModalOpen,
-    isEditingCamera,
+    isEditingMovement,
     isSpaceDown,
     isPanning,
     isRotating,
@@ -1574,7 +1577,7 @@ export function useNativeEngineViewport({
 
     void setNativePolicy({
       activeTool: classifyNativeTool(tool),
-      nativeStrokeEnabled: nativeStrokeOwned && !isResizingBrush && !isEditingCamera,
+      nativeStrokeEnabled: nativeStrokeOwned && !isResizingBrush && !isEditingMovement,
       wheelMode,
       textInputFocused,
       workspaceInteracting,
@@ -1588,7 +1591,7 @@ export function useNativeEngineViewport({
     tool,
     nativeStrokeOwned,
     isResizingBrush,
-    isEditingCamera,
+    isEditingMovement,
     wheelModeRaw,
     modifierKeys,
     isResizeCanvasModalOpen,

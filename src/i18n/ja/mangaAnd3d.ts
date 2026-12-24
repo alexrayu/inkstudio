@@ -578,6 +578,17 @@ export const JA_MANGA_AND_3D: TranslationDictionary = {
   'Remove Camera Key (Delete)': 'カメラキーを削除 (Delete)',
   'The camera needs at least one key': 'カメラにはキーが 1 つ以上必要です',
   'Show the whole canvas': 'キャンバス全体を表示',
+  'Motion': 'モーション',
+  'Animate the active layer or folder: move, scale and rotate it':
+    'アクティブなレイヤーやフォルダーを動かす（移動・拡大縮小・回転）',
+  'Motion key — drag to another frame': 'モーションキー — ドラッグで別のフレームへ移動',
+  'Add a motion key on this frame': 'このフレームにモーションキーを追加',
+  'Remove Motion Key (Delete)': 'モーションキーを削除 (Delete)',
+  'The motion needs at least one key': 'モーションには少なくとも1つのキーが必要です',
+  'Remove the motion of this layer': 'このレイヤーのモーションを削除',
+  'Shown where it was drawn while you draw on it. Click to see it move':
+    '描画中は元の位置に表示されます。クリックすると動きを確認できます',
+  'Update Layer Motion': 'レイヤーモーションを更新',
   'Movement to the next key': '次のキーまでの動き',
   'Ease in and out': 'イーズイン・アウト',
   'Ease in': 'イーズイン',

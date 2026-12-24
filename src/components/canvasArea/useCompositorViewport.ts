@@ -9,6 +9,7 @@ import {
 import { CanvasNavigationHandle } from '../../hooks/useCanvasNavigation';
 import { computeTipStampDimensions } from '../../utils/brushMath';
 import { buildCelVisibilityOverrides, getOnionSkinFrames } from '../../utils/animationEngine';
+import { getCanvasPoses } from '../../utils/layerMotion';
 import {
   RuntimePerformanceConfig,
   performanceManager,
@@ -23,7 +24,7 @@ import {
   subscribeNativeDeviceRecovered,
   subscribeNativeDiagnostics,
 } from '../../utils/nativeEngineBridge';
-import { useDocumentStore, useUiStore } from '../../stores';
+import { useDocumentStore, useLayerMotionStore, useUiStore } from '../../stores';
 import { getEffectivePhysicalDpr, INTERFACE_SCALE_APPLIED_EVENT, isWebKitGtkRuntime } from '../../utils/interfaceScale';
 import { nativeGpuApiName } from '../../utils/nativeGpuApi';
 import {
@@ -119,6 +120,7 @@ export function useCompositorViewport({
   showCanvasShadow = false,
   softProofSettings,
   valueCheckEnabled = false,
+  activeLayerId,
   nativeCanvasActive = false,
   editingTextLayerId = null,
 }: UseCompositorViewportParams): void {
@@ -203,6 +205,17 @@ export function useCompositorViewport({
     return editingTextLayerId ? { ...overrides, [editingTextLayerId]: false } : overrides;
   }, [animationTimeline, validLayerIds, editingTextLayerId]);
 
+  const selectedMotionLayerId = useLayerMotionStore((s) => s.selectedLayerId);
+  const motionDraft = useLayerMotionStore((s) => s.draft);
+  const layerPoses = useMemo(() => {
+    if (!animationTimeline) return {};
+    const selected =
+      motionDraft ??
+      animationTimeline.motions?.find((m) => m.layerId === selectedMotionLayerId) ??
+      null;
+    return getCanvasPoses(animationTimeline, layers, activeLayerId ? [activeLayerId] : [], selected);
+  }, [animationTimeline, layers, activeLayerId, selectedMotionLayerId, motionDraft]);
+
   const autoCreateCels = useUiStore((s) => s.appSettings.autoCreateAnimationCels);
   const autoCreateCelForFrame = useMemo<number | null>(() => {
     if (!autoCreateCels || !animationTimeline || animationTimeline.isPlaying) return null;
@@ -247,6 +260,7 @@ export function useCompositorViewport({
       showCanvasShadow,
       onionSkinFrames: nativeOnionSkinFrames,
       celVisibilityOverrides,
+      layerPoses,
       autoCreateCelForFrame,
       layerStackCaching: perfConfig.layerStackCaching,
       renderScale,
@@ -265,6 +279,7 @@ export function useCompositorViewport({
     valueCheckEnabled,
     nativeOnionSkinFrames,
     celVisibilityOverrides,
+    layerPoses,
     autoCreateCelForFrame,
     perfConfig.layerStackCaching,
     perfConfig.viewportResolutionScale,

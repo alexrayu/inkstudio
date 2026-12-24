@@ -227,6 +227,16 @@ export interface NativeOnionSkinFrame {
   opacity: number;
 }
 
+/** Where a layer or folder is drawn, relative to where its pixels are. */
+export interface NativeLayerPose {
+  x: number;
+  y: number;
+  scale: number;
+  rotation: number;
+  pivotX: number;
+  pivotY: number;
+}
+
 export interface NativeCompositorDisplayConfig {
   showCheckerboard: boolean;
   matteColor: [number, number, number, number];
@@ -236,6 +246,7 @@ export interface NativeCompositorDisplayConfig {
   showCanvasShadow: boolean;
   onionSkinFrames: NativeOnionSkinFrame[];
   celVisibilityOverrides: Record<string, boolean>;
+  layerPoses: Record<string, NativeLayerPose>;
   autoCreateCelForFrame?: number | null;
   layerStackCaching: boolean;
   renderScale?: number;
@@ -265,6 +276,7 @@ export interface NativeFlattenOptions {
   softProof?: NativeSoftProofConfig;
   applyValueCheck?: boolean;
   celVisibilityOverrides?: Record<string, boolean>;
+  layerPoses?: Record<string, NativeLayerPose>;
   onionSkinFrames?: NativeOnionSkinFrame[];
 }
 
@@ -4836,6 +4848,19 @@ export async function readNativeLayerBoundsRgba(
   const rgba = new Uint8ClampedArray(new ArrayBuffer(bytes.byteLength - 17));
   rgba.set(bytes.subarray(17));
   return { x, y, width, height, rgba };
+}
+
+/** Smallest rectangle around everything painted on these layers, `null` when they are empty. */
+export async function getNativeLayerContentBounds(
+  layerIds: string[],
+  docId?: string | null
+): Promise<NativeRectI32 | null> {
+  if (!isTauriDesktopRuntime()) return null;
+  const invoke = await getTauriInvoke();
+  return invoke<NativeRectI32 | null>('native_engine_layer_content_bounds', {
+    docId: docId ?? null,
+    layerIds,
+  });
 }
 
 export async function readNativeLayerMaskRgba(

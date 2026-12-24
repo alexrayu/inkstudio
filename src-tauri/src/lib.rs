@@ -1423,6 +1423,7 @@ async fn native_engine_render_navigator_preview(
         soft_proof: soft_proof.unwrap_or_default(),
         apply_value_check: apply_value_check.unwrap_or(false),
         cel_visibility_overrides: std::collections::HashMap::new(),
+        layer_poses: std::collections::HashMap::new(),
         onion_skin_frames: Vec::new(),
     };
     let (w, h, rgba) = tokio::task::spawn_blocking(move || {
@@ -3643,6 +3644,7 @@ pub fn run() {
             native_engine_export_image_to_path,
             native_tools::native_engine_import_image_layer,
             native_tools::native_engine_read_layer_rgba,
+            native_tools::native_engine_layer_content_bounds,
             native_tools::native_engine_read_layer_mask_rgba,
             os_hotkeys_sync,
             os_hotkeys_stop,

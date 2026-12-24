@@ -578,6 +578,17 @@ export const ES_MANGA_AND_3D: TranslationDictionary = {
   'Remove Camera Key (Delete)': 'Quitar clave de cámara (Supr)',
   'The camera needs at least one key': 'La cámara necesita al menos una clave',
   'Show the whole canvas': 'Mostrar todo el lienzo',
+  'Motion': 'Movimiento',
+  'Animate the active layer or folder: move, scale and rotate it':
+    'Animar la capa o carpeta activa: moverla, escalarla y girarla',
+  'Motion key — drag to another frame': 'Clave de movimiento — arrástrala a otro fotograma',
+  'Add a motion key on this frame': 'Añadir una clave de movimiento en este fotograma',
+  'Remove Motion Key (Delete)': 'Quitar clave de movimiento (Supr)',
+  'The motion needs at least one key': 'El movimiento necesita al menos una clave',
+  'Remove the motion of this layer': 'Quitar el movimiento de esta capa',
+  'Shown where it was drawn while you draw on it. Click to see it move':
+    'Se muestra donde se dibujó mientras dibujas en ella. Haz clic para verla moverse',
+  'Update Layer Motion': 'Actualizar movimiento de la capa',
   'Movement to the next key': 'Movimiento hasta la siguiente clave',
   'Ease in and out': 'Suavizar inicio y final',
   'Ease in': 'Suavizar inicio',

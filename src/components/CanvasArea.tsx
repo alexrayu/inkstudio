@@ -5,6 +5,7 @@ import { isActiveLayerHiddenOnEmptyFrame } from '../utils/animationEngine';
 import { FloatingBrushPill } from './FloatingBrushPill';
 import { CanvasResizeMarqueeBackdrop } from './CanvasResizeOverlay';
 import { CameraFrameBackdrop } from './CameraFrameOverlay';
+import { LayerMotionBackdrop } from './LayerMotionOverlay';
 import {
   CanvasAreaProps,
   SelectionCombineCursorMode,
@@ -368,6 +369,22 @@ export const CanvasArea: React.FC<CanvasAreaProps> = React.memo((props) => {
     effectiveHeldModifierAction === 'rotate' ||
     effectiveHeldModifierAction === 'zoom-drag';
 
+  const frameBackdropProps = {
+    timeline: animationTimeline,
+    onUpdateTimeline: props.onUpdateAnimationTimeline,
+    dimensions,
+    viewportRef,
+    navigation,
+    view: {
+      pan: livePan,
+      zoom: liveZoom,
+      rotation: liveRotation,
+      flipX: liveFlipX,
+      flipY: liveFlipY,
+    },
+    isNavigationActive,
+  };
+
   return (
     <main
       ref={viewportRef}
@@ -433,21 +450,8 @@ export const CanvasArea: React.FC<CanvasAreaProps> = React.memo((props) => {
         isNavigationActive={isNavigationActive}
       />
 
-      <CameraFrameBackdrop
-        timeline={animationTimeline}
-        onUpdateTimeline={props.onUpdateAnimationTimeline}
-        dimensions={dimensions}
-        viewportRef={viewportRef}
-        navigation={navigation}
-        view={{
-          pan: livePan,
-          zoom: liveZoom,
-          rotation: liveRotation,
-          flipX: liveFlipX,
-          flipY: liveFlipY,
-        }}
-        isNavigationActive={isNavigationActive}
-      />
+      <CameraFrameBackdrop {...frameBackdropProps} />
+      <LayerMotionBackdrop {...frameBackdropProps} />
 
       {/* Artboard Container with 2D Affine Transformation (Pan, Zoom, Rotation, and Non-Destructive View Flip) */}
       <CanvasArtboardOverlays

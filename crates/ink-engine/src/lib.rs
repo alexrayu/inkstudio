@@ -83,8 +83,8 @@ pub use camera::{
     NativeCameraNavigator, MAX_ZOOM, MIN_ZOOM,
 };
 pub use compositor::{
-    CmykStandard, CompositorDisplayConfig, DocBounds, FlattenOptions, OnionSkinFrame, ScissorRect,
-    SoftProofConfig, StackCacheStats, WgpuCompositor,
+    CmykStandard, CompositorDisplayConfig, DocBounds, FlattenOptions, LayerPose, OnionSkinFrame,
+    ScissorRect, SoftProofConfig, StackCacheStats, WgpuCompositor,
 };
 pub use document::{
     BlendMode, CanvasColorMode, CanvasDimensions, CanvasTextureConfig, ComicFrame, Document,

@@ -2,7 +2,13 @@ import React, { act, useState } from 'react';
 import { createRoot, Root } from 'react-dom/client';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { AnimationTimeline } from '../AnimationTimeline';
-import { uiStoreActions, useAnimationCameraStore, useUiStore } from '../../stores';
+import {
+  uiStoreActions,
+  useAnimationCameraStore,
+  useDocumentStore,
+  useLayerMotionStore,
+  useUiStore,
+} from '../../stores';
 import { AnimationTimeline as TimelineData, LayerItem } from '../../types/editor';
 import {
   AnimationCelInsertMode,
@@ -1051,6 +1057,82 @@ describe('AnimationTimeline UI — Cel Rearrangement & Individual Frame Counts',
       isSelected: false,
       isLookingThrough: false,
     });
+  });
+
+  it('animates the active layer, moves its keys and leaves it selected on the canvas', async () => {
+    useDocumentStore.setState({ activeLayerId: 'pose-2' });
+    const { Harness, getLatest } = createHarness({
+      ...createDefaultAnimationTimeline(),
+      totalFrames: 32,
+      currentFrame: 4,
+    });
+    await mount(<Harness />);
+    const find = (testId: string) => dom.container.findByTestId(testId);
+    const event = { button: 0, preventDefault: () => {}, stopPropagation: () => {} };
+    const press = (testId: string, clientX: number) =>
+      act(() => invokeReactProp(find(testId), 'onPointerDown', { ...event, clientX }));
+    const send = (type: string, init: Record<string, unknown> = {}) =>
+      act(() => dom.window.dispatchEvent({ ...event, type, target: null, ...init }));
+    const click = (testId: string) =>
+      act(async () => {
+        invokeReactProp(find(testId), 'onClick');
+        await Promise.resolve();
+      });
+    const type = (testId: string, value: string) => {
+      act(() => invokeReactProp(find(testId), 'onChange', { target: { value } }));
+      act(() => invokeReactProp(find(testId), 'onBlur'));
+    };
+    const motions = () => getLatest().motions!;
+    const selected = () => useLayerMotionStore.getState().selectedLayerId;
+
+    await click('animation-motion-add');
+    await vi.waitFor(() => expect(selected()).toBe('pose-2'));
+    // Without the engine the size of the drawing is unknown: the middle of the canvas
+    expect(motions()).toEqual([
+      {
+        layerId: 'pose-2',
+        pivotX: 400,
+        pivotY: 300,
+        keys: [{ frame: 4, x: 0, y: 0, scale: 1, rotation: 0, easing: 'ease' }],
+      },
+    ]);
+
+    press('animation-motion-pose-2-row', 10 * 30 + 5);
+    expect(getLatest().currentFrame).toBe(10);
+    type('animation-motion-x', '120');
+    type('animation-motion-scale', '50');
+    expect(motions()[0].keys[1]).toMatchObject({ frame: 10, x: 120, scale: 0.5 });
+    press('animation-motion-pose-2-key-10', 315);
+    send('pointermove', { clientX: 315 + 60 });
+    send('pointerup');
+    expect(motions()[0].keys.map((k) => k.frame)).toEqual([4, 12]);
+
+    // The same button only selects a motion that is already there
+    send('keydown', { key: 'Escape' });
+    expect(selected()).toBeNull();
+    await click('animation-motion-add');
+    expect(selected()).toBe('pose-2');
+    expect(motions()).toHaveLength(1);
+
+    // Delete takes the key on the playhead and never the last one
+    press('animation-motion-pose-2-key-12', 375);
+    send('pointerup');
+    send('keydown', { key: 'Delete' });
+    expect(motions()[0].keys.map((k) => k.frame)).toEqual([4]);
+    press('animation-motion-pose-2-key-4', 135);
+    send('pointerup');
+    send('keydown', { key: 'Delete' });
+    expect(motions()[0].keys).toHaveLength(1);
+
+    // One track is selected at a time
+    await click('animation-camera-toggle');
+    expect(selected()).toBeNull();
+    await click('animation-motion-header-pose-2');
+    expect(useAnimationCameraStore.getState().isSelected).toBe(false);
+    await click('animation-motion-delete');
+    expect(motions()).toEqual([]);
+    expect(selected()).toBeNull();
+    useDocumentStore.setState({ activeLayerId: '' });
   });
 
   it('switches automatic cels off from the Add Cel menu', async () => {

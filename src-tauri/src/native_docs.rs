@@ -1913,6 +1913,25 @@ pub fn read_layer_bounds_rgba(
     )))
 }
 
+/// Smallest rectangle around everything painted on these layers, `None` when they are empty.
+pub fn layers_content_bounds(
+    doc_id: &str,
+    layer_ids: &[String],
+) -> Result<Option<RectI32>, String> {
+    let docs = documents_handle();
+    let mgr = docs.read();
+    let scratch = mgr.scratch_backend();
+    let doc = mgr
+        .get_document(doc_id)
+        .ok_or_else(|| format!("Document not found: {doc_id}"))?;
+    let (w, h) = (doc.dimensions.width, doc.dimensions.height);
+    Ok(layer_ids
+        .par_iter()
+        .filter_map(|id| doc.layer(id))
+        .filter_map(|node| node.grid.content_bounds(w, h, false, Some(scratch.as_ref())))
+        .reduce_with(|a, b| a.union(b)))
+}
+
 /// Reads a layer's full 8-bit mask as RGBA grayscale bytes (for zero-canvas PSD mask export).
 pub fn read_layer_mask_rgba(
     doc_id: &str,

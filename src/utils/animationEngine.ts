@@ -17,6 +17,7 @@ import { PcmAudio, writeWav } from './audioEncoder';
 import { GifWriter } from './gifEncoder';
 import { sanitizeAudioClips } from './animationAudioClips';
 import { getActiveCamera, getCameraFlattenView, sanitizeAnimationCamera } from './animationCamera';
+import { getLayerPoses, sanitizeLayerMotions } from './layerMotion';
 
 /** Every drawing is a layer, so memory runs out long before a higher limit would be useful. */
 export const MAX_ANIMATION_FRAMES = 3600;
@@ -264,6 +265,7 @@ export function sanitizeLoadedAnimationTimeline(
 
   const audioClips = sanitizeAudioClips(raw.audioClips);
   const camera = sanitizeAnimationCamera(raw.camera);
+  const motions = sanitizeLayerMotions(raw.motions);
   return {
     fps,
     totalFrames,
@@ -271,6 +273,7 @@ export function sanitizeLoadedAnimationTimeline(
     cels,
     ...(audioClips ? { audioClips } : {}),
     ...(camera ? { camera } : {}),
+    ...(motions ? { motions } : {}),
     onionSkin,
     isPlaying: false,
     loop: raw.loop !== false,
@@ -1383,11 +1386,13 @@ function createFrameSource<T>(
       camera && pictureSize
         ? getCameraFlattenView(camera, frame, dimensions, pictureSize)
         : undefined;
-    const key = JSON.stringify([timeline.cels[frame], view]);
+    const layerPoses = getLayerPoses(timeline.motions, frame);
+    const key = JSON.stringify([timeline.cels[frame], view, layerPoses]);
     if (!last || last.key !== key) {
       const result = await render({
         ...(view ? { view } : {}),
         celVisibilityOverrides: buildCelVisibilityOverrides(timeline, frame),
+        layerPoses,
       });
       if (!result) throw frameRenderError();
       last = { key, result };

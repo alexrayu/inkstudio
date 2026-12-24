@@ -17,6 +17,7 @@
 //!   timelapse capture, Navigator preview, and async per-layer thumbnails
 
 pub mod frame_geometry;
+pub mod layer_pose;
 pub mod layer_tree;
 pub mod lut;
 pub mod renderer;
@@ -26,6 +27,7 @@ pub mod target_policy;
 pub mod targets;
 pub mod tone_maps;
 
+pub use layer_pose::LayerPose;
 pub use renderer::{
     InStackOverlays, LiveGpuStrokeOverlay, LiveImpastoOverlay, WgpuCompositor,
 };
@@ -136,6 +138,9 @@ pub struct CompositorDisplayConfig {
     pub onion_skin_frames: Vec<OnionSkinFrame>,
     #[serde(default)]
     pub cel_visibility_overrides: HashMap<String, bool>,
+    /// Layers and folders that are drawn somewhere else than their pixels are, by layer ID.
+    #[serde(default)]
+    pub layer_poses: HashMap<String, LayerPose>,
     /// When set (animation timeline open on an empty frame with no cel assigned),
     /// starting a native brush stroke automatically creates a new cel layer for this
     /// 0-based frame index instead of rejecting or painting onto another frame's hidden cel.
@@ -162,6 +167,7 @@ impl Default for CompositorDisplayConfig {
             show_canvas_shadow: false,
             onion_skin_frames: Vec::new(),
             cel_visibility_overrides: HashMap::new(),
+            layer_poses: HashMap::new(),
             auto_create_cel_for_frame: None,
             layer_stack_caching: true,
             render_scale: default_render_scale(),
@@ -232,6 +238,9 @@ pub struct FlattenOptions {
     pub apply_value_check: bool,
     #[serde(default)]
     pub cel_visibility_overrides: HashMap<String, bool>,
+    /// Same as [`CompositorDisplayConfig::layer_poses`]
+    #[serde(default)]
+    pub layer_poses: HashMap<String, LayerPose>,
     #[serde(default)]
     pub onion_skin_frames: Vec<OnionSkinFrame>,
 }

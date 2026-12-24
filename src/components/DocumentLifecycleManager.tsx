@@ -89,6 +89,7 @@ import {
 } from '../utils/osFileOpen';
 import { extractFilenameFromPath, getExtensionLower } from '../utils/fileDropImport';
 import { transformCameraForResize } from '../utils/animationCamera';
+import { transformMotionsForResize } from '../utils/layerMotion';
 import {
   isDisabledAnimationTimelineMarker,
   parkLoadedAnimationTimeline,
@@ -829,17 +830,30 @@ export function useDocumentLifecycle({
         scaleY
       );
       const beforeTimeline = storeState.animationTimeline;
-      const afterTimeline = beforeTimeline?.camera && {
+      const { camera, motions } = beforeTimeline ?? {};
+      const afterTimeline = beforeTimeline && (camera || motions) && {
         ...beforeTimeline,
-        camera: transformCameraForResize(
-          beforeTimeline.camera,
-          newDims,
-          scaleContent,
-          offsetX,
-          offsetY,
-          scaleX,
-          scaleY
-        ),
+        ...(camera && {
+          camera: transformCameraForResize(
+            camera,
+            newDims,
+            scaleContent,
+            offsetX,
+            offsetY,
+            scaleX,
+            scaleY
+          ),
+        }),
+        ...(motions && {
+          motions: transformMotionsForResize(
+            motions,
+            scaleContent,
+            offsetX,
+            offsetY,
+            scaleX,
+            scaleY
+          ),
+        }),
       };
       const documentStateDelta: DocumentStateDelta = {
         ...(beforePersp

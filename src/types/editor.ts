@@ -752,8 +752,8 @@ export interface AnimationAudioClip {
   muted?: boolean;
 }
 
-/** How the camera moves from a key to the next one. `hold` stays and then jumps. */
-export type CameraEasing = 'linear' | 'ease' | 'ease-in' | 'ease-out' | 'hold';
+/** Movement from a key to the next one. `hold` stays and then jumps. */
+export type AnimationEasing = 'linear' | 'ease' | 'ease-in' | 'ease-out' | 'hold';
 
 export interface CameraPose {
   /** Center of the picture in canvas px */
@@ -768,7 +768,33 @@ export interface CameraPose {
 export interface AnimationCameraKey extends CameraPose {
   frame: number;
   /** Movement towards the next key */
-  easing: CameraEasing;
+  easing: AnimationEasing;
+}
+
+/** Where a layer is shown, relative to where it was drawn. */
+export interface LayerMotionPose {
+  /** Offset in canvas px */
+  x: number;
+  y: number;
+  scale: number;
+  /** Degrees clockwise, not wrapped: 360 is a full turn */
+  rotation: number;
+}
+
+export interface LayerMotionKey extends LayerMotionPose {
+  frame: number;
+  /** Movement towards the next key */
+  easing: AnimationEasing;
+}
+
+/** Movement of a layer, or of a folder with everything in it. */
+export interface LayerMotion {
+  layerId: string;
+  /** Canvas point that the layer turns and grows around, before it is moved */
+  pivotX: number;
+  pivotY: number;
+  /** At least one, sorted by frame */
+  keys: LayerMotionKey[];
 }
 
 /** What the exported picture shows of the canvas, frame by frame. */
@@ -789,6 +815,8 @@ export interface AnimationTimeline {
   cels: Record<number, string>; // Mapping frame index to layer ID
   audioClips?: AnimationAudioClip[];
   camera?: AnimationCamera;
+  /** One per layer at most */
+  motions?: LayerMotion[];
   onionSkin: OnionSkinSettings;
   isPlaying?: boolean;
   loop?: boolean;

@@ -21,6 +21,7 @@ import {
   setFrameCel,
 } from '../animationEngine';
 import { createAnimationCamera, setCameraKey } from '../animationCamera';
+import { createLayerMotion, setMotionKey } from '../layerMotion';
 import type { EncodedAudio } from '../audioEncoder';
 import { EncodedSample, writeMp4, writeWebm } from '../videoEncoder';
 
@@ -144,6 +145,15 @@ describe('animation export', () => {
       camera: { panX: 2, panY: 2, zoom: 1, rotation: -0, flipX: false, flipY: false },
     });
     expect(views[3].camera).toMatchObject({ panX: 0, panY: 2 });
+  });
+
+  it('renders a held cel again on every frame on which a layer moves', async () => {
+    const motion = setMotionKey(createLayerMotion('sky', 1, { x: 2, y: 2 }), 2, { x: 4 });
+    exportImage.mockImplementation(async () => new Uint8Array([1]));
+    await exportAnimationToPngZip({ ...heldTimeline(), motions: [motion] }, [], size);
+    const poses = exportImage.mock.calls.map(([params]) => params.options.layerPoses.sky);
+    expect(poses.map((pose) => pose.x)).toEqual([0, 4, 4, 4]);
+    expect(poses[1]).toEqual({ x: 4, y: 0, scale: 1, rotation: 0, pivotX: 2, pivotY: 2 });
   });
 });
 

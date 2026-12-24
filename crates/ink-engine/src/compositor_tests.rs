@@ -2562,9 +2562,9 @@ fn test_wave2a_unit_cursor_tilt_extent_tree_cache_and_ants_throttle() {
     let mut tracker = LayerStackCacheTracker::new();
     let display = CompositorDisplayConfig::default();
     let cam = CameraState::default();
-    let _ = tracker.evaluate_cached(&doc, &display, 256, 256, 1.0, &cam);
-    let _ = tracker.evaluate_cached(&doc, &display, 256, 256, 1.0, &cam);
-    let _ = tracker.evaluate_cached(&doc, &display, 256, 256, 1.0, &cam);
+    let _ = tracker.evaluate_cached(&doc, &display, &Default::default(), 256, 256, 1.0, &cam);
+    let _ = tracker.evaluate_cached(&doc, &display, &Default::default(), 256, 256, 1.0, &cam);
+    let _ = tracker.evaluate_cached(&doc, &display, &Default::default(), 256, 256, 1.0, &cam);
     let (hits, misses) = tracker.tree_cache_stats();
     assert_eq!(misses, 1, "Unchanged topology must compile tree only once");
     assert_eq!(hits, 2, "Repeated unchanged frames must hit compiled tree cache");
@@ -5455,6 +5455,127 @@ mod camera_picture {
                 .count();
             // Only edges are smoothed a little differently
             assert!(differing < 2_500, "zoom {zoom}, {rotation}°: {differing} px differ");
+        }
+    }
+}
+
+/// Layers moved by an animation (`layer_poses`)
+mod posed_layers {
+    use super::*;
+    use crate::camera::viewport_css_to_doc;
+    use crate::compositor::layer_pose::LayerPlacements;
+    use crate::compositor::{FlattenView, LayerPose};
+
+    fn pose(x: f64, y: f64, scale: f64, rotation: f64) -> LayerPose {
+        LayerPose { x, y, scale, rotation, pivot_x: 210.0, pivot_y: 190.0 }
+    }
+
+
+    /// Moving every layer looks the same as moving the camera, with masks, clipping and folders.
+    #[test]
+    fn look_like_the_canvas_seen_by_another_camera() {
+        let _dx12_guard = crate::lock_dx12_test();
+        let Some(mut renderer) = try_headless_renderer(300, 300) else {
+            return;
+        };
+        for (name, FolderCase { mut doc }) in folder_cases() {
+            doc.id = format!("doc-posed-{name}");
+            for pose in [
+                pose(-60.0, 25.0, 1.0, 0.0),
+                pose(-20.5, 0.0, 1.0, 0.0),
+                pose(-40.0, -30.0, 1.6, 35.0),
+                pose(0.0, 0.0, 0.4, -120.0),
+            ] {
+                let roots = doc.layers.iter().filter(|l| l.meta.parent_id.is_none());
+                // What is clipped to another layer moves with it already
+                let layer_poses: HashMap<String, LayerPose> = roots
+                    .filter(|l| !l.meta.clipped.unwrap_or(false))
+                    .map(|l| (l.meta.id.clone(), pose))
+                    .collect();
+                let placements = LayerPlacements::resolve(&doc.layers, &layer_poses);
+                assert_eq!(placements.iter().count(), doc.layers.len(), "{name}");
+
+                let whole = CameraState { pan_x: 150.0, pan_y: 150.0, ..Default::default() };
+                let camera = placements.get(0).unwrap().camera(&whole, doc.dimensions);
+                let view = Some(FlattenView { width: 300, height: 300, camera });
+                let seen = FlattenOptions { view, ..Default::default() };
+                let (_, _, expected) = renderer.render_document_flattened(&doc, None, &seen).unwrap();
+                let posed = FlattenOptions { layer_poses, ..Default::default() };
+                let (_, _, actual) = renderer.render_document_flattened(&doc, None, &posed).unwrap();
+                assert!(expected.iter().any(|&v| v > 0), "{name}, {pose:?}: nothing to see");
+                for (i, (a, b)) in expected.chunks_exact(4).zip(actual.chunks_exact(4)).enumerate() {
+                    // Only the camera smooths the edge of the canvas itself
+                    let (x, y) = ((i % 300) as f32 + 0.5, (i / 300) as f32 + 0.5);
+                    let (x, y) = viewport_css_to_doc(x, y, 300.0, 300.0, &camera);
+                    let to_edge = x.min(y).min(300.0 - x).min(300.0 - y).abs() * camera.zoom;
+                    let is_same = a.iter().zip(b).all(|(a, b)| a.abs_diff(*b) <= 3);
+                    assert!(is_same || to_edge < 1.0, "{name}, {pose:?} at {i}: {a:?}, {b:?}");
+                }
+            }
+        }
+    }
+
+    fn walk_doc() -> Document {
+        let mut doc = make_empty_doc("doc-walk", 256, 256);
+        let mut add = |id: &str, parent: Option<&str>, layer_type: LayerType| {
+            let mut meta = LayerNodeMeta::new_raster(id, id);
+            meta.layer_type = layer_type;
+            meta.parent_id = parent.map(str::to_string);
+            doc.layers.push(LayerNode { meta, grid: SparseLayerGrid::new(TileFormat::Color32Bit) });
+        };
+        add("figure", None, LayerType::Folder);
+        add("cel-2", Some("figure"), LayerType::Raster);
+        add("cel-1", Some("figure"), LayerType::Raster);
+        add("layer-bg-walk", None, LayerType::Raster);
+        fill_layer_rect(&mut doc, "cel-1", RectI32::new(20, 20, 40, 40), [255, 0, 0, 255]);
+        fill_layer_rect(&mut doc, "cel-2", RectI32::new(20, 80, 40, 40), [0, 0, 255, 255]);
+        fill_layer_rect(&mut doc, "layer-bg-walk", RectI32::new(0, 0, 256, 256), [255, 255, 255, 255]);
+        doc
+    }
+
+    /// The canvas follows every change of a pose, whatever layer is active.
+    #[test]
+    fn are_redrawn_on_the_canvas_when_they_move() {
+        const RED: [u8; 4] = [255, 0, 0, 255];
+        const WHITE: [u8; 4] = [255; 4];
+        let _dx12_guard = crate::lock_dx12_test();
+        let Some(mut renderer) = try_headless_renderer(256, 256) else {
+            return;
+        };
+        let mut doc = walk_doc();
+        let vp = ViewportRect { x_px: 0, y_px: 0, width_px: 256, height_px: 256, dpr: 1.0 };
+        let cam = CameraState { pan_x: 128.0, pan_y: 128.0, ..Default::default() };
+        for active in ["layer-bg-walk", "cel-1", "cel-2"] {
+            doc.active_layer_id = Some(active.into());
+            for layer_stack_caching in [true, false] {
+                let mut display = CompositorDisplayConfig {
+                    show_checkerboard: false,
+                    layer_stack_caching,
+                    cel_visibility_overrides: HashMap::from([("cel-2".into(), false)]),
+                    onion_skin_frames: vec![OnionSkinFrame {
+                        layer_id: "cel-2".into(),
+                        tint: [0.0, 0.8, 0.9],
+                        opacity: 0.6,
+                    }],
+                    ..Default::default()
+                };
+                for x in [0.0, 100.0, 150.0, 0.0] {
+                    display.layer_poses.insert("figure".into(), pose(x, 0.0, 1.0, 0.0));
+                    renderer.render_document_frame(
+                        &doc, None, &display, &vp, &cam, &[], false, false,
+                        &CursorConfig::default(), None, true,
+                    );
+                    let (w, _, rgba) = renderer.readback_headless_rgba8().unwrap();
+                    let context = format!("{active}, caching {layer_stack_caching}, x {x}");
+                    for column in [0.0, 100.0, 150.0] {
+                        let at = |y: u32| pixel_at(&rgba, w, 40 + column as u32, y);
+                        let is_here = column == x;
+                        assert_eq!(at(40), if is_here { RED } else { WHITE }, "{context}, at {column}");
+                        // The onion skin of the other drawing moves along
+                        assert_eq!(at(100) != WHITE, is_here, "{context}, onion at {column}");
+                    }
+                }
+            }
         }
     }
 }

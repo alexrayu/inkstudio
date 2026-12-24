@@ -10,6 +10,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Minus,
+  Move,
   Plus,
   GripVertical,
   BoxSelect,
@@ -22,11 +23,14 @@ import {
   AnimationCamera,
   AnimationTimeline as TimelineData,
   LayerItem,
+  LayerMotion,
   AnimationExportFormat,
 } from '../types/editor';
 import {
+  selectLayerMotion,
   useAnimationCameraStore,
   useDocumentStore,
+  useLayerMotionStore,
   useToolStore,
   useUiStore,
   uiStoreActions,
@@ -55,7 +59,16 @@ import {
 } from '../utils/animationEngine';
 import { getVideoExportSupport } from '../utils/videoEncoder';
 import { MAX_AUDIO_CLIPS, getFramesForAudioClip } from '../utils/animationAudioClips';
-import { createAnimationCamera, getActiveCamera, removeCameraKey } from '../utils/animationCamera';
+import { createAnimationCamera, getActiveCamera } from '../utils/animationCamera';
+import { removeKey } from '../utils/animationKeys';
+import {
+  MAX_LAYER_MOTIONS,
+  createLayerMotion,
+  getCarrierLayerIds,
+  getShownMotions,
+  replaceMotion,
+} from '../utils/layerMotion';
+import { getNativeLayerContentBounds } from '../utils/nativeEngineBridge';
 import {
   AUDIO_FILE_ACCEPT,
   importAudioFile,
@@ -67,18 +80,23 @@ import {
 import { useTimelineZoom } from '../hooks/useTimelineZoom';
 import { useTimelinePlayback } from '../hooks/useTimelinePlayback';
 import type { CanvasNavigationHandle } from '../hooks/useCanvasNavigation';
-import { CameraControls, CameraTrackHeader, CameraTrackRow } from './AnimationCameraTrack';
+import { CameraControls, CameraTrackHeader } from './AnimationCameraTrack';
+import { KeyTrackRow } from './AnimationKeyTrack';
+import { MotionControls, MotionTrackHeaders, MotionTrackRows } from './AnimationMotionTracks';
 import { CameraLookThrough } from './CameraLookThrough';
 import {
   AUDIO_ROW_HEIGHT,
   AudioClipControls,
   AudioTrackHeaders,
   AudioTrackRows,
-  MAX_VISIBLE_AUDIO_ROWS,
 } from './AnimationAudioTracks';
 import { notifyOccludersDirty } from './focus/focusHudUtils';
 import { isImeComposing, useI18n } from '../i18n';
-import { displayLayerName } from '../hooks/layerManager/layerTreeOps';
+import {
+  displayLayerName,
+  getFolderDescendantIds,
+  isBackgroundLayerId,
+} from '../hooks/layerManager/layerTreeOps';
 
 interface TimelineDragPreview {
   mode: 'move' | 'resize' | 'batch-resize';
@@ -104,9 +122,12 @@ interface CelRenameState {
 const CEL_MENU_WIDTH = 224;
 /** Ruler and cel track, px */
 const CEL_AREA_HEIGHT = 62;
-/** Horizontal scrollbar under the last visible sound, px */
+/** Horizontal scrollbar under the last visible row, px */
 const SCROLLBAR_HEIGHT = 10;
+/** Rows of the camera, layers and sounds; more of them scroll */
+const MAX_VISIBLE_ROWS = 6;
 const NO_AUDIO: readonly AnimationAudioClip[] = [];
+const NO_LAYERS: ReadonlySet<string> = new Set();
 
 /** Ruler labels are at least this far apart, px */
 const MIN_RULER_LABEL_SPACING = 28;
@@ -154,6 +175,7 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
 }) => {
   const { t } = useI18n();
   const activeDocumentId = useDocumentStore((s) => s.activeDocumentId);
+  const activeLayerId = useDocumentStore((s) => s.activeLayerId);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [showOnionSettings, setShowOnionSettings] = useState<boolean>(false);
   const [celActionsMenu, setCelActionsMenu] = useState<CelActionsMenuState | null>(null);
@@ -210,7 +232,6 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
   const audioClips = timeline.audioClips ?? NO_AUDIO;
   const audioSources = useAudioSources(audioClips);
   const selectedAudio = audioClips.find((c) => c.id === selectedAudioId) ?? null;
-  const visibleAudioRows = Math.min(audioClips.length, MAX_VISIBLE_AUDIO_ROWS);
 
   const activeCamera = getActiveCamera(timeline);
   const cameraDraft = useAnimationCameraStore((s) => s.draft);
@@ -218,7 +239,25 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
   const hasCamera = camera !== null;
   const isCameraSelected = useAnimationCameraStore((s) => s.isSelected) && hasCamera;
   const isLookingThrough = useAnimationCameraStore((s) => s.isLookingThrough);
-  const visibleRows = visibleAudioRows + (hasCamera ? 1 : 0);
+
+  const motions = useMemo(
+    () => getShownMotions(timeline, validLayerIds),
+    [timeline.motions, validLayerIds]
+  );
+  const selectedMotionLayerId = useLayerMotionStore((s) => s.selectedLayerId);
+  const selectedMotionIndex = motions.findIndex((m) => m.layerId === selectedMotionLayerId);
+  const selectedMotion = motions[selectedMotionIndex] ?? null;
+  const canAnimateActiveLayer =
+    validLayerIds.has(activeLayerId) && !isBackgroundLayerId(activeLayerId);
+  const hasActiveLayerMotion = motions.some((m) => m.layerId === activeLayerId);
+  /** Layers shown where they were drawn, because the active layer moves along with them */
+  const restingLayerIds = useMemo(
+    () => (selectedMotion ? NO_LAYERS : getCarrierLayerIds(layers, [activeLayerId])),
+    [selectedMotion !== null, layers, activeLayerId]
+  );
+
+  const rowCount = (hasCamera ? 1 : 0) + motions.length + audioClips.length;
+  const visibleRows = Math.min(rowCount, MAX_VISIBLE_ROWS);
 
   const displayTimeline = dragPreview ? dragPreview.previewTimeline : timeline;
   const zoom = useTimelineZoom({
@@ -314,6 +353,17 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
     audioRowCountRef.current = audioClips.length;
   }, [audioClips.length, zoom.viewportRef]);
 
+  // Show the selected motion when its row is scrolled out of view
+  useEffect(() => {
+    const viewport = zoom.viewportRef.current;
+    if (!viewport || selectedMotionIndex < 0) return;
+    const bottom = ((hasCamera ? 1 : 0) + selectedMotionIndex + 1) * AUDIO_ROW_HEIGHT;
+    viewport.scrollTop = Math.max(
+      bottom - visibleRows * AUDIO_ROW_HEIGHT,
+      Math.min(bottom - AUDIO_ROW_HEIGHT, viewport.scrollTop)
+    );
+  }, [selectedMotionIndex, hasCamera, visibleRows, zoom.viewportRef]);
+
   // The selected sound takes the Delete key, so it stays selected only while the timeline is in use
   const hasSelectedAudio = selectedAudio !== null;
   useEffect(() => {
@@ -342,11 +392,15 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
     };
   }, [hasSelectedAudio]);
 
-  // The camera can also be dragged on the canvas, so it stays selected there; another tool or panel
-  // ends the editing
+  // The camera and moving layers can also be dragged on the canvas, so they stay selected there;
+  // another tool or panel ends the editing
+  const isKeyTrackSelected = isCameraSelected || selectedMotion !== null;
   useEffect(() => {
-    if (!isCameraSelected) return;
-    const deselect = () => useAnimationCameraStore.setState({ isSelected: false });
+    if (!isKeyTrackSelected) return;
+    const deselect = () => {
+      useAnimationCameraStore.setState({ isSelected: false });
+      selectLayerMotion(null);
+    };
     const handleOutside = (e: PointerEvent) => {
       const target = e.target as Node;
       if (!timelineRootRef.current?.contains(target) && !viewportRef?.current?.contains(target)) {
@@ -361,11 +415,12 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
         target instanceof HTMLTextAreaElement ||
         target?.isContentEditable ||
         document.querySelector('[role="dialog"]') ||
-        useAnimationCameraStore.getState().draft
+        useAnimationCameraStore.getState().draft ||
+        useLayerMotionStore.getState().draft
       ) {
         return;
       }
-      if (e.key === 'Delete' || e.key === 'Backspace') deleteCameraKeyRef.current();
+      if (e.key === 'Delete' || e.key === 'Backspace') deleteSelectedKeyRef.current();
       else if (e.key === 'Escape') deselect();
       else return;
       e.preventDefault();
@@ -382,13 +437,20 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
       window.removeEventListener('pointerdown', handleOutside, true);
       window.removeEventListener('keydown', handleKeyDown, true);
     };
-  }, [isCameraSelected, viewportRef]);
+  }, [isKeyTrackSelected, viewportRef]);
 
   // Nothing of the camera stays behind when it is turned off, with another document or without
   // the timeline
   useEffect(() => {
     if (hasCamera) return () => useAnimationCameraStore.reset();
   }, [hasCamera, activeDocumentId]);
+
+  useEffect(() => () => useLayerMotionStore.reset(), [activeDocumentId]);
+
+  // The motion or its layer is gone, for example after undo
+  useEffect(() => {
+    if (selectedMotionLayerId && !selectedMotion) selectLayerMotion(null);
+  }, [selectedMotionLayerId, selectedMotion]);
 
   // Offer only the video formats this system can encode
   useEffect(() => {
@@ -571,6 +633,7 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
   const deselectTracks = () => {
     setSelectedAudioId(null);
     useAnimationCameraStore.setState({ isSelected: false });
+    selectLayerMotion(null);
   };
 
   const selectAudioClip = (id: string | null) => {
@@ -607,11 +670,51 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
     if (!saved?.enabled) selectCamera();
   };
 
-  const deleteCameraKey = () => {
-    if (activeCamera) changeCamera(removeCameraKey(activeCamera, timelineRef.current.currentFrame));
+  const changeMotions = (next: LayerMotion[]) =>
+    onChangeTimelineRef.current({ ...timelineRef.current, motions: next });
+
+  const changeMotion = (motion: LayerMotion) => {
+    const saved = timelineRef.current.motions ?? [];
+    if (!saved.includes(motion)) changeMotions(replaceMotion(saved, motion));
   };
-  const deleteCameraKeyRef = useRef(deleteCameraKey);
-  deleteCameraKeyRef.current = deleteCameraKey;
+
+  const selectMotion = (layerId: string) => {
+    if (useLayerMotionStore.getState().selectedLayerId !== layerId) selectAudioClip(null);
+    selectLayerMotion(layerId);
+  };
+
+  /** Selects the motion of the active layer. A new one turns around the middle of the drawing. */
+  const animateActiveLayer = async () => {
+    const layerId = activeLayerId;
+    const hasMotion = () => timelineRef.current.motions?.some((m) => m.layerId === layerId);
+    if (!hasMotion()) {
+      if ((timelineRef.current.motions?.length ?? 0) >= MAX_LAYER_MOTIONS) return;
+      const layerIds = [layerId, ...getFolderDescendantIds(layers, layerId)];
+      const bounds = await getNativeLayerContentBounds(layerIds, activeDocumentId).catch(() => null);
+      const isGone =
+        !timelineRootRef.current ||
+        useDocumentStore.getState().activeDocumentId !== activeDocumentId;
+      if (isGone || hasMotion()) return;
+      const { x, y, width, height } = bounds ?? { x: 0, y: 0, ...dimensions };
+      const pivot = { x: x + width / 2, y: y + height / 2 };
+      changeMotions([
+        ...(timelineRef.current.motions ?? []),
+        createLayerMotion(layerId, timelineRef.current.currentFrame, pivot),
+      ]);
+    }
+    selectMotion(layerId);
+  };
+
+  const deleteMotion = (layerId: string) =>
+    changeMotions((timelineRef.current.motions ?? []).filter((m) => m.layerId !== layerId));
+
+  const deleteSelectedKey = () => {
+    const { currentFrame } = timelineRef.current;
+    if (selectedMotion) changeMotion(removeKey(selectedMotion, currentFrame));
+    else if (activeCamera) changeCamera(removeKey(activeCamera, currentFrame));
+  };
+  const deleteSelectedKeyRef = useRef(deleteSelectedKey);
+  deleteSelectedKeyRef.current = deleteSelectedKey;
 
   /** Adds each file as its own row, starting at the playhead; all of them are one undo step. */
   const handleImportAudio = async (files: File[]) => {
@@ -1312,6 +1415,14 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
 
   const popupBottom = 78 + visibleRows * AUDIO_ROW_HEIGHT;
   const frameWidth = zoom.frameWidth;
+  const trackView = {
+    currentFrame: displayTimeline.currentFrame,
+    totalFrames: displayTimeline.totalFrames,
+    frameWidth,
+    firstVisibleFrame: zoom.firstVisibleFrame,
+    lastVisibleFrame: zoom.lastVisibleFrame,
+    onSeek: seekToFrame,
+  };
   const rulerStep =
     RULER_LABEL_STEPS.find((step) => step * frameWidth >= MIN_RULER_LABEL_SPACING) ?? 1000;
   const rulerFrames: number[] = [];
@@ -1626,6 +1737,22 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
             <span>{t('Camera')}</span>
           </button>
 
+          <button
+            type="button"
+            data-testid="animation-motion-add"
+            disabled={!canAnimateActiveLayer}
+            onClick={() => void animateActiveLayer()}
+            className={`px-2 py-1 rounded-ui-sm text-[11px] flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+              hasActiveLayerMotion
+                ? 'bg-ui-accent-subtle text-ui-accent ring-1 ring-ui-accent-border'
+                : 'bg-ui-input border border-ui-subtle text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover'
+            }`}
+            title={t('Animate the active layer or folder: move, scale and rotate it')}
+          >
+            <Move className="w-3 h-3" />
+            <span>{t('Motion')}</span>
+          </button>
+
           {/* Drag-Select Cels Mode Toggle */}
           <button
             type="button"
@@ -1902,6 +2029,13 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
               {hasCamera && (
                 <CameraTrackHeader isSelected={isCameraSelected} onSelect={selectCamera} />
               )}
+              <MotionTrackHeaders
+                motions={motions}
+                layerNames={layerNameById}
+                restingLayerIds={restingLayerIds}
+                selectedLayerId={selectedMotionLayerId}
+                onSelect={selectMotion}
+              />
               <AudioTrackHeaders
                 clips={audioClips}
                 selectedId={selectedAudioId}
@@ -1919,7 +2053,7 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
               }
             }}
             style={
-              audioClips.length > MAX_VISIBLE_AUDIO_ROWS
+              rowCount > visibleRows
                 ? {
                     maxHeight:
                       CEL_AREA_HEIGHT + visibleRows * AUDIO_ROW_HEIGHT + SCROLLBAR_HEIGHT,
@@ -1933,12 +2067,11 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
               style={{
                 minWidth: `${zoom.trackMinWidth}px`,
                 width: '100%',
-                height:
-                  CEL_AREA_HEIGHT + (audioClips.length + (hasCamera ? 1 : 0)) * AUDIO_ROW_HEIGHT,
+                height: CEL_AREA_HEIGHT + rowCount * AUDIO_ROW_HEIGHT,
               }}
               className="relative overflow-clip"
             >
-              {/* The ruler and the cels stay in place while many sounds are scrolled */}
+              {/* The ruler and the cels stay in place while many rows are scrolled */}
               <div
                 style={{ height: CEL_AREA_HEIGHT }}
                 className="sticky top-0 z-20 bg-ui-input flex flex-col justify-between"
@@ -2168,19 +2301,23 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
               </div>
 
               {activeCamera && (
-                <CameraTrackRow
-                  camera={activeCamera}
+                <KeyTrackRow
+                  testId="animation-camera"
+                  track={activeCamera}
+                  keyTitle={t('Camera key — drag to another frame')}
                   isSelected={isCameraSelected}
-                  currentFrame={displayTimeline.currentFrame}
-                  totalFrames={displayTimeline.totalFrames}
-                  frameWidth={frameWidth}
-                  firstVisibleFrame={zoom.firstVisibleFrame}
-                  lastVisibleFrame={zoom.lastVisibleFrame}
                   onSelect={selectCamera}
                   onChange={changeCamera}
-                  onSeek={seekToFrame}
+                  {...trackView}
                 />
               )}
+              <MotionTrackRows
+                motions={motions}
+                selectedLayerId={selectedMotionLayerId}
+                onSelect={selectMotion}
+                onChange={changeMotion}
+                {...trackView}
+              />
               {audioClips.length > 0 && (
                 <AudioTrackRows
                   clips={audioClips}
@@ -2265,6 +2402,15 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
                   applyTotalFrames(String(getFramesForAudioClip(selectedAudio, timeline.fps)))
                 }
                 onDelete={deleteSelectedAudio}
+              />
+            ) : selectedMotion ? (
+              <MotionControls
+                key={selectedMotion.layerId}
+                motion={selectedMotion}
+                layerName={layerNameById.get(selectedMotion.layerId) ?? ''}
+                frame={timeline.currentFrame}
+                onChange={changeMotion}
+                onDelete={() => deleteMotion(selectedMotion.layerId)}
               />
             ) : isCameraSelected && camera ? (
               <CameraControls

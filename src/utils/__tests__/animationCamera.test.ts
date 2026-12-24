@@ -1,20 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import type { AnimationCamera, CameraEasing } from '../../types/editor';
+import type { AnimationCamera, AnimationEasing, CameraPose } from '../../types/editor';
 import {
-  clampKeyFrame,
   createAnimationCamera,
   getActiveCamera,
-  getCameraCorners,
   getCameraFlattenView,
   getCameraPose,
   getCameraView,
-  moveCameraKey,
-  removeCameraKey,
   resizeCameraPicture,
   sanitizeAnimationCamera,
   setCameraKey,
   transformCameraForResize,
 } from '../animationCamera';
+import { clampKeyFrame, moveKey, removeKey } from '../animationKeys';
 import {
   createDefaultAnimationTimeline,
   createDisabledAnimationTimelineMarker,
@@ -22,13 +19,29 @@ import {
   restoreParkedAnimationTimeline,
   sanitizeLoadedAnimationTimeline,
 } from '../animationEngine';
+import { getCameraFrame } from '../../components/CameraFrameOverlay';
 import { canvasToScreen } from '../canvasUtils';
 import { sanitizeAnimationTimeline } from '../collabSyncUtils';
 
 const canvas = { width: 1000, height: 500 };
 
+/** Corners of the picture on the canvas, clockwise from the top left */
+function getCameraCorners(camera: AnimationCamera, pose: CameraPose) {
+  const { left, top, right, bottom } = getCameraFrame(camera, pose);
+  const rad = (pose.rotation * Math.PI) / 180;
+  return [
+    [left, top],
+    [right, top],
+    [right, bottom],
+    [left, bottom],
+  ].map(([x, y]) => ({
+    x: pose.x + x * Math.cos(rad) - y * Math.sin(rad),
+    y: pose.y + x * Math.sin(rad) + y * Math.cos(rad),
+  }));
+}
+
 /** From the whole canvas on F1 to a point at 4× on F11 */
-function zoomIn(easing: CameraEasing = 'linear'): AnimationCamera {
+function zoomIn(easing: AnimationEasing = 'linear'): AnimationCamera {
   const camera = setCameraKey(createAnimationCamera(canvas), 0, { easing }, canvas);
   return setCameraKey(camera, 10, { x: 800, y: 100, zoom: 4, rotation: 90 }, canvas);
 }
@@ -77,7 +90,7 @@ describe('camera movement', () => {
   });
 
   it('follows the easing of the key it comes from', () => {
-    const turn = (easing: CameraEasing, frame: number) => getCameraPose(zoomIn(easing), frame).rotation;
+    const turn = (easing: AnimationEasing, frame: number) => getCameraPose(zoomIn(easing), frame).rotation;
     expect(turn('linear', 5)).toBeCloseTo(45);
     expect(turn('ease', 5)).toBeCloseTo(45);
     expect(turn('ease', 1)).toBeLessThan(turn('linear', 1));
@@ -103,7 +116,7 @@ describe('camera keys', () => {
   });
 
   it('adds a key before the first one', () => {
-    const camera = moveCameraKey(createAnimationCamera(canvas), 0, 8, 24);
+    const camera = moveKey(createAnimationCamera(canvas), 0, 8, 24);
     expect(setCameraKey(camera, 2, { x: 1 }, canvas).keys.map((k) => k.frame)).toEqual([2, 8]);
   });
 
@@ -112,15 +125,15 @@ describe('camera keys', () => {
     expect(clampKeyFrame(camera, 5, 99, 24)).toBe(9);
     expect(clampKeyFrame(camera, 5, -3, 24)).toBe(1);
     expect(clampKeyFrame(camera, 10, 99, 24)).toBe(23);
-    expect(moveCameraKey(camera, 5, 7, 24).keys.map((k) => k.frame)).toEqual([0, 7, 10]);
-    expect(moveCameraKey(camera, 0, -4, 24)).toBe(camera);
+    expect(moveKey(camera, 5, 7, 24).keys.map((k) => k.frame)).toEqual([0, 7, 10]);
+    expect(moveKey(camera, 0, -4, 24)).toBe(camera);
   });
 
   it('never deletes the last key', () => {
-    const camera = removeCameraKey(zoomIn(), 0);
+    const camera = removeKey(zoomIn(), 0);
     expect(camera.keys.map((k) => k.frame)).toEqual([10]);
-    expect(removeCameraKey(camera, 10)).toBe(camera);
-    expect(removeCameraKey(camera, 3)).toBe(camera);
+    expect(removeKey(camera, 10)).toBe(camera);
+    expect(removeKey(camera, 3)).toBe(camera);
   });
 });
 

@@ -2405,6 +2405,21 @@ pub async fn native_engine_read_layer_rgba(
     Ok(tauri::ipc::Response::new(bytes))
 }
 
+/// Smallest rectangle around everything painted on these layers together.
+#[tauri::command]
+pub async fn native_engine_layer_content_bounds(
+    doc_id: Option<String>,
+    layer_ids: Vec<String>,
+) -> Result<Option<RectI32>, String> {
+    let did = resolve_doc_id(doc_id.as_deref())?;
+    tokio::task::spawn_blocking(move || {
+        native_engine::barrier_flush_active_stroke(true);
+        native_docs::layers_content_bounds(&did, &layer_ids)
+    })
+    .await
+    .map_err(|e| format!("Layer bounds worker failed: {e}"))?
+}
+
 /// Returns layer mask as `[has: u8, default_val: u8, w: u32 LE, h: u32 LE, rgba8...]` for zero-canvas PSD export.
 #[tauri::command]
 pub async fn native_engine_read_layer_mask_rgba(

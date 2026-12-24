@@ -10,7 +10,8 @@ use crate::camera::{
 };
 use crate::clock;
 use crate::compositor::{
-    calculate_visible_doc_bounds, CompositorDisplayConfig, DocBounds, FlattenOptions,
+    calculate_visible_doc_bounds, layer_pose::LayerPlacements, CompositorDisplayConfig, DocBounds,
+    FlattenOptions,
 };
 use crate::document::{CanvasColorMode, DocumentManager, ExpressionColor, LayerNodeMeta};
 use crate::gpu::{CursorProOptions, GpuRenderer, RenderOutcome};
@@ -2122,11 +2123,13 @@ impl EngineThreadState {
                 let Some((layer_id, layer)) = active_layer_opt else {
                     return;
                 };
+                let poses = &self.display_config.layer_poses;
                 if !is_selection_stroke
                     && ((!is_mask_stroke && !layer.meta.layer_type.has_tiles())
                         || layer.meta.locked
                         || hidden_by_cel_override
-                        || !doc.is_layer_effectively_visible(&layer_id))
+                        || !doc.is_layer_effectively_visible(&layer_id)
+                        || LayerPlacements::is_moved(&doc.layers, poses, &layer_id))
                 {
                     return;
                 }

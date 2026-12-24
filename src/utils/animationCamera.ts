@@ -1,25 +1,23 @@
 import type {
   AnimationCamera,
   AnimationCameraKey,
+  AnimationEasing,
   AnimationTimeline,
-  CameraEasing,
   CameraPose,
   CanvasDimensions,
 } from '../types/editor';
 import type { NativeFlattenView } from './nativeEngineBridge';
+import { clamp, getEasing, getMovement, isNumber, putKey, sanitizeKeys } from './animationKeys';
 import { MAX_CANVAS_DIM } from './canvasResizeCrop';
 
-export const CAMERA_EASINGS: CameraEasing[] = ['linear', 'ease', 'ease-in', 'ease-out', 'hold'];
 export const MIN_CAMERA_ZOOM = 0.02;
 export const MAX_CAMERA_ZOOM = 32;
 export const MIN_CAMERA_SIZE = 16;
 export const MAX_CAMERA_SIZE = MAX_CANVAS_DIM;
-const MAX_CAMERA_KEYS = 2000;
+
 const MAX_ROTATION = 36_000;
 
 type Size = Pick<CanvasDimensions, 'width' | 'height'>;
-
-const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
 
 /** A camera that shows the whole canvas, so that turning it on changes nothing yet. */
 export function createAnimationCamera(canvas: Size): AnimationCamera {
@@ -40,42 +38,13 @@ export function getActiveCamera(
   return camera?.enabled && camera.keys.length > 0 ? camera : null;
 }
 
-function ease(t: number, easing: CameraEasing): number {
-  switch (easing) {
-    case 'hold':
-      return 0;
-    case 'ease':
-      return t * t * (3 - 2 * t);
-    case 'ease-in':
-      return t * t;
-    case 'ease-out':
-      return t * (2 - t);
-    default:
-      return t;
-  }
-}
-
-/** Index of the last key at or before `frame`, -1 before the first one. */
-function findKeyIndex(keys: AnimationCameraKey[], frame: number): number {
-  let index = -1;
-  while (index + 1 < keys.length && keys[index + 1].frame <= frame) index++;
-  return index;
-}
-
 /**
  * Where the camera is on a frame. The visible size changes by the same factor every frame, which
  * looks like a steady zoom, and the center follows it so that the corners of the picture move in
  * straight lines and a point that both keys show at the same place stays there.
  */
 export function getCameraPose(camera: AnimationCamera, frame: number): CameraPose {
-  const { keys } = camera;
-  const index = findKeyIndex(keys, frame);
-  const from = keys[Math.max(0, index)];
-  const to = keys[index + 1];
-  if (index < 0 || !to || from.frame === frame) {
-    return { x: from.x, y: from.y, zoom: from.zoom, rotation: from.rotation };
-  }
-  const t = ease((frame - from.frame) / (to.frame - from.frame), from.easing);
+  const { from, to, t } = getMovement(camera, frame);
   const ratio = from.zoom / to.zoom;
   const s = Math.abs(ratio - 1) < 1e-4 ? t : (1 - ratio ** t) / (1 - ratio);
   return {
@@ -84,10 +53,6 @@ export function getCameraPose(camera: AnimationCamera, frame: number): CameraPos
     zoom: from.zoom / ratio ** t,
     rotation: from.rotation + (to.rotation - from.rotation) * t,
   };
-}
-
-export function getCameraKey(camera: AnimationCamera, frame: number): AnimationCameraKey | undefined {
-  return camera.keys.find((key) => key.frame === frame);
 }
 
 /** The center stays on the canvas, so the picture can't get lost next to it. */
@@ -104,73 +69,14 @@ export function clampCameraPose(pose: CameraPose, canvas: Size): CameraPose {
 export function setCameraKey(
   camera: AnimationCamera,
   frame: number,
-  patch: Partial<CameraPose & { easing: CameraEasing }>,
+  patch: Partial<CameraPose & { easing: AnimationEasing }>,
   canvas: Size
 ): AnimationCamera {
-  const index = findKeyIndex(camera.keys, frame);
-  const existing = index >= 0 && camera.keys[index].frame === frame;
-  const base = { ...getCameraPose(camera, frame), ...patch };
-  const key: AnimationCameraKey = {
+  return putKey<AnimationCameraKey, AnimationCamera>(camera, {
     frame,
-    ...clampCameraPose(base, canvas),
-    easing: patch.easing ?? camera.keys[Math.max(0, index)].easing,
-  };
-  const keys = camera.keys.slice();
-  keys.splice(existing ? index : index + 1, existing ? 1 : 0, key);
-  return keys.length > MAX_CAMERA_KEYS ? camera : { ...camera, keys };
-}
-
-/** Easing of the movement that `frame` is part of. */
-export function getCameraEasing(camera: AnimationCamera, frame: number): CameraEasing {
-  return camera.keys[Math.max(0, findKeyIndex(camera.keys, frame))].easing;
-}
-
-export function setCameraEasing(
-  camera: AnimationCamera,
-  frame: number,
-  easing: CameraEasing
-): AnimationCamera {
-  const index = Math.max(0, findKeyIndex(camera.keys, frame));
-  if (camera.keys[index].easing === easing) return camera;
-  return {
-    ...camera,
-    keys: camera.keys.map((key, i) => (i === index ? { ...key, easing } : key)),
-  };
-}
-
-/** Where a key can be moved: between its neighbors, so that it never replaces another key. */
-export function clampKeyFrame(
-  camera: AnimationCamera,
-  from: number,
-  to: number,
-  totalFrames: number
-): number {
-  const index = camera.keys.findIndex((key) => key.frame === from);
-  if (index < 0) return from;
-  const min = index > 0 ? camera.keys[index - 1].frame + 1 : 0;
-  const next = camera.keys[index + 1];
-  const max = Math.max(min, Math.min(totalFrames, next ? next.frame : totalFrames) - 1);
-  return clamp(to, min, max);
-}
-
-export function moveCameraKey(
-  camera: AnimationCamera,
-  from: number,
-  to: number,
-  totalFrames: number
-): AnimationCamera {
-  const frame = clampKeyFrame(camera, from, to, totalFrames);
-  if (frame === from) return camera;
-  return {
-    ...camera,
-    keys: camera.keys.map((key) => (key.frame === from ? { ...key, frame } : key)),
-  };
-}
-
-/** The last key stays: a camera has to be somewhere. */
-export function removeCameraKey(camera: AnimationCamera, frame: number): AnimationCamera {
-  const keys = camera.keys.filter((key) => key.frame !== frame);
-  return keys.length === 0 || keys.length === camera.keys.length ? camera : { ...camera, keys };
+    ...clampCameraPose({ ...getCameraPose(camera, frame), ...patch }, canvas),
+    easing: patch.easing ?? getEasing(camera, frame),
+  });
 }
 
 /** Zoom at which a picture of this size just fits inside the canvas. */
@@ -288,53 +194,24 @@ export function getCameraFlattenView(
   };
 }
 
-/** Corners of the picture on the canvas, clockwise from the top left. */
-export function getCameraCorners(
-  camera: AnimationCamera,
-  pose: CameraPose
-): { x: number; y: number }[] {
-  const rad = (pose.rotation * Math.PI) / 180;
-  const cos = Math.cos(rad);
-  const sin = Math.sin(rad);
-  const halfW = camera.width / pose.zoom / 2;
-  const halfH = camera.height / pose.zoom / 2;
-  return [
-    [-halfW, -halfH],
-    [halfW, -halfH],
-    [halfW, halfH],
-    [-halfW, halfH],
-  ].map(([x, y]) => ({ x: pose.x + x * cos - y * sin, y: pose.y + x * sin + y * cos }));
-}
-
-const isNumber = (value: unknown): value is number =>
-  typeof value === 'number' && Number.isFinite(value);
-
 /** A camera from a file or another person's computer. */
 export function sanitizeAnimationCamera(raw: unknown): AnimationCamera | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
   const c = raw as Record<string, unknown>;
-  if (!isNumber(c.width) || !isNumber(c.height) || !Array.isArray(c.keys)) return undefined;
-
-  const byFrame = new Map<number, AnimationCameraKey>();
-  for (const item of c.keys.slice(0, MAX_CAMERA_KEYS)) {
-    if (!item || typeof item !== 'object') continue;
-    const k = item as Record<string, unknown>;
-    if (!isNumber(k.frame) || !isNumber(k.x) || !isNumber(k.y) || !isNumber(k.zoom)) continue;
-    const frame = Math.round(clamp(k.frame, 0, 100_000));
-    byFrame.set(frame, {
-      frame,
-      ...clampCameraPose(
-        { x: k.x, y: k.y, zoom: k.zoom, rotation: isNumber(k.rotation) ? k.rotation : 0 },
-        { width: MAX_CANVAS_DIM, height: MAX_CANVAS_DIM }
-      ),
-      easing: CAMERA_EASINGS.find((easing) => easing === k.easing) ?? 'linear',
-    });
-  }
-  if (byFrame.size === 0) return undefined;
+  if (!isNumber(c.width) || !isNumber(c.height)) return undefined;
+  const keys = sanitizeKeys<AnimationCameraKey>(c.keys, ({ x, y, zoom, rotation }) =>
+    isNumber(x) && isNumber(y) && isNumber(zoom)
+      ? clampCameraPose(
+          { x, y, zoom, rotation: isNumber(rotation) ? rotation : 0 },
+          { width: MAX_CANVAS_DIM, height: MAX_CANVAS_DIM }
+        )
+      : null
+  );
+  if (keys.length === 0) return undefined;
   return {
     enabled: c.enabled !== false,
     width: Math.round(clamp(c.width, MIN_CAMERA_SIZE, MAX_CAMERA_SIZE)),
     height: Math.round(clamp(c.height, MIN_CAMERA_SIZE, MAX_CAMERA_SIZE)),
-    keys: [...byFrame.values()].sort((a, b) => a.frame - b.frame),
+    keys,
   };
 }

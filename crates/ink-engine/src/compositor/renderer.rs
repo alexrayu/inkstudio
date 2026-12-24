@@ -33,6 +33,7 @@ use super::stack_cache::{
     hash_compositing_unit, hash_compositing_unit_settings, select_lod_for_zoom, tile_intersects_viewport, DocBounds, Fnv1a64,
     LayerStackCacheTracker, ScissorRect, StackCacheStats,
 };
+use super::layer_pose::{LayerPlacements, Placement};
 use super::targets::{
     CompositorTargets, DocMaskCache, DocMaskSig, StyledLayerCache, SurfaceRgba16F, SurfaceRgba8,
 };
@@ -2465,6 +2466,9 @@ fn effective_compositor_dims(
     (comp_w, comp_h, comp_dpr, scale)
 }
 
+/// Views of the layers that are drawn somewhere else than their pixels are, by layer index
+type PosedViews = HashMap<usize, FrameRenderView>;
+
 #[derive(Clone, Copy)]
 struct FrameRenderView {
     viewport_w: u32,
@@ -2569,6 +2573,28 @@ impl FrameRenderView {
             force_nearest,
             clip_to_canvas: false,
         }
+    }
+
+    fn for_posed_layers(&self, doc: &Document, placements: &LayerPlacements) -> PosedViews {
+        placements.iter().map(|(index, p)| (index, self.for_placement(doc, p))).collect()
+    }
+
+    fn for_placement(&self, doc: &Document, placement: &Placement) -> Self {
+        let keeps_pixels = self.force_nearest && placement.is_pixel_aligned();
+        let mut view = Self::new_scaled(
+            doc,
+            placement.camera(&self.camera, self.dimensions),
+            self.viewport_w,
+            self.viewport_h,
+            self.dpr,
+            self.output_w,
+            self.output_h,
+            self.output_dpr,
+            keeps_pixels,
+            keeps_pixels,
+        );
+        view.clip_to_canvas = self.clip_to_canvas;
+        view
     }
 
     /// Exact 2D SAT screen-axis visibility test for tile `(tx, ty)` of size `span`
@@ -3754,6 +3780,8 @@ impl WgpuCompositor {
             liquify_active,
             false,
         );
+        let placements = LayerPlacements::resolve(&doc.layers, &display.layer_poses);
+        let posed_views = view.for_posed_layers(doc, &placements);
         let full_scissor = ScissorRect::full(vp_w, vp_h);
 
         // Collaborators' live strokes: upload this frame's projection, then hand the manager to
@@ -3841,12 +3869,12 @@ impl WgpuCompositor {
             // scanned, uploaded, or pinned, and pure hover / marching-ants frames skip compositing!
             let eval = self
                 .stack_tracker
-                .evaluate_cached(doc, display, vp_w, vp_h, view.dpr, camera);
+                .evaluate_cached(doc, display, &placements, vp_w, vp_h, view.dpr, camera);
             let partition = &eval.partition;
 
             // Fast Path A: Pure hover cursor move or marching-ants tick with unchanged FinalScene
             let final_scene_sig = if !is_live_stroke && !remote_drafts_active {
-                Some(compute_final_scene_sig(&eval, doc, display))
+                Some(compute_final_scene_sig(&eval, doc, display, &placements))
             } else {
                 None
             };
@@ -3991,7 +4019,7 @@ impl WgpuCompositor {
                             && self.live_fused_override.unwrap_or_else(live_fused_enabled)
                             && self.last_final_scene_sig.is_some()
                             && self.last_final_scene_sig
-                                == Some(compute_final_scene_sig(&eval, doc, display));
+                                == Some(compute_final_scene_sig(&eval, doc, display, &placements));
                         if (needs_init && !lazy_live_init) || eval.below_dirty || eval.above_dirty {
                             precomputed_gpu_update_scissor = Some(full_scissor);
                         } else {
@@ -4129,6 +4157,7 @@ impl WgpuCompositor {
                 Some(&needed_layers),
                 false,
                 &view,
+                &posed_views,
             );
             crate::gpu_timing::end(encoder, "prep: tile uploads + LOD");
             self.arenas.scratch_needed_layers = needed_layers;
@@ -4165,6 +4194,7 @@ impl WgpuCompositor {
                         scratch,
                         cel_overrides: &display.cel_visibility_overrides,
                         view: &view,
+                        posed_views: &posed_views,
                         live_stroke_layer_id: None,
                         allow_style_cache: true,
                         liquify_engine: None,
@@ -4217,6 +4247,7 @@ impl WgpuCompositor {
                         scratch,
                         cel_overrides: &display.cel_visibility_overrides,
                         view: &view,
+                        posed_views: &posed_views,
                         live_stroke_layer_id: None,
                         allow_style_cache: true,
                         liquify_engine: None,
@@ -4339,6 +4370,7 @@ impl WgpuCompositor {
                                 scratch,
                                 cel_overrides: &display.cel_visibility_overrides,
                                 view: &view,
+                                posed_views: &posed_views,
                                 live_stroke_layer_id: None,
                                 allow_style_cache: false,
                                 liquify_engine: None,
@@ -4493,6 +4525,7 @@ impl WgpuCompositor {
                                 scratch,
                                 cel_overrides: &display.cel_visibility_overrides,
                                 view: &view,
+                                posed_views: &posed_views,
                                 live_stroke_layer_id: None,
                                 allow_style_cache: false,
                                 liquify_engine: None,
@@ -4720,6 +4753,7 @@ impl WgpuCompositor {
                                 u,
                                 &doc.layers,
                                 &display.cel_visibility_overrides,
+                                &placements,
                             );
                             h.finish()
                         });
@@ -4814,6 +4848,7 @@ impl WgpuCompositor {
                                     u,
                                     &doc.layers,
                                     &display.cel_visibility_overrides,
+                                    &placements,
                                 );
                                 h.finish()
                             })
@@ -4894,6 +4929,7 @@ impl WgpuCompositor {
                         scratch,
                         cel_overrides: &display.cel_visibility_overrides,
                         view: &view,
+                        posed_views: &posed_views,
                         live_stroke_layer_id: use_live_layer_id,
                         allow_style_cache: use_live_layer_id.is_none(),
                         liquify_engine: None,
@@ -5005,6 +5041,7 @@ impl WgpuCompositor {
                 None,
                 transform_or_tool_active,
                 &view,
+                &posed_views,
             );
             tile_pool.begin_frame_in_flight();
 
@@ -5035,6 +5072,7 @@ impl WgpuCompositor {
                 scratch,
                 cel_overrides: &display.cel_visibility_overrides,
                 view: &view,
+                posed_views: &posed_views,
                 live_stroke_layer_id: None,
                 allow_style_cache: !liquify_active && !transform_or_tool_active,
                 liquify_engine,
@@ -5262,11 +5300,16 @@ impl WgpuCompositor {
             Some(view) => view.camera.zoom,
             None => (out_w as f32 / src_w as f32).min(out_h as f32 / src_h as f32),
         };
+        let placements = LayerPlacements::resolve(&doc.layers, &options.layer_poses);
         let max_style_doc_margin = doc
             .layers
             .iter()
-            .filter(|l| is_node_visible(l, &options.cel_visibility_overrides))
-            .map(|l| parse_layer_styles(l.meta.styles.as_ref()).max_margin_doc_px())
+            .enumerate()
+            .filter(|(_, l)| is_node_visible(l, &options.cel_visibility_overrides))
+            .map(|(i, l)| {
+                let layer_scale = placements.get(i).map_or(1.0, Placement::scale);
+                parse_layer_styles(l.meta.styles.as_ref()).max_margin_doc_px() * layer_scale
+            })
             .fold(0.0f32, f32::max);
         let has_visible_impasto = doc.layers.iter().any(|l| {
             is_node_visible(l, &options.cel_visibility_overrides)
@@ -5351,6 +5394,7 @@ impl WgpuCompositor {
                 let mut view =
                     FrameRenderView::new(doc, cam, chunk_w, chunk_h, 1.0, is_1to1, is_1to1);
                 view.clip_to_canvas = options.view.is_some();
+                let posed_views = view.for_posed_layers(doc, &placements);
                 let full_scissor = ScissorRect::full(chunk_w, chunk_h);
 
                 tile_pool.begin_frame();
@@ -5375,6 +5419,7 @@ impl WgpuCompositor {
                     None,
                     false,
                     &view,
+                    &posed_views,
                 );
                 tile_pool.begin_frame_in_flight();
                 clear_surface(
@@ -5401,6 +5446,7 @@ impl WgpuCompositor {
                         scratch,
                         cel_overrides: &options.cel_visibility_overrides,
                         view: &view,
+                        posed_views: &posed_views,
                         live_stroke_layer_id: None,
                         allow_style_cache: false,
                         liquify_engine: None,
@@ -5654,6 +5700,7 @@ impl WgpuCompositor {
         );
         {
             let empty_overrides = HashMap::new();
+            let posed_views = PosedViews::new();
             let mut ctx = PassCtx {
                 device,
                 queue,
@@ -5670,6 +5717,7 @@ impl WgpuCompositor {
                 scratch,
                 cel_overrides: &empty_overrides,
                 view: &view,
+                posed_views: &posed_views,
                 live_stroke_layer_id: None,
                 allow_style_cache: false,
                 liquify_engine: None,
@@ -5794,6 +5842,7 @@ fn compute_final_scene_sig(
     eval: &super::stack_cache::StackCacheEvaluation,
     doc: &Document,
     display: &CompositorDisplayConfig,
+    placements: &LayerPlacements,
 ) -> u64 {
     let mut h = Fnv1a64::new();
     0xF1A1_5CEEu32.hash(&mut h);
@@ -5803,11 +5852,11 @@ fn compute_final_scene_sig(
     doc.active_layer_id.hash(&mut h);
     h.write_bool(eval.partition.active_unit.is_some());
     if let Some(au) = &eval.partition.active_unit {
-        hash_compositing_unit(&mut h, au, &doc.layers, &display.cel_visibility_overrides);
+        hash_compositing_unit(&mut h, au, &doc.layers, &display.cel_visibility_overrides, placements);
     }
     eval.partition.above_dynamic_units.len().hash(&mut h);
     for du in &eval.partition.above_dynamic_units {
-        hash_compositing_unit(&mut h, du, &doc.layers, &display.cel_visibility_overrides);
+        hash_compositing_unit(&mut h, du, &doc.layers, &display.cel_visibility_overrides, placements);
     }
     h.finish()
 }
@@ -6110,6 +6159,7 @@ fn prepare_document_gpu_resources(
     needed_layers: Option<&[bool]>,
     force_project_masks: bool,
     view: &FrameRenderView,
+    posed_views: &PosedViews,
 ) {
     let onion_ids: HashSet<&str> = onion_frames.iter().map(|f| f.layer_id.as_str()).collect();
     for (idx, layer) in doc.layers.iter().enumerate() {
@@ -6125,6 +6175,7 @@ fn prepare_document_gpu_resources(
         if !visible {
             continue;
         }
+        let view = posed_views.get(&idx).unwrap_or(view);
 
         if layer.meta.layer_type == LayerType::Adjustment {
             if let Some(adj_val) = &layer.meta.adjustment_data {
@@ -6562,7 +6613,9 @@ struct PassCtx<'a> {
     doc: &'a Document,
     scratch: Option<&'a dyn ScratchBackend>,
     cel_overrides: &'a HashMap<String, bool>,
+    /// View of the layer that is being drawn
     view: &'a FrameRenderView,
+    posed_views: &'a PosedViews,
     live_stroke_layer_id: Option<&'a str>,
     allow_style_cache: bool,
     liquify_engine: Option<&'a crate::tools::GpuLiquifyEngine>,
@@ -6708,9 +6761,11 @@ fn render_onion_skins(
         if onion.opacity <= 0.001 {
             continue;
         }
-        let Some(target_layer) = ctx.doc.layers.iter().find(|l| l.meta.id == onion.layer_id) else {
+        let Some(layer_index) = ctx.doc.layers.iter().position(|l| l.meta.id == onion.layer_id)
+        else {
             continue;
         };
+        let target_layer = &ctx.doc.layers[layer_index];
         if !target_layer.meta.layer_type.has_tiles()
             || !ctx.doc.is_layer_effectively_visible(&target_layer.meta.id)
         {
@@ -6728,6 +6783,8 @@ fn render_onion_skins(
             onion.tint[1] * 0.5 + 0.5,
             onion.tint[2] * 0.5 + 0.5,
         ];
+        let outer_view = ctx.view;
+        ctx.view = ctx.posed_views.get(&layer_index).unwrap_or(outer_view);
         render_raster_layer_tiles(
             ctx,
             encoder,
@@ -6740,6 +6797,7 @@ fn render_onion_skins(
             false,
             scissor,
         );
+        ctx.view = outer_view;
     }
 }
 
@@ -6910,6 +6968,8 @@ fn render_tree_node(
         return;
     }
 
+    let outer_view = ctx.view;
+    ctx.view = ctx.posed_views.get(&node.layer_index).unwrap_or(outer_view);
     match layer.meta.layer_type {
         LayerType::Adjustment => {
             render_adjustment_layer(
@@ -7047,6 +7107,7 @@ fn render_tree_node(
             }
         }
     }
+    ctx.view = outer_view;
 }
 
 #[allow(clippy::too_many_arguments)]
