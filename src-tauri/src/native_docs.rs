@@ -668,6 +668,9 @@ pub fn open_document_from_bytes(
     })
 }
 
+/// DEFLATE level of saved `.ink` files.
+const INK_COMPRESSION_LEVEL: u32 = 6;
+
 /// Serializes an open Rust document directly into `.ink` v2 ZIP bytes (parallelized with Rayon).
 /// Takes a microsecond zero-copy `Arc<TileData>` + metadata snapshot under `docs.read()` and
 /// immediately releases the read guard before running DEFLATE/ZIP/PNG compression!
@@ -690,7 +693,7 @@ pub(crate) fn serialize_document_ink_from_docs(
             .ok_or_else(|| format!("Document not found: {doc_id}"))?;
         (doc.clone_cow_snapshot(), scratch)
     };
-    serialize_ink_document(&snapshot, 1, Some(scratch.as_ref()))
+    serialize_ink_document(&snapshot, INK_COMPRESSION_LEVEL, Some(scratch.as_ref()))
 }
 
 /// Streams an open Rust document directly to `target_path` as a `.ink` v2 ZIP archive
@@ -712,7 +715,12 @@ pub fn save_document_ink_streaming(
         (doc.clone_cow_snapshot(), scratch)
     };
     crate::system_perf::run_on_worker_pool(|| {
-        write_ink_document_to_file(&snapshot, target_path, 1, Some(scratch.as_ref()))
+        write_ink_document_to_file(
+            &snapshot,
+            target_path,
+            INK_COMPRESSION_LEVEL,
+            Some(scratch.as_ref()),
+        )
     })
 }
 
@@ -2513,6 +2521,35 @@ mod tests {
             .expect("serialize_document_ink failed");
         assert!(!saved.bytes.is_empty());
         assert!(saved.tile_count >= 1);
+    }
+
+    #[test]
+    fn saved_ink_files_are_compressed_well_and_read_back_unchanged() {
+        let id = "save-compression";
+        let dims = CanvasDimensions { width: 256, height: 256, dpi: 300 };
+        let mut doc = Document::new_blank(id, "Page", dims, CanvasColorMode::Color, "#ffffff", 60.0, 20);
+        let layer_id = doc.active_layer_id.clone().unwrap();
+        let art: Vec<u8> = (0..256 * 256u32)
+            .flat_map(|i| [(i * i / 977 % 7 * 30) as u8, (i / 256) as u8, (i % 256 / 3) as u8, 255])
+            .collect();
+        let area = RectI32::new(0, 0, 256, 256);
+        doc.layer_mut(&layer_id).unwrap().grid.write_rgba8_rect(&art, area, 128, None).unwrap();
+        let fast = serialize_ink_document(&doc, 1, None).unwrap().bytes.len();
+        documents_handle().write().insert_and_activate(doc);
+
+        let path = std::env::temp_dir().join(format!("ink-compression-{}.ink", std::process::id()));
+        save_document_ink_streaming(id, &path).unwrap();
+        let files = [std::fs::read(&path).unwrap(), serialize_document_ink(id).unwrap().bytes];
+        close_document(id);
+        std::fs::remove_file(&path).unwrap();
+        for bytes in files {
+            assert!(bytes.len() * 10 < fast * 9, "{} of {fast} bytes", bytes.len());
+            let doc = parse_ink_document(&bytes, "reopened", "Reopened", 20).unwrap();
+            let grid = &doc.layer(&layer_id).unwrap().grid;
+            for (i, pixel) in art.chunks_exact(4).enumerate() {
+                assert_eq!(grid.get_pixel_rgba8((i % 256) as i32, (i / 256) as i32, None), pixel);
+            }
+        }
     }
 
     #[test]
