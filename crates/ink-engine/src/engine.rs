@@ -4031,16 +4031,20 @@ impl EngineThreadState {
                         None => mgr.active_document(),
                     };
                     match doc_opt {
-                        Some(doc) => Ok((doc.clone_cow_snapshot(), scratch)),
+                        Some(doc) => Ok((doc.clone_cow_snapshot_for_tool(), scratch)),
                         None => Err("No active document available for GPU flatten".to_string()),
                     }
                 };
                 let res = match snap_res {
-                    Ok((snapshot, scratch)) => self.renderer.render_document_flattened(
-                        &snapshot,
-                        Some(scratch.as_ref()),
-                        &options,
-                    ),
+                    Ok((mut snapshot, scratch)) => snapshot
+                        .settle_snapshot_for_saving(Some(scratch.as_ref()))
+                        .and_then(|()| {
+                            self.renderer.render_document_flattened(
+                                &snapshot,
+                                Some(scratch.as_ref()),
+                                &options,
+                            )
+                        }),
                     Err(e) => Err(e),
                 };
                 let _ = reply.send(res);

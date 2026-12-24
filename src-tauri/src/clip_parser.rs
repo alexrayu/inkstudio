@@ -32,7 +32,7 @@ const MAX_PNG_BYTES: usize = 32 * 1024 * 1024;
 
 const SQLITE_SIG: &[u8; 16] = b"SQLite format 3\0";
 
-fn encode_utf16be_tagged(ascii: &str) -> Vec<u8> {
+pub(crate) fn encode_utf16be_tagged(ascii: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(4 + ascii.len() * 2);
     out.extend_from_slice(&(ascii.len() as u32).to_be_bytes());
     for &b in ascii.as_bytes() {
@@ -112,7 +112,7 @@ fn read_u64_be(buf: &[u8], off: usize) -> Option<u64> {
     Some(u64::from_be_bytes(slice.try_into().ok()?))
 }
 
-fn find_bytes(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
+pub(crate) fn find_bytes(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
     let nlen = needle.len();
     if nlen == 0 || from + nlen > haystack.len() {
         return None;
@@ -204,7 +204,7 @@ pub fn parse_csp_chunks(buffer: &[u8]) -> Vec<CspChunk<'_>> {
     chunks
 }
 
-fn find_sqlite_data<'a>(chunks: &[CspChunk<'a>], raw: &'a [u8]) -> Option<&'a [u8]> {
+pub(crate) fn find_sqlite_data<'a>(chunks: &[CspChunk<'a>], raw: &'a [u8]) -> Option<&'a [u8]> {
     if raw.len() >= 16 && &raw[0..16] == SQLITE_SIG {
         return Some(raw);
     }
@@ -260,19 +260,19 @@ fn extract_exta_chunks<'a>(chunks: &[CspChunk<'a>]) -> HashMap<String, &'a [u8]>
 }
 
 #[derive(Debug, Clone)]
-struct ParsedOffscreenAttribute {
-    bitmap_width: u32,
-    bitmap_height: u32,
-    block_grid_width: u32,
-    block_grid_height: u32,
-    channel_order: u32,
-    channel_bytes: u32,
-    image_channel_count: u32,
-    pixel_bytes: u32,
-    default_fill: u32,
-    init_do_initialize: bool,
-    init_alpha: u8,
-    init_color: Option<[u8; 4]>,
+pub(crate) struct ParsedOffscreenAttribute {
+    pub(crate) bitmap_width: u32,
+    pub(crate) bitmap_height: u32,
+    pub(crate) block_grid_width: u32,
+    pub(crate) block_grid_height: u32,
+    pub(crate) channel_order: u32,
+    pub(crate) channel_bytes: u32,
+    pub(crate) image_channel_count: u32,
+    pub(crate) pixel_bytes: u32,
+    pub(crate) default_fill: u32,
+    pub(crate) init_do_initialize: bool,
+    pub(crate) init_alpha: u8,
+    pub(crate) init_color: Option<[u8; 4]>,
 }
 
 fn normalize_color_channel_u64(v: u64) -> u8 {
@@ -307,7 +307,7 @@ fn convert_csp_canvas_dim_to_px(raw_val: f64, unit: i64, dpi: f64) -> f64 {
     }
 }
 
-fn parse_offscreen_attribute(
+pub(crate) fn parse_offscreen_attribute(
     blob: Option<&[u8]>,
     fallback_w: u32,
     fallback_h: u32,
@@ -496,7 +496,7 @@ fn merge_planes(planes: Vec<Vec<u8>>) -> Option<Vec<u8>> {
     Some(merged)
 }
 
-fn decompress_block_span(span: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn decompress_block_span(span: &[u8]) -> Option<Vec<u8>> {
     if span.len() < 6 {
         return None;
     }
@@ -885,7 +885,7 @@ fn decode_csp_tile_to_mask(raw: &[u8]) -> Option<Vec<u8>> {
     None
 }
 
-type SqlRow = HashMap<String, Value>;
+pub(crate) type SqlRow = HashMap<String, Value>;
 
 fn open_readonly_mem_sqlite(sqlite_bytes: &[u8]) -> Result<Connection, String> {
     if sqlite_bytes.is_empty() || sqlite_bytes.len() > MAX_SQLITE_BYTES {
@@ -913,7 +913,7 @@ fn open_readonly_mem_sqlite(sqlite_bytes: &[u8]) -> Result<Connection, String> {
     Ok(conn)
 }
 
-fn get_table_names(conn: &Connection) -> HashSet<String> {
+pub(crate) fn get_table_names(conn: &Connection) -> HashSet<String> {
     let mut set = HashSet::new();
     let Ok(mut stmt) = conn.prepare("SELECT name FROM sqlite_master WHERE type='table'") else {
         return set;
@@ -927,7 +927,7 @@ fn get_table_names(conn: &Connection) -> HashSet<String> {
     set
 }
 
-fn query_table(conn: &Connection, tables: &HashSet<String>, name: &str) -> Vec<SqlRow> {
+pub(crate) fn query_table(conn: &Connection, tables: &HashSet<String>, name: &str) -> Vec<SqlRow> {
     if !tables.contains(name) {
         return Vec::new();
     }
@@ -964,7 +964,7 @@ fn get_opt_f64(row: &SqlRow, keys: &[&str]) -> Option<f64> {
     None
 }
 
-fn get_i64(row: &SqlRow, keys: &[&str], fallback: i64) -> i64 {
+pub(crate) fn get_i64(row: &SqlRow, keys: &[&str], fallback: i64) -> i64 {
     get_opt_f64(row, keys).map_or(fallback, |f| f.round() as i64)
 }
 
@@ -972,11 +972,11 @@ fn get_opt_i64(row: &SqlRow, keys: &[&str]) -> Option<i64> {
     get_opt_f64(row, keys).map(|f| f.round() as i64)
 }
 
-fn get_f64(row: &SqlRow, keys: &[&str], fallback: f64) -> f64 {
+pub(crate) fn get_f64(row: &SqlRow, keys: &[&str], fallback: f64) -> f64 {
     get_opt_f64(row, keys).unwrap_or(fallback)
 }
 
-fn get_str(row: &SqlRow, keys: &[&str], fallback: &str) -> String {
+pub(crate) fn get_str(row: &SqlRow, keys: &[&str], fallback: &str) -> String {
     for &k in keys {
         if let Some(v) = row.get(k) {
             match v {
@@ -996,7 +996,7 @@ fn get_str(row: &SqlRow, keys: &[&str], fallback: &str) -> String {
     fallback.to_string()
 }
 
-fn get_bytes<'a>(row: &'a SqlRow, keys: &[&str]) -> Option<&'a [u8]> {
+pub(crate) fn get_bytes<'a>(row: &'a SqlRow, keys: &[&str]) -> Option<&'a [u8]> {
     for &k in keys {
         if let Some(Value::Blob(b)) = row.get(k) {
             if !b.is_empty() {

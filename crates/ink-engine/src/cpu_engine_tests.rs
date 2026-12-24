@@ -306,6 +306,31 @@ fn cpu_engine_eraser_and_flatten_and_brush_preview() {
     handle.shutdown();
 }
 
+#[test]
+fn cpu_engine_flatten_shows_art_that_is_lifted_with_a_selection() {
+    let (handle, _producers) = spawn_cpu_engine(512, 512);
+    let red = [230, 30, 40, 255];
+    let docs = handle.documents();
+    let id = {
+        let mut mgr = docs.write();
+        let doc = mgr.active_document_mut().unwrap();
+        let layer_id = doc.active_layer_id.clone().unwrap();
+        let grid = &mut doc.layer_mut(&layer_id).unwrap().grid;
+        grid.write_rgba8_rect(&red.repeat(100), RectI32::new(50, 50, 10, 10), 128, None).unwrap();
+        doc.selection = Some(crate::selection::SparseSelectionMask::new_all(512, 512));
+        crate::selection::ops::lift_floating_selection(doc, &layer_id, None).unwrap();
+        let fl = doc.selection.as_ref().unwrap().floating.as_ref().unwrap();
+        let (x, y) = (fl.x + 300, fl.y + 200);
+        crate::selection::ops::move_floating_selection(doc, x, y);
+        doc.id.clone()
+    };
+    let (w, _, rgba) = handle.render_document_flattened(Some(id), FlattenOptions::default()).unwrap();
+    let at = |x: usize, y: usize| &rgba[4 * (y * w as usize + x)..][..4];
+    assert_eq!(at(355, 255), red);
+    assert_ne!(at(55, 55), red);
+    handle.shutdown();
+}
+
 // ---------------------------------------------------------------------------------------------
 // Frame-time profile (1080p viewport)
 // ---------------------------------------------------------------------------------------------

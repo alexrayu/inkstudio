@@ -174,6 +174,15 @@ pub fn normalize_chosen_save_path(chosen: &Path, expected_extensions: &[String])
 /// Atomically writes `data` to `target` using a sibling temporary file + flush + atomic replace,
 /// ensuring an existing `.ink` or image file is never truncated or corrupted mid-save.
 pub fn write_file_atomic(target: &Path, data: &[u8]) -> Result<(), String> {
+    write_atomic(target, data, None)
+}
+
+/// Like [`write_file_atomic`]; on Unix the new file can be read by the same people as `like`.
+pub fn write_file_atomic_as(target: &Path, data: &[u8], like: &Path) -> Result<(), String> {
+    write_atomic(target, data, Some(like))
+}
+
+fn write_atomic(target: &Path, data: &[u8], like: Option<&Path>) -> Result<(), String> {
     let parent = target
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -209,6 +218,14 @@ pub fn write_file_atomic(target: &Path, data: &[u8]) -> Result<(), String> {
     };
 
     let write_res = (|| -> Result<(), String> {
+        #[cfg(unix)]
+        if let Some(like) = like {
+            std::fs::metadata(like)
+                .and_then(|m| file.set_permissions(m.permissions()))
+                .map_err(|e| format!("Failed to set the file permissions: {}", e))?;
+        }
+        #[cfg(not(unix))]
+        let _ = like;
         file.write_all(data)
             .map_err(|e| format!("Failed to write file data: {}", e))?;
         file.sync_all()

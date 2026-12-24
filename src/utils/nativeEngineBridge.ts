@@ -2526,6 +2526,14 @@ export async function saveNativeInkDocument(
   });
 }
 
+/** Saves into the `.clip` file the document was opened from. */
+export async function saveNativeClipDocument(
+  docId: string,
+  path: string
+): Promise<Pick<NativeSaveInkResult, 'bytesWritten' | 'previewDataUrl'>> {
+  return invokeNative('native_engine_save_clip', { docId, path });
+}
+
 export interface NativeIncrementalSaveTarget {
   path: string;
   fileName: string;
