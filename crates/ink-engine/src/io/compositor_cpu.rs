@@ -10,14 +10,16 @@ use crate::compositor::lut::{
     ParsedAdjustment,
 };
 use crate::document::{
-    BlendMode, CanvasTextureConfig, Document, LayerNode, LayerNodeMeta, LayerType,
+    BlendMode, CanvasTextureConfig, Document, LayerNode, LayerNodeMeta,
 };
+use super::layer_steps::{apply_mask, draw_layers, layer_steps, LayerPixels};
 use crate::memory::ScratchBackend;
 use crate::tiles::{
     parse_hex_rgba8, RectI32, TileCoord, TileData, TileFormat, TileStorage, BYTES_32BIT,
     BYTES_8BIT, BYTES_R16F, TILE_PIXELS, TILE_SIZE, TILE_SIZE_I32,
 };
 use half::f16;
+use rayon::prelude::*;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -308,6 +310,68 @@ pub fn blend_rgba8_over(dst: &mut [u8], src: &[u8], opacity: f32, mode: BlendMod
         d[1] = ((cg / out_a) * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
         d[2] = ((cb / out_a) * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
         d[3] = (out_a * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+    }
+}
+
+#[inline(always)]
+pub(crate) fn mul_div255(v: u32, a: u32) -> u32 {
+    div255(v * a)
+}
+
+/// Rounded `v / 255` for `v <= 255 * 255`.
+#[inline(always)]
+fn div255(v: u32) -> u32 {
+    let t = v + 128;
+    (t + (t >> 8)) >> 8
+}
+
+/// Straight-alpha Normal "over" with integer fast paths (transparent / opaque source pixels).
+pub(crate) fn blend_normal_straight(dst: &mut [u8], src: &[u8], opacity: f32) {
+    let op = (opacity.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
+    if op == 0 {
+        return;
+    }
+    for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+        let sa = if op == 255 {
+            u32::from(s[3])
+        } else {
+            mul_div255(u32::from(s[3]), op)
+        };
+        if sa == 0 {
+            continue;
+        }
+        let da = u32::from(d[3]);
+        if sa == 255 || da == 0 {
+            d[0] = s[0];
+            d[1] = s[1];
+            d[2] = s[2];
+            d[3] = sa as u8;
+            continue;
+        }
+        // out_a = sa + da * (1 - sa) ; out_c = (sc * sa + dc * da * (1 - sa)) / out_a
+        let inv = 255 - sa;
+        let db = da * inv; // scaled by 255
+        let out_a255 = sa * 255 + db; // out_a * 255 (scaled by 255)
+        let half = out_a255 / 2;
+        for c in 0..3 {
+            let num = u32::from(s[c]) * sa * 255 + u32::from(d[c]) * db;
+            d[c] = ((num + half) / out_a255).min(255) as u8;
+        }
+        d[3] = ((out_a255 + 127) / 255).min(255) as u8;
+    }
+}
+
+/// [`blend_rgba8_atop`] for `Normal` with integers.
+pub(crate) fn blend_normal_atop(dst: &mut [u8], src: &[u8], opacity: f32) {
+    let op = (opacity.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
+    for (d, s) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src.as_chunks::<4>().0) {
+        let sa = mul_div255(u32::from(s[3]), op);
+        if d[3] == 0 || sa == 0 {
+            continue;
+        }
+        for c in 0..3 {
+            d[c] = div255(u32::from(s[c]) * sa + u32::from(d[c]) * (255 - sa)) as u8;
+        }
     }
 }
 
@@ -637,80 +701,14 @@ pub fn composite_document_downscaled_rgba(
         max_dim,
         max_dim,
     );
-    let mut canvas = vec![0u8; (out_w as usize) * (out_h as usize) * 4];
+    let len = (out_w as usize) * (out_h as usize) * 4;
+    let steps = layer_steps(doc, &|layer| !layer.grid.tiles.is_empty());
+    let mut canvas = draw_layers(&steps, &mut DownscaledPixels { doc, max_dim, scratch }, len)?;
+    canvas.resize(len, 0);
     if fill_white_bg {
-        for px in canvas.chunks_exact_mut(4) {
-            px.copy_from_slice(&[255, 255, 255, 255]);
-        }
-    }
-
-    // Iterate bottom-to-top (reverse of InkStudio's top-to-bottom stack)
-    let mut last_base_alpha: Option<Vec<u8>> = None;
-    for layer in doc.layers.iter().rev() {
-        if layer.meta.layer_type.is_folder_like() || layer.meta.layer_type == LayerType::Adjustment
-        {
-            continue;
-        }
-        if !doc.is_layer_effectively_visible(&layer.meta.id) {
-            if !layer.meta.clipped.unwrap_or(false) {
-                last_base_alpha = None;
-            }
-            continue;
-        }
-        let eff_opacity = doc.effective_opacity(&layer.meta.id);
-        if eff_opacity <= 0.001 || layer.grid.tiles.is_empty() {
-            if !layer.meta.clipped.unwrap_or(false) {
-                last_base_alpha = Some(vec![0u8; (out_w as usize) * (out_h as usize)]);
-            }
-            continue;
-        }
-
-        let (_, _, mut layer_rgba) = render_layer_thumbnail_rgba(
-            layer,
-            doc.dimensions.width,
-            doc.dimensions.height,
-            out_w,
-            out_h,
-            scratch,
-        )?;
-
-        // Apply non-destructive 8-bit layer mask
-        if layer.grid.has_mask && layer.meta.mask_enabled.unwrap_or(true) {
-            let (_, _, mask_rgba) = render_mask_thumbnail_rgba(
-                layer,
-                doc.dimensions.width,
-                doc.dimensions.height,
-                out_w,
-                out_h,
-                scratch,
-            )?;
-            for (px, mpx) in layer_rgba
-                .chunks_exact_mut(4)
-                .zip(mask_rgba.chunks_exact(4))
-            {
-                px[3] = ((u32::from(px[3]) * u32::from(mpx[0]) + 127) / 255) as u8;
-            }
-        }
-
-        // Clip to base layer alpha if `clipped == true`
-        if layer.meta.clipped.unwrap_or(false) {
-            if let Some(ref base_a) = last_base_alpha {
-                for (px, &ba) in layer_rgba.chunks_exact_mut(4).zip(base_a.iter()) {
-                    px[3] = ((u32::from(px[3]) * u32::from(ba) + 127) / 255) as u8;
-                }
-            } else {
-                continue;
-            }
-        } else {
-            last_base_alpha = Some(
-                layer_rgba
-                    .chunks_exact(4)
-                    .map(|px| px[3])
-                    .collect(),
-            );
-        }
-
-        blend_rgba8_over(&mut canvas, &layer_rgba, eff_opacity, layer.meta.blend_mode);
+        // Below the finished picture, so that adjustment layers do not color it
+        let picture = std::mem::replace(&mut canvas, vec![255u8; len]);
+        blend_normal_straight(&mut canvas, &picture, 1.0);
     }
 
     if doc.canvas_texture.is_some() {
@@ -732,74 +730,100 @@ pub fn composite_document_full_rgba(
     doc: &Document,
     scratch: Option<&dyn ScratchBackend>,
 ) -> Result<Vec<u8>, String> {
-    let w = doc.dimensions.width;
-    let h = doc.dimensions.height;
-    let rect = RectI32::new(0, 0, w, h);
+    let (w, h) = (doc.dimensions.width, doc.dimensions.height);
+    let steps = layer_steps(doc, &|layer| !layer.grid.tiles.is_empty());
     let mut out = vec![0u8; (w as usize) * (h as usize) * 4];
-    let mut last_base_alpha: Option<Vec<u8>> = None;
+    // Bands of one tile row, so that the pictures of folders and groups stay small
+    let band_bytes = (w as usize * 4 * TILE_SIZE).max(1);
+    out.par_chunks_mut(band_bytes).enumerate().try_for_each(|(i, band)| {
+        let rows = (band.len() / (w as usize * 4)) as u32;
+        let rect = RectI32::new(0, (i * TILE_SIZE) as i32, w, rows);
+        let mut pixels = RectPixels { doc, rect, scratch };
+        let picture = draw_layers(&steps, &mut pixels, band.len())?;
+        if !picture.is_empty() {
+            band.copy_from_slice(&picture);
+        }
+        Ok::<(), String>(())
+    })?;
+    Ok(out)
+}
 
-    for layer in doc.layers.iter().rev() {
-        if layer.meta.layer_type.is_folder_like() || layer.meta.layer_type == LayerType::Adjustment
-        {
-            continue;
-        }
-        if !doc.is_layer_effectively_visible(&layer.meta.id) {
-            if !layer.meta.clipped.unwrap_or(false) {
-                last_base_alpha = None;
-            }
-            continue;
-        }
-        let eff_opacity = doc.effective_opacity(&layer.meta.id);
-        if eff_opacity <= 0.001 || layer.grid.tiles.is_empty() {
-            if !layer.meta.clipped.unwrap_or(false) {
-                last_base_alpha = Some(vec![0u8; (w as usize) * (h as usize)]);
-            }
-            continue;
-        }
+/// Layers scaled down to the size of a preview.
+struct DownscaledPixels<'a> {
+    doc: &'a Document,
+    max_dim: u32,
+    scratch: Option<&'a dyn ScratchBackend>,
+}
 
-        let mut layer_rgba = layer.grid.read_rgba8_rect(rect, false, scratch)?;
-        if layer.meta.layer_color_enabled.unwrap_or(false) {
-            let primary = layer
-                .meta
-                .layer_color
-                .as_deref()
-                .and_then(parse_hex_rgba8)
-                .unwrap_or([28, 115, 194, 255]);
-            let sub = layer
-                .meta
-                .layer_sub_color
-                .as_deref()
-                .and_then(parse_hex_rgba8)
-                .unwrap_or([255, 255, 255, 255]);
-            for px in layer_rgba.chunks_exact_mut(4) {
-                if px[3] > 0 {
-                    let c = apply_layer_color_tint([px[0], px[1], px[2], px[3]], Some((primary, sub)));
-                    px.copy_from_slice(&c);
-                }
-            }
+impl DownscaledPixels<'_> {
+    fn mask_of(&self, index: usize) -> Result<Option<Vec<u8>>, String> {
+        let layer = &self.doc.layers[index];
+        if !layer.grid.has_mask || !layer.meta.mask_enabled.unwrap_or(true) {
+            return Ok(None);
         }
-        if layer.grid.has_mask && layer.meta.mask_enabled.unwrap_or(true) {
-            let mask = layer.grid.read_mask8_rect(rect, scratch)?;
-            for (px, &m) in layer_rgba.chunks_exact_mut(4).zip(mask.iter()) {
-                px[3] = ((u32::from(px[3]) * u32::from(m) + 127) / 255) as u8;
-            }
-        }
-        if layer.meta.clipped.unwrap_or(false) {
-            if let Some(ref base_a) = last_base_alpha {
-                for (px, &ba) in layer_rgba.chunks_exact_mut(4).zip(base_a.iter()) {
-                    px[3] = ((u32::from(px[3]) * u32::from(ba) + 127) / 255) as u8;
-                }
-            } else {
-                continue;
-            }
-        } else {
-            last_base_alpha = Some(layer_rgba.chunks_exact(4).map(|px| px[3]).collect());
-        }
+        let dims = &self.doc.dimensions;
+        let (_, _, rgba) = render_mask_thumbnail_rgba(
+            layer, dims.width, dims.height, self.max_dim, self.max_dim, self.scratch,
+        )?;
+        Ok(Some(rgba.chunks_exact(4).map(|px| px[0]).collect()))
+    }
+}
 
-        blend_rgba8_over(&mut out, &layer_rgba, eff_opacity, layer.meta.blend_mode);
+impl LayerPixels for DownscaledPixels<'_> {
+    fn color(&mut self, index: usize, draw: &mut dyn FnMut(&[u8])) -> Result<(), String> {
+        let dims = &self.doc.dimensions;
+        let layer = &self.doc.layers[index];
+        let (_, _, mut rgba) = render_layer_thumbnail_rgba(
+            layer, dims.width, dims.height, self.max_dim, self.max_dim, self.scratch,
+        )?;
+        if let Some(mask) = self.mask_of(index)? {
+            apply_mask(&mut rgba, &mask);
+        }
+        draw(&rgba);
+        Ok(())
     }
 
-    Ok(out)
+    fn mask(&mut self, index: usize, draw: &mut dyn FnMut(Option<&[u8]>)) -> Result<(), String> {
+        draw(self.mask_of(index)?.as_deref());
+        Ok(())
+    }
+}
+
+/// Layers at full size inside `rect`.
+struct RectPixels<'a> {
+    doc: &'a Document,
+    rect: RectI32,
+    scratch: Option<&'a dyn ScratchBackend>,
+}
+
+impl RectPixels<'_> {
+    fn mask_of(&self, index: usize) -> Result<Option<Vec<u8>>, String> {
+        let layer = &self.doc.layers[index];
+        if !layer.grid.has_mask || !layer.meta.mask_enabled.unwrap_or(true) {
+            return Ok(None);
+        }
+        layer.grid.read_mask8_rect(self.rect, self.scratch).map(Some)
+    }
+}
+
+impl LayerPixels for RectPixels<'_> {
+    fn color(&mut self, index: usize, draw: &mut dyn FnMut(&[u8])) -> Result<(), String> {
+        let layer = &self.doc.layers[index];
+        let mut rgba = layer.grid.read_rgba8_rect(self.rect, false, self.scratch)?;
+        if let Some(tint) = extract_layer_tint(layer) {
+            apply_layer_color_tint_tile(&mut rgba, tint);
+        }
+        if let Some(mask) = self.mask_of(index)? {
+            apply_mask(&mut rgba, &mask);
+        }
+        draw(&rgba);
+        Ok(())
+    }
+
+    fn mask(&mut self, index: usize, draw: &mut dyn FnMut(Option<&[u8]>)) -> Result<(), String> {
+        draw(self.mask_of(index)?.as_deref());
+        Ok(())
+    }
 }
 
 #[inline]
