@@ -5,10 +5,11 @@ use super::types::{
     BlendMode, CanvasColorMode, CanvasDimensions, CanvasTextureConfig, DocumentId,
     DocumentMetaSnapshot, ExpressionColor, LayerId, LayerNodeMeta, LayerPropsPatch, LayerType,
 };
+use crate::collab::raster_digests;
 use crate::history::{
     format_time_hms, next_history_id, unix_now_ms, AppliedHistoryChange, CanvasResizeDelta,
     HistoryEntry, HistoryItemMeta, HistoryStack, LayerTreeMutation, SelectiveUndoOutcome,
-    StrokeListDelta,
+    ContentDelta, LayerContent, StrokeListDelta,
 };
 use crate::io::compositor_cpu;
 use crate::io::png_codec;
@@ -42,6 +43,25 @@ impl LayerNode {
             && self.grid.tiles.is_empty()
         {
             self.meta.vector_strokes = Some(serde_json::Value::Array(Vec::new()));
+        }
+    }
+
+    fn content(&self) -> LayerContent {
+        LayerContent {
+            name: self.meta.name.clone(),
+            layer_type: self.meta.layer_type,
+            text_data: self.meta.text_data.clone(),
+            vector_strokes: self.meta.vector_strokes.clone(),
+        }
+    }
+
+    /// Sets the content and returns the one from before.
+    fn set_content(&mut self, content: LayerContent) -> LayerContent {
+        LayerContent {
+            name: std::mem::replace(&mut self.meta.name, content.name),
+            layer_type: std::mem::replace(&mut self.meta.layer_type, content.layer_type),
+            text_data: std::mem::replace(&mut self.meta.text_data, content.text_data),
+            vector_strokes: std::mem::replace(&mut self.meta.vector_strokes, content.vector_strokes),
         }
     }
 
@@ -295,6 +315,7 @@ impl Document {
                 document_state_delta: Some(delta_val),
                 selection_delta: None,
                 stroke_list_delta: None,
+                content_delta: None,
                 peer_id: None,
                 stroke_id: None,
                 is_mask_edit: false,
@@ -450,6 +471,7 @@ impl Document {
             document_state_delta: None,
             selection_delta: None,
             stroke_list_delta: None,
+            content_delta: None,
             peer_id: None,
             stroke_id: None,
             is_mask_edit: false,
@@ -956,6 +978,7 @@ impl Document {
                 document_state_delta: None,
                 selection_delta: None,
                 stroke_list_delta,
+                content_delta: None,
                 peer_id: None,
                 stroke_id: None,
                 is_mask_edit: false,
@@ -1903,12 +1926,102 @@ impl Document {
                 document_state_delta: None,
                 selection_delta: None,
                 stroke_list_delta: None,
+                content_delta: None,
                 peer_id,
                 stroke_id,
                 is_mask_edit: is_mask,
             });
         }
         Ok(touched)
+    }
+
+    /// Replaces the text and the pixels of a text layer in one undo step. `rects` hold the drawn
+    /// text as RGBA8; everything else on the layer becomes empty.
+    pub fn commit_text_layer(
+        &mut self,
+        layer_id: &str,
+        name: String,
+        text_data: serde_json::Value,
+        rects: &[(RectI32, &[u8])],
+        scratch: Option<&dyn ScratchBackend>,
+    ) -> Result<(), String> {
+        let node = self
+            .layer_mut(layer_id)
+            .ok_or_else(|| format!("Layer not found: {layer_id}"))?;
+        if node.meta.layer_type != LayerType::Text {
+            return Err(format!("Not a text layer: {layer_id}"));
+        }
+        if node.meta.locked {
+            return Err("Target layer is locked".to_string());
+        }
+
+        let mut grid = node.grid.clone_cow();
+        grid.clear_raster();
+        let threshold = node.meta.mono_threshold.unwrap_or(128);
+        for (rect, bytes) in rects {
+            grid.write_rgba8_rect(bytes, *rect, threshold, scratch)?;
+        }
+        let before = node.grid.snapshot_all_cow(TileKind::Raster);
+        let tile_deltas = grid.diff_from_full_snapshot(layer_id, TileKind::Raster, &before);
+        node.grid = grid;
+        let after = LayerContent {
+            name,
+            layer_type: LayerType::Text,
+            text_data: Some(text_data),
+            vector_strokes: node.meta.vector_strokes.clone(),
+        };
+        let content_delta = ContentDelta {
+            layer_id: layer_id.to_string(),
+            rasterized: Vec::new(),
+            before: node.set_content(after.clone()),
+            after,
+        };
+        self.dirty_for_render = true;
+
+        let Self { history, layers, .. } = self;
+        let completed = layers
+            .iter()
+            .find(|l| l.meta.id == layer_id)
+            .is_some_and(|l| history.complete_added_text_layer(&l.meta, &l.grid));
+        if !completed {
+            self.record_layer_step(layer_id, "text", "Edit Text Layer", tile_deltas, None, None, None);
+            if let Some(entry) = self.history.entries_mut().last_mut() {
+                entry.content_delta = Some(content_delta);
+            }
+        }
+        Ok(())
+    }
+
+    /// Turns a text or vector layer into a raster layer with the same pixels, as one undo step.
+    /// Does nothing to other layers.
+    pub fn rasterize_layer(
+        &mut self,
+        layer_id: &str,
+        scratch: Option<&dyn ScratchBackend>,
+    ) -> Result<(), String> {
+        let node = self
+            .layer_mut(layer_id)
+            .ok_or_else(|| format!("Layer not found: {layer_id}"))?;
+        if !matches!(node.meta.layer_type, LayerType::Text | LayerType::Vector) {
+            return Ok(());
+        }
+        let after = LayerContent {
+            name: node.meta.name.clone(),
+            layer_type: LayerType::Raster,
+            text_data: None,
+            vector_strokes: None,
+        };
+        let content_delta = ContentDelta {
+            layer_id: layer_id.to_string(),
+            rasterized: raster_digests(&node.grid, scratch),
+            before: node.set_content(after.clone()),
+            after,
+        };
+        self.record_layer_step(layer_id, "layer", "Rasterize Layer", Vec::new(), None, None, None);
+        if let Some(entry) = self.history.entries_mut().last_mut() {
+            entry.content_delta = Some(content_delta);
+        }
+        Ok(())
     }
 
     /// Commits a batch of already-computed CoW tile deltas (e.g. from a live native DX12 brush stroke)
@@ -1967,6 +2080,7 @@ impl Document {
             document_state_delta: None,
             selection_delta: None,
             stroke_list_delta,
+            content_delta: None,
             peer_id,
             stroke_id,
             is_mask_edit: false,
@@ -2093,6 +2207,7 @@ impl Document {
                 document_state_delta,
                 selection_delta: None,
                 stroke_list_delta: None,
+                content_delta: None,
                 peer_id: None,
                 stroke_id: None,
                 is_mask_edit: false,
@@ -2207,7 +2322,7 @@ impl Document {
         let mut change = settled;
 
         for (entry_idx, is_undo) in steps {
-            let entry = self.history.entries()[entry_idx].clone();
+            let entry = self.history_step(entry_idx, is_undo, scratch);
             let sub = self.apply_history_entry(&entry, is_undo, true, scratch);
             change.merge(sub);
         }
@@ -2248,7 +2363,7 @@ impl Document {
             };
         };
 
-        let entry = self.history.entries()[idx].clone();
+        let entry = self.history_step(idx, true, scratch);
         change.merge(self.apply_history_entry(&entry, true, true, scratch));
         let change = change.finalize();
         self.dirty_for_render = true;
@@ -2289,7 +2404,7 @@ impl Document {
             };
         };
 
-        let entry = self.history.entries()[idx].clone();
+        let entry = self.history_step(idx, false, scratch);
         change.merge(self.apply_history_entry(&entry, false, true, scratch));
         let change = change.finalize();
         self.dirty_for_render = true;
@@ -2304,6 +2419,29 @@ impl Document {
             history: self.history.snapshot(),
             change,
         }
+    }
+
+    /// The step at `idx`. Rasterizing about to be redone first takes the content as it is now:
+    /// a collaborator can have changed the text or strokes since the undo.
+    fn history_step(
+        &mut self,
+        idx: usize,
+        is_undo: bool,
+        scratch: Option<&dyn ScratchBackend>,
+    ) -> HistoryEntry {
+        let Self { history, layers, .. } = self;
+        let entry = &mut history.entries_mut()[idx];
+        if let Some(delta) = entry.content_delta.as_mut().filter(|d| !is_undo && d.is_rasterizing()) {
+            let live = layers
+                .iter()
+                .find(|l| l.meta.id == delta.layer_id && l.meta.layer_type == delta.before.layer_type);
+            if let Some(node) = live {
+                delta.before = node.content();
+                delta.after.name = node.meta.name.clone();
+                delta.rasterized = raster_digests(&node.grid, scratch);
+            }
+        }
+        entry.clone()
     }
 
     /// Raster coords whose tile differs between two grids (pointer inequality or presence).
@@ -2446,9 +2584,37 @@ impl Document {
             change.layers_changed = true;
         }
 
+        // Content of a layer goes with its pixels: a newer text of a collaborator keeps both. It is
+        // theirs when the tiles were redrawn too. Other text data alone is no edit: the app
+        // rewrites 50.0 as 50. A rasterized layer whose pixels they changed stays one: drawing its
+        // text or strokes again would wipe theirs.
+        let content_step = entry.content_delta.as_ref().map(|delta| {
+            if is_undo { (delta, &delta.after, &delta.before) } else { (delta, &delta.before, &delta.after) }
+        });
+        let is_content_replaced = content_step.is_some_and(|(delta, from, _)| {
+            let words = |data: &Option<serde_json::Value>| data.as_ref().and_then(|d| d.get("text").cloned());
+            self.layer(&delta.layer_id).is_some_and(|n| {
+                let is_redrawn = || entry.tile_deltas.iter().any(|d| {
+                    let left = if is_undo { &d.after } else { &d.before };
+                    match (n.grid.tile_map(d.kind).get(&d.coord), left) {
+                        (Some(live), Some(left)) => !Arc::ptr_eq(live, left),
+                        (live, left) => live.is_some() != left.is_some(),
+                    }
+                });
+                n.meta.layer_type != from.layer_type
+                    || (conflict_aware
+                        && is_undo
+                        && delta.is_rasterizing()
+                        && raster_digests(&n.grid, scratch) != delta.rasterized)
+                    || (conflict_aware
+                        && n.meta.text_data != from.text_data
+                        && (words(&n.meta.text_data) != words(&from.text_data) || is_redrawn()))
+            })
+        });
+
         // 3. CoW raster & mask tile deltas
         let non_invertible = crate::history::merge::is_non_invertible_action(&entry.meta.action_type);
-        for delta in &entry.tile_deltas {
+        for delta in entry.tile_deltas.iter().filter(|_| !is_content_replaced) {
             let Some(node) = self.layer_mut(&delta.layer_id) else {
                 continue;
             };
@@ -2544,7 +2710,20 @@ impl Document {
             }
         }
 
-        // 5. Document-level canvas texture overlay restoration
+        // 5. Content of the layer, in step with its pixels
+        if let Some((delta, from, to)) = content_step.filter(|_| !is_content_replaced) {
+            if let Some(node) = self.layer_mut(&delta.layer_id) {
+                let mut content = to.clone();
+                if conflict_aware && node.meta.name != from.name {
+                    content.name = node.meta.name.clone();
+                }
+                node.set_content(content);
+                change.changed_layer_ids.insert(delta.layer_id.clone());
+                change.layers_changed = true;
+            }
+        }
+
+        // 6. Document-level canvas texture overlay restoration
         if let Some(ref doc_delta) = entry.document_state_delta {
             if let Some(obj) = doc_delta.as_object() {
                 let key = if is_undo {
@@ -2565,7 +2744,7 @@ impl Document {
             }
         }
 
-        // 5. The selection that moved with its pixels. Only while it is still the current one:
+        // 7. The selection that moved with its pixels. Only while it is still the current one:
         // selecting is not a history step, so a newer selection belongs to the user.
         if let Some(ref sd) = entry.selection_delta {
             let (expected, target) = if is_undo {

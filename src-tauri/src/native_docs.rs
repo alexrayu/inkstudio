@@ -1343,6 +1343,84 @@ pub fn ingest_dirty_rect(
     Ok(res)
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TextLayerCommit {
+    doc_id: String,
+    layer_id: String,
+    name: String,
+    text_data: serde_json::Value,
+    rects: Vec<RectI32>,
+}
+
+/// Splits a text commit: the length of the JSON as u32 LE, the JSON, then the RGBA8 pixels of
+/// each rect in order.
+fn unpack_text_commit(body: &[u8]) -> Result<(TextLayerCommit, Vec<(RectI32, &[u8])>), String> {
+    let (len, rest) = body.split_first_chunk::<4>().ok_or("Truncated text commit")?;
+    let (json, mut pixels) = rest
+        .split_at_checked(u32::from_le_bytes(*len) as usize)
+        .ok_or("Truncated text commit")?;
+    let mut commit: TextLayerCommit =
+        serde_json::from_slice(json).map_err(|e| format!("Invalid text commit: {e}"))?;
+    let mut rects = Vec::with_capacity(commit.rects.len());
+    for rect in std::mem::take(&mut commit.rects) {
+        let (bytes, rest) = (rect.width as usize)
+            .checked_mul(rect.height as usize)
+            .and_then(|n| n.checked_mul(4))
+            .and_then(|n| pixels.split_at_checked(n))
+            .ok_or("Text commit has too few pixels")?;
+        rects.push((rect, bytes));
+        pixels = rest;
+    }
+    if !pixels.is_empty() {
+        return Err("Text commit has too many pixels".to_string());
+    }
+    Ok((commit, rects))
+}
+
+/// Replaces text and pixels of a text layer in one undo step (see [`unpack_text_commit`]).
+pub fn commit_text_layer(
+    body: &[u8],
+) -> Result<(DocumentMetaSnapshot, CollabLocalPixels), String> {
+    let (TextLayerCommit { doc_id, layer_id, name, text_data, .. }, rects) =
+        unpack_text_commit(body)?;
+    native_engine::barrier_flush_active_stroke(true);
+    let docs = documents_handle();
+    let res = {
+        let mut mgr = docs.write();
+        let scratch = Arc::clone(mgr.scratch_backend());
+        let doc = mgr
+            .get_document_mut(&doc_id)
+            .ok_or_else(|| format!("Document not found: {doc_id}"))?;
+        let only = [layer_id.clone()];
+        let probe = crate::native_tools::collab_probe(doc, Some(&only));
+        doc.commit_text_layer(&layer_id, name, text_data, &rects, Some(scratch.as_ref()))?;
+        let collab = crate::native_tools::collab_finish(&doc_id, doc, probe, None);
+        let snap = doc.snapshot_meta();
+        let _ = mgr.enforce_memory_budget();
+        (snap, collab)
+    };
+    native_engine::sync_active_document();
+    Ok(res)
+}
+
+/// Turns a text or vector layer into a raster layer in one undo step.
+pub fn rasterize_layer(doc_id: &str, layer_id: &str) -> Result<DocumentMetaSnapshot, String> {
+    native_engine::barrier_flush_active_stroke(true);
+    let docs = documents_handle();
+    let snap = {
+        let mut mgr = docs.write();
+        let scratch = Arc::clone(mgr.scratch_backend());
+        let doc = mgr
+            .get_document_mut(doc_id)
+            .ok_or_else(|| format!("Document not found: {doc_id}"))?;
+        doc.rasterize_layer(layer_id, Some(scratch.as_ref()))?;
+        doc.snapshot_meta()
+    };
+    native_engine::sync_active_document();
+    Ok(snap)
+}
+
 pub fn undo(doc_id: &str) -> Result<NativeHistoryMutationResult, String> {
     native_engine::barrier_flush_active_stroke(true);
     let docs = documents_handle();
@@ -1467,6 +1545,7 @@ pub fn push_history_meta(
         document_state_delta,
         selection_delta: None,
         stroke_list_delta: None,
+        content_delta: None,
         peer_id: None,
         stroke_id: None,
         is_mask_edit: false,
@@ -2762,6 +2841,78 @@ mod tests {
         let layer = doc.layer("csp-frames").expect("frame folder");
         assert_eq!(layer.meta.layer_type, LayerType::FrameFolder);
         assert_eq!(layer.meta.comic_frames, Some(vec![frame]));
+    }
+
+    #[test]
+    fn test_undo_of_a_text_edit_returns_the_old_text_to_the_app() {
+        let doc_id = "doc-text-undo";
+        let mut text = LayerNode {
+            meta: LayerNodeMeta::new_raster("t", "old"),
+            grid: SparseLayerGrid::new(TileFormat::Color32Bit),
+        };
+        text.meta.layer_type = LayerType::Text;
+        text.meta.text_data = Some(serde_json::json!({ "text": "old" }));
+        text.grid.fill_solid_layer(64, 64, [255, 0, 0, 255]);
+        let dims = CanvasDimensions { width: 64, height: 64, dpi: 72 };
+        let doc = Document::from_layers(
+            doc_id, "Text", dims, CanvasColorMode::Color, vec![text], Some("t".to_string()), 20,
+        );
+        documents_handle().write().insert_and_activate(doc);
+        let json = serde_json::json!({
+            "docId": doc_id, "layerId": "t", "name": "new", "textData": { "text": "new" },
+            "rects": [{ "x": 0, "y": 0, "width": 1, "height": 1 }],
+        })
+        .to_string();
+        let mut body = (json.len() as u32).to_le_bytes().to_vec();
+        body.extend(json.as_bytes());
+        body.extend([0, 0, 255, 255]);
+        commit_text_layer(&body).expect("commit failed");
+
+        let pixel = || {
+            let docs = documents_handle();
+            let mgr = docs.read();
+            let layer = mgr.get_document(doc_id).unwrap().layer("t").unwrap();
+            layer.grid.read_rgba8_rect(RectI32::new(0, 0, 1, 1), false, None).unwrap()
+        };
+        assert_eq!(pixel(), [0, 0, 255, 255]);
+        for (step, text, rgba) in [
+            (undo as fn(&str) -> _, "old", [255, 0, 0, 255]),
+            (redo, "new", [0, 0, 255, 255]),
+        ] {
+            let res = step(doc_id).expect("history step failed");
+            assert!(res.layers_changed);
+            assert_eq!(res.doc.layers[0].name, text);
+            assert_eq!(res.doc.layers[0].text_data, Some(serde_json::json!({ "text": text })));
+            assert_eq!(pixel(), rgba);
+        }
+        close_document(doc_id);
+    }
+
+    #[test]
+    fn test_unpack_text_commit_checks_all_lengths() {
+        let json = serde_json::json!({
+            "docId": "d", "layerId": "t", "name": "Hi", "textData": { "text": "Hi" },
+            "rects": [
+                { "x": 0, "y": 0, "width": 2, "height": 1 },
+                { "x": -5, "y": 9, "width": 1, "height": 1 },
+            ],
+        })
+        .to_string();
+        let mut body = (json.len() as u32).to_le_bytes().to_vec();
+        body.extend(json.as_bytes());
+        let pixels = body.len();
+        body.extend(1..=12);
+
+        let (commit, rects) = unpack_text_commit(&body).unwrap();
+        assert_eq!((commit.layer_id.as_str(), commit.name.as_str()), ("t", "Hi"));
+        assert_eq!(rects[0].1, (1..=8).collect::<Vec<u8>>());
+        assert_eq!(rects[1], (RectI32::new(-5, 9, 1, 1), &[9u8, 10, 11, 12][..]));
+
+        for cut in [0, 3, 4, pixels - 1, pixels, body.len() - 1] {
+            assert!(unpack_text_commit(&body[..cut]).is_err(), "cut at {cut}");
+        }
+        body.push(0);
+        assert!(unpack_text_commit(&body).is_err());
     }
 
     #[test]

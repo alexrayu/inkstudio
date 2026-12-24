@@ -2710,12 +2710,14 @@ export async function addNativeLayer(
   insertIndex?: number,
   recordHistory: boolean = true
 ): Promise<NativeDocumentMetaSnapshot | null> {
-  if (!(await ensureNativeBridgeActive())) return null;
-  return invokeNative<NativeDocumentMetaSnapshot>('native_engine_add_layer', {
-    docId,
-    layer: toNativeLayerNodeMeta(layer),
-    insertIndex: insertIndex ?? null,
-    recordHistory,
+  return inVectorRasterOrder(async () => {
+    if (!(await ensureNativeBridgeActive())) return null;
+    return invokeNative<NativeDocumentMetaSnapshot>('native_engine_add_layer', {
+      docId,
+      layer: toNativeLayerNodeMeta(layer),
+      insertIndex: insertIndex ?? null,
+      recordHistory,
+    });
   });
 }
 
@@ -2757,12 +2759,14 @@ export async function reorderNativeLayers(
   parentOverrides?: Record<string, string | null>,
   recordHistory: boolean = true
 ): Promise<NativeDocumentMetaSnapshot | null> {
-  if (!(await ensureNativeBridgeActive())) return null;
-  return invokeNative<NativeDocumentMetaSnapshot>('native_engine_reorder_layers', {
-    docId,
-    orderedIds,
-    parentOverrides: parentOverrides ?? null,
-    recordHistory,
+  return inVectorRasterOrder(async () => {
+    if (!(await ensureNativeBridgeActive())) return null;
+    return invokeNative<NativeDocumentMetaSnapshot>('native_engine_reorder_layers', {
+      docId,
+      orderedIds,
+      parentOverrides: parentOverrides ?? null,
+      recordHistory,
+    });
   });
 }
 
@@ -2795,9 +2799,9 @@ export async function syncNativeLayers(
     documentStateDelta?: DocumentStateDelta;
   }
 ): Promise<NativeDocumentMetaSnapshot | null> {
-  if (!(await ensureNativeBridgeActive())) return null;
-  const sync = () =>
-    invokeNative<NativeDocumentMetaSnapshot>('native_engine_sync_layers', {
+  const sync = async () => {
+    if (!(await ensureNativeBridgeActive())) return null;
+    return invokeNative<NativeDocumentMetaSnapshot>('native_engine_sync_layers', {
       docId,
       layers: layers.map(toNativeLayerNodeMeta),
       activeLayerId: activeLayerId ?? null,
@@ -2806,7 +2810,9 @@ export async function syncNativeLayers(
       duplicates: options?.duplicates ?? [],
       documentStateDelta: options?.documentStateDelta ?? null,
     });
-  return options?.duplicates?.length ? inVectorRasterOrder(sync) : sync();
+  };
+  // An older list must never arrive after a newer one, or after an edit or undo of its content
+  return inVectorRasterOrder(sync);
 }
 
 export function setNativeActiveLayer(
@@ -3066,6 +3072,53 @@ export async function ingestNativeDirtyRect(params: {
   return invoke<NativeDocumentMetaSnapshot>('native_engine_ingest_dirty_rect', payload, {
     headers,
   });
+}
+
+/**
+ * Replaces text and pixels of a text layer in one undo step. Everything goes in one call, so an
+ * undo can never land between the old and the new text.
+ */
+export async function commitNativeTextLayer(params: {
+  docId: string;
+  layer: LayerItem;
+  chunks: Array<{ x: number; y: number; width: number; height: number; bytes: Uint8Array }>;
+}): Promise<NativeDocumentMetaSnapshot | null> {
+  if (!cachedNativeActive || !isTauriDesktopRuntime()) return null;
+  const { docId, layer, chunks } = params;
+  const json = new TextEncoder().encode(
+    JSON.stringify({
+      docId,
+      layerId: layer.id,
+      name: layer.name,
+      textData: layer.textData,
+      rects: chunks.map(({ x, y, width, height }) => ({ x, y, width, height })),
+    })
+  );
+  const size = chunks.reduce((sum, c) => sum + c.bytes.byteLength, 4 + json.byteLength);
+  const payload = new Uint8Array(size);
+  new DataView(payload.buffer).setUint32(0, json.byteLength, true);
+  payload.set(json, 4);
+  let offset = 4 + json.byteLength;
+  for (const { bytes } of chunks) {
+    payload.set(bytes, offset);
+    offset += bytes.byteLength;
+  }
+  return inVectorRasterOrder(async () => {
+    const invoke = await getTauriInvoke();
+    return invoke<NativeDocumentMetaSnapshot>('native_engine_commit_text_layer', payload);
+  }, true);
+}
+
+/** Turns a text or vector layer into a raster layer in one undo step, after its last stroke. */
+export async function rasterizeNativeLayer(
+  docId: string,
+  layerId: string
+): Promise<NativeDocumentMetaSnapshot | null> {
+  if (!cachedNativeActive || !isTauriDesktopRuntime()) return null;
+  return inVectorRasterOrder(
+    () => invokeNative<NativeDocumentMetaSnapshot>('native_engine_rasterize_layer', { docId, layerId }),
+    true
+  );
 }
 
 // ---------------------------------------------------------------------------
