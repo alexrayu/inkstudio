@@ -84,6 +84,8 @@ export const JA_MENU: TranslationDictionary = {
   'Merge Selected Layers': '選択レイヤーを結合',
   'Merged selected layers': '選択したレイヤーを結合しました',
   'Could not merge the selected layers': '選択したレイヤーを結合できませんでした',
+  'The text could not be changed': 'テキストを変更できませんでした',
+  'The layer could not be rasterized': 'レイヤーをラスタライズできませんでした',
   'Select at least two visible layers to merge': '結合するには表示中のレイヤーを2枚以上選択してください',
   'Unlock the selected layers to merge them': '結合するには選択したレイヤーのロックを解除してください',
   'Also select the folder these layers are clipped to': 'クリッピング先のフォルダーも選択してください',

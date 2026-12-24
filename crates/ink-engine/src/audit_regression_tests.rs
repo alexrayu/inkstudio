@@ -425,6 +425,7 @@ fn test_history_plan_jump_skips_selectively_undone_tombstones() {
             document_state_delta: None,
             selection_delta: None,
             stroke_list_delta: None,
+            content_delta: None,
             peer_id: Some("peer-a".to_string()),
             stroke_id: Some(format!("stroke-{i}")),
             is_mask_edit: false,
@@ -483,4 +484,274 @@ fn test_collab_tile_delta_rejects_truncated_lz4_and_subrect_without_panicking() 
     sub_pkt.extend_from_slice(&short_compressed);
     let res2 = apply_tile_delta_packet(&mut doc, &layer_id, &sub_pkt, false, None);
     assert!(res2.is_err());
+}
+
+/// Opaque black pixels for a rect of a text commit.
+fn ink(rect: RectI32) -> Vec<u8> {
+    [0, 0, 0, 255].repeat((rect.width * rect.height) as usize)
+}
+
+fn commit_text(doc: &mut Document, text: &str, rects: &[RectI32]) {
+    let pixels: Vec<Vec<u8>> = rects.iter().map(|r| ink(*r)).collect();
+    let rects: Vec<(RectI32, &[u8])> =
+        rects.iter().copied().zip(pixels.iter().map(Vec::as_slice)).collect();
+    doc.commit_text_layer("t", text.to_string(), serde_json::json!({ "text": text }), &rects, None)
+        .unwrap();
+}
+
+/// Text, layer name and the drawn tiles of the text layer.
+fn text_state(doc: &Document) -> Option<(String, String, Vec<TileCoord>)> {
+    let node = doc.layer("t")?;
+    let text = node.meta.text_data.as_ref().map_or(String::new(), |d| d["text"].as_str().unwrap().to_string());
+    let mut tiles: Vec<TileCoord> = node.grid.tiles.keys().copied().collect();
+    tiles.sort_unstable_by_key(|c| (c.ty, c.tx));
+    Some((node.meta.name.clone(), text, tiles))
+}
+
+fn doc_with_added_text_layer() -> Document {
+    let art = LayerNode::new(LayerNodeMeta::new_raster("art", "Art"), TileFormat::Color32Bit);
+    let mut doc = Document::from_layers(
+        "text-undo",
+        "Text",
+        CanvasDimensions { width: 4096, height: 4096, dpi: 72 },
+        CanvasColorMode::Color,
+        vec![art],
+        Some("art".to_string()),
+        20,
+    );
+    let mut meta = LayerNodeMeta::new_raster("t", "Text 1");
+    meta.layer_type = LayerType::Text;
+    doc.add_layer(meta, None, true, true);
+    doc
+}
+
+#[test]
+fn test_text_edit_is_one_undo_step_with_text_and_pixels() {
+    let mut doc = doc_with_added_text_layer();
+    // Large text arrives in several rects
+    commit_text(&mut doc, "old", &[RectI32::new(0, 0, 1024, 64), RectI32::new(1024, 0, 512, 64)]);
+    let old = text_state(&doc);
+    let steps = doc.history.entries().len();
+
+    commit_text(&mut doc, "new", &[RectI32::new(2048, 2048, 64, 64)]);
+    let new = text_state(&doc);
+    assert_eq!(doc.history.entries().len(), steps + 1);
+    assert_ne!(old, new);
+
+    let change = doc.undo();
+    assert_eq!(text_state(&doc), old);
+    assert!(change.layers_changed);
+    // Collaborators get the old tiles back and the new ones emptied
+    assert!(change.changed_tiles["t"].len() > old.as_ref().unwrap().2.len());
+    doc.redo();
+    assert_eq!(text_state(&doc), new);
+}
+
+#[test]
+fn test_first_text_belongs_to_the_step_that_added_the_layer() {
+    let mut doc = doc_with_added_text_layer();
+    // The app stores the text data before the drawing arrives
+    let mut metas: Vec<LayerNodeMeta> = doc.layers.iter().map(|l| l.meta.clone()).collect();
+    metas.iter_mut().find(|m| m.id == "t").unwrap().text_data = Some(serde_json::json!({ "text": "first" }));
+    doc.sync_layers_metadata(metas, Some("t".to_string()));
+    let steps = doc.history.entries().len();
+    commit_text(&mut doc, "first", &[RectI32::new(0, 0, 64, 64)]);
+    let first = text_state(&doc);
+    assert_eq!(doc.history.entries().len(), steps);
+
+    doc.undo();
+    assert_eq!(text_state(&doc), None);
+    doc.redo();
+    assert_eq!(text_state(&doc), first);
+
+    // An edit right after is a step of its own
+    commit_text(&mut doc, "second", &[RectI32::new(512, 0, 64, 64)]);
+    doc.undo();
+    assert_eq!(text_state(&doc), first);
+    doc.undo();
+    assert_eq!(text_state(&doc), None);
+}
+
+#[test]
+fn test_first_text_finds_its_add_step_behind_strokes_of_others() {
+    let mut doc = doc_with_added_text_layer();
+    let steps = doc.history.entries().len();
+    let rect = RectI32::new(0, 0, 8, 8);
+    let peer = Some("peer".to_string());
+    doc.ingest_dirty_rect("art", rect, &ink(rect), false, true, "brush", "Stroke", peer, None, None).unwrap();
+    commit_text(&mut doc, "first", &[RectI32::new(0, 0, 64, 64)]);
+    assert_eq!(doc.history.entries().len(), steps + 1);
+    assert!(doc.selective_undo(Some("local"), None).applied);
+    assert_eq!(text_state(&doc), None);
+}
+
+#[test]
+fn test_undo_of_a_text_edit_keeps_the_layers_of_others() {
+    let mut doc = doc_with_added_text_layer();
+    commit_text(&mut doc, "old", &[RectI32::new(0, 0, 64, 64)]);
+    commit_text(&mut doc, "new", &[RectI32::new(0, 0, 64, 64)]);
+    doc.add_layer(LayerNodeMeta::new_raster("peer", "Peer"), None, false, false);
+    assert!(doc.selective_undo(Some("local"), None).applied);
+    assert_eq!(text_state(&doc).unwrap().1, "old");
+    assert!(doc.layer("peer").is_some());
+    assert!(doc.selective_redo(Some("local")).applied);
+    assert_eq!(text_state(&doc).unwrap().1, "new");
+    assert!(doc.layer("peer").is_some());
+}
+
+#[test]
+fn test_undo_of_a_text_edit_keeps_the_newer_text_and_name_of_others() {
+    let edit = |doc: &mut Document, name: &str, text: &str| {
+        let mut metas: Vec<LayerNodeMeta> = doc.layers.iter().map(|l| l.meta.clone()).collect();
+        let meta = metas.iter_mut().find(|m| m.id == "t").unwrap();
+        meta.name = name.to_string();
+        meta.text_data = Some(serde_json::json!({ "text": text }));
+        doc.sync_layers_metadata(metas, None);
+    };
+    let mut doc = doc_with_added_text_layer();
+    commit_text(&mut doc, "old", &[RectI32::new(0, 0, 64, 64)]);
+    commit_text(&mut doc, "new", &[RectI32::new(0, 0, 64, 64)]);
+
+    edit(&mut doc, "Renamed", "new");
+    assert!(doc.selective_undo(Some("local"), None).applied);
+    let (name, text, _) = text_state(&doc).unwrap();
+    assert_eq!((name.as_str(), text.as_str()), ("Renamed", "old"));
+    assert!(doc.selective_redo(Some("local")).applied);
+
+    // A moved text is still the same one, also with numbers in another form
+    let mut metas: Vec<LayerNodeMeta> = doc.layers.iter().map(|l| l.meta.clone()).collect();
+    metas.iter_mut().find(|m| m.id == "t").unwrap().text_data =
+        Some(serde_json::json!({ "text": "new", "x": 5 }));
+    doc.sync_layers_metadata(metas, None);
+    assert!(doc.selective_undo(Some("local"), None).applied);
+    assert_eq!(doc.layer("t").unwrap().meta.text_data, Some(serde_json::json!({ "text": "old" })));
+    assert!(doc.selective_redo(Some("local")).applied);
+
+    // They move the text: same words, drawn elsewhere
+    let redraw = |doc: &mut Document, x: i32| {
+        let rect = RectI32::new(x, 512, 64, 64);
+        let grid = &mut doc.layer_mut("t").unwrap().grid;
+        grid.clear_raster();
+        grid.write_rgba8_rect(&ink(rect), rect, 128, None).unwrap();
+    };
+    let mut moved = doc.clone_cow_snapshot();
+    let mut metas: Vec<LayerNodeMeta> = moved.layers.iter().map(|l| l.meta.clone()).collect();
+    metas.iter_mut().find(|m| m.id == "t").unwrap().text_data =
+        Some(serde_json::json!({ "text": "new", "x": 1024 }));
+    moved.sync_layers_metadata(metas, None);
+    redraw(&mut moved, 1024);
+    let (before, data) = (text_state(&moved), moved.layer("t").unwrap().meta.text_data.clone());
+    moved.selective_undo(Some("local"), None);
+    assert_eq!(text_state(&moved), before);
+    assert_eq!(moved.layer("t").unwrap().meta.text_data, data);
+
+    // Their text is redrawn here without a history step
+    edit(&mut doc, "theirs", "theirs");
+    redraw(&mut doc, 512);
+    let theirs = text_state(&doc);
+    doc.selective_undo(Some("local"), None);
+    assert_eq!(text_state(&doc), theirs, "text and drawing stay");
+    doc.selective_redo(Some("local"));
+    assert_eq!(text_state(&doc), theirs);
+}
+
+#[test]
+fn test_rasterizing_is_one_undo_step_for_this_layer_only() {
+    let strokes = serde_json::json!([{ "id": "s1" }]);
+    let mut doc = doc_with_added_text_layer();
+    commit_text(&mut doc, "words", &[RectI32::new(0, 0, 64, 64)]);
+    let mut lines = LayerNodeMeta::new_raster("v", "Lines");
+    lines.layer_type = LayerType::Vector;
+    lines.vector_strokes = Some(strokes.clone());
+    doc.add_layer(lines, None, false, false);
+    let rect = RectI32::new(0, 0, 64, 64);
+    doc.layer_mut("v").unwrap().grid.write_rgba8_rect(&ink(rect), rect, 128, None).unwrap();
+    let steps = doc.history.entries().len();
+    let content = |doc: &Document, id: &str| {
+        let meta = &doc.layer(id).unwrap().meta;
+        (meta.layer_type, meta.text_data.clone(), meta.vector_strokes.clone())
+    };
+
+    for id in ["t", "v"] {
+        let (before, tiles) = (content(&doc, id), text_state(&doc).unwrap().2);
+        doc.rasterize_layer(id, None).unwrap();
+        assert_eq!(content(&doc, id), (LayerType::Raster, None, None));
+        assert_eq!(text_state(&doc).unwrap().2, tiles, "pixels stay");
+        // Again does nothing
+        doc.rasterize_layer(id, None).unwrap();
+        assert_eq!(doc.history.entries().len(), steps + 1);
+
+        doc.add_layer(LayerNodeMeta::new_raster(format!("peer-{id}"), "Peer"), None, false, false);
+        assert!(doc.selective_undo(Some("local"), None).applied);
+        assert_eq!(content(&doc, id), before);
+        assert!(doc.layer(&format!("peer-{id}")).is_some());
+        assert!(doc.selective_redo(Some("local")).applied);
+        assert_eq!(content(&doc, id), (LayerType::Raster, None, None));
+        doc.undo();
+        assert_eq!(content(&doc, id), before);
+
+        // Changed by a collaborator between undo and redo
+        let node = doc.layer_mut(id).unwrap();
+        node.meta.vector_strokes = (id == "v").then(|| serde_json::json!([{ "id": "s1" }, { "id": "s2" }]));
+        node.meta.text_data = (id == "t").then(|| serde_json::json!({ "text": "words", "x": 9 }));
+        let theirs = content(&doc, id);
+        doc.redo();
+        assert_eq!(content(&doc, id), (LayerType::Raster, None, None));
+        doc.undo();
+        assert_eq!(content(&doc, id), theirs);
+
+        // A collaborator paints on the mask, and draws a stroke that they take back
+        let rect = RectI32::new(300, 300, 8, 8);
+        let peer_draws = |doc: &mut Document, bytes: &[u8], is_mask: bool| {
+            let peer = Some("peer".to_string());
+            doc.ingest_dirty_rect(id, rect, bytes, is_mask, false, "brush", "Stroke", peer, None, None).unwrap();
+        };
+        doc.redo();
+        peer_draws(&mut doc, &[90; 64], true);
+        peer_draws(&mut doc, &ink(rect), false);
+        peer_draws(&mut doc, &[0; 256], false);
+        doc.undo();
+        assert_eq!(content(&doc, id), theirs);
+
+        // They clear the layer, or their stroke stays
+        for is_cleared in [true, false] {
+            doc.redo();
+            let grid = doc.layer(id).unwrap().grid.clone_cow();
+            if is_cleared {
+                doc.clear_layer(id, false).unwrap();
+            } else {
+                peer_draws(&mut doc, &ink(rect), false);
+            }
+            for _ in 0..2 {
+                doc.undo();
+                assert_eq!(content(&doc, id), (LayerType::Raster, None, None));
+                doc.redo();
+            }
+            doc.layer_mut(id).unwrap().grid = grid;
+            doc.undo();
+            assert_eq!(content(&doc, id), theirs);
+        }
+    }
+    assert!(doc.rasterize_layer("missing", None).is_err());
+}
+
+#[test]
+fn test_failed_text_commit_changes_nothing() {
+    let mut doc = doc_with_added_text_layer();
+    commit_text(&mut doc, "old", &[RectI32::new(0, 0, 64, 64)]);
+    let old = text_state(&doc);
+    let steps = doc.history.entries().len();
+    let good = RectI32::new(256, 0, 64, 64);
+    let pixels = ink(good);
+    let rects = [(good, pixels.as_slice()), (good, &pixels[4..])];
+    let text = serde_json::json!({ "text": "new" });
+    assert!(doc.commit_text_layer("t", "new".to_string(), text.clone(), &rects, None).is_err());
+    assert_eq!(text_state(&doc), old);
+    assert_eq!(doc.history.entries().len(), steps);
+
+    // Neither locked layers nor other ones take text
+    doc.layer_mut("t").unwrap().meta.locked = true;
+    assert!(doc.commit_text_layer("t", "new".to_string(), text.clone(), &[], None).is_err());
+    assert_eq!(text_state(&doc), old);
+    assert!(doc.commit_text_layer("art", "new".to_string(), text, &[], None).is_err());
 }

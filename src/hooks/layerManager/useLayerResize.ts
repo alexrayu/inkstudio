@@ -353,7 +353,7 @@ export function useLayerResize(ctx: LayerManagerContext) {
             await syncNativeLayers(docId, nextLayers, curActiveLayerId);
             for (const layer of nextLayers) {
               if (layer.type === 'text' && layer.textData) {
-                await syncVectorObjectLayerToGrid(layer, newDims, docId, false);
+                await syncVectorObjectLayerToGrid(layer, newDims, docId);
               } else if (layer.type === 'vector' && layer.vectorStrokes && layer.vectorStrokes.length > 0) {
                 await nativeRasterizeVectorLayer(
                   layer.id,

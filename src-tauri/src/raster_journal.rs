@@ -223,6 +223,9 @@ impl JournalWorker {
                     if let Some(ref strokes) = entry.stroke_list_delta {
                         stroke_layers.insert(&strokes.layer_id);
                     }
+                    if let Some(ref content) = entry.content_delta {
+                        stroke_layers.insert(&content.layer_id);
+                    }
                     if let Some(ref tree) = entry.layer_tree_delta {
                         // Structural edits (merge, rasterize, duplicate...): journal the full
                         // current contents of every touched layer, plus removals of tiles that
@@ -570,6 +573,14 @@ mod tests {
         // Same pixels, one more stroke: the list alone is enough for an entry
         draw(&["a", "b"]);
         assert_eq!(recovered().0, serde_json::json!([{ "id": "a" }, { "id": "b" }]));
+        // A checkpoint of the rasterized layer has no strokes: undo has to write them again
+        docs.write().get_document_mut(doc_id).unwrap().rasterize_layer("vector", None).unwrap();
+        recovered();
+        let journal_size = || std::fs::metadata(session_dir.join("journal.wal")).unwrap().len();
+        let size = journal_size();
+        docs.write().get_document_mut(doc_id).unwrap().undo();
+        assert_eq!(recovered().0, serde_json::json!([{ "id": "a" }, { "id": "b" }]));
+        assert!(journal_size() > size);
         for left in [serde_json::json!([{ "id": "a" }]), serde_json::json!([])] {
             docs.write().get_document_mut(doc_id).unwrap().undo();
             assert_eq!(recovered().0, left);

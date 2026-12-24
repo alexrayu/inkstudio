@@ -2609,6 +2609,36 @@ async fn native_engine_ingest_dirty_rect(
 }
 
 #[tauri::command]
+async fn native_engine_commit_text_layer(
+    app: tauri::AppHandle,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ink_engine::DocumentMetaSnapshot, String> {
+    let body = raw_body(&request)?.to_vec();
+    let (snap, collab) =
+        tauri::async_runtime::spawn_blocking(move || native_docs::commit_text_layer(&body))
+            .await
+            .map_err(|e| format!("Text layer commit worker failed: {e}"))??;
+    emit_doc_history(&app, &snap.id, &snap.history);
+    native_tools::emit_collab_local_pixels(&app, collab);
+    Ok(snap)
+}
+
+#[tauri::command]
+async fn native_engine_rasterize_layer(
+    app: tauri::AppHandle,
+    doc_id: String,
+    layer_id: String,
+) -> Result<ink_engine::DocumentMetaSnapshot, String> {
+    let snap = tauri::async_runtime::spawn_blocking(move || {
+        native_docs::rasterize_layer(&doc_id, &layer_id)
+    })
+    .await
+    .map_err(|e| format!("Rasterize layer worker failed: {e}"))??;
+    emit_doc_history(&app, &snap.id, &snap.history);
+    Ok(snap)
+}
+
+#[tauri::command]
 async fn native_engine_undo(
     app: tauri::AppHandle,
     doc_id: String,
@@ -3586,6 +3616,8 @@ pub fn run() {
             native_engine_remove_mask,
             native_engine_resize_canvas,
             native_engine_ingest_dirty_rect,
+            native_engine_commit_text_layer,
+            native_engine_rasterize_layer,
             native_engine_undo,
             native_engine_redo,
             native_engine_jump_history,

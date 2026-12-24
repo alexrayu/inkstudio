@@ -84,6 +84,8 @@ export const ES_MENU: TranslationDictionary = {
   'Merge Selected Layers': 'Combinar capas seleccionadas',
   'Merged selected layers': 'Capas seleccionadas combinadas',
   'Could not merge the selected layers': 'No se pudieron combinar las capas seleccionadas',
+  'The text could not be changed': 'No se pudo cambiar el texto',
+  'The layer could not be rasterized': 'No se pudo rasterizar la capa',
   'Select at least two visible layers to merge': 'Selecciona al menos dos capas visibles para combinar',
   'Unlock the selected layers to merge them': 'Desbloquea las capas seleccionadas para combinarlas',
   'Also select the folder these layers are clipped to': 'Selecciona también la carpeta a la que están recortadas estas capas',

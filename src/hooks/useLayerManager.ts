@@ -17,6 +17,7 @@ import {
   SoloLayerState,
   computeRestoreSolo,
   computeSoloToggle,
+  hasSameVisibility,
 } from '../utils/layerOrganization';
 import { computeLayerSelection } from './layerManager/layerTreeOps';
 import { LayerManagerContext, UseLayerManagerProps } from './layerManager/types';
@@ -353,7 +354,10 @@ export function useLayerManager({
   const applyLayerTreeDeltaWithSoloSync = useCallback<typeof specialLayers.applyLayerTreeDelta>(
     (delta, direction) => {
       const key = activeSessionIdRef.current || '__default__';
-      if (soloStatesBySessionRef.current.has(key)) {
+      if (
+        soloStatesBySessionRef.current.has(key) &&
+        !hasSameVisibility(delta.beforeLayers, delta.afterLayers)
+      ) {
         soloStatesBySessionRef.current.delete(key);
         setSoloLayerId(null);
       }

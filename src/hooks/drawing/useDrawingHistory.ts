@@ -250,7 +250,8 @@ export function useDrawingHistory({
     [resolveSnapshotIndex]
   );
 
-  /** Stroke lists when the running undo or redo was sent: a different list now means an edit. */
+  /** Texts and stroke lists when the running undo or redo was sent: another one means an edit. */
+  const textsBeforeStepRef = useRef(new Map<string, LayerItem['textData']>());
   const strokeListsBeforeStepRef = useRef(new Map<string, VectorStroke[] | undefined>());
 
   const applyNativeMutationResult = useCallback(
@@ -285,8 +286,18 @@ export function useDrawingHistory({
         documentStoreActions.setDimensions(res.doc.dimensions, res.doc.id);
       }
       if (res.layersChanged) {
-        const hydrated = res.doc.layers.map(fromNativeLayerNodeMeta);
         const prevLayers = layersRef.current ?? [];
+        const hydrated = res.doc.layers.map(fromNativeLayerNodeMeta).map((layer) => {
+          const live = prevLayers.find((l) => l.id === layer.id);
+          if (!live || !textsBeforeStepRef.current.has(layer.id)) return layer;
+          // The engine gets edits made during the step after it
+          if (live.textData !== textsBeforeStepRef.current.get(layer.id)) {
+            return { ...layer, name: live.name, type: live.type, textData: live.textData };
+          }
+          return live.vectorStrokes !== strokeListsBeforeStepRef.current.get(layer.id)
+            ? { ...layer, vectorStrokes: live.vectorStrokes }
+            : layer;
+        });
         const prevActive = activeLayerIdRef.current;
         const nextActive = res.doc.activeLayerId ?? hydrated[0]?.id ?? '';
         layersRef.current = hydrated;
@@ -506,6 +517,9 @@ export function useDrawingHistory({
           try {
             strokeListsBeforeStepRef.current = new Map(
               (layersRef.current ?? []).map((l) => [l.id, l.vectorStrokes])
+            );
+            textsBeforeStepRef.current = new Map(
+              (layersRef.current ?? []).map((l) => [l.id, l.textData])
             );
             const result = await executor({ docId, opSeq, docGen });
             finish(result);
