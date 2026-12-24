@@ -99,7 +99,7 @@ struct LayerTileUniforms {
     layer_sub_color: [f32; 4],
     /// `[offset_x, offset_y, texel_px, texture_mix]`
     tone_ext: [f32; 4],
-    /// `[map_mode, invert_texture, reflect_opacity, _]`
+    /// `[map_mode, invert_texture, reflect_opacity, white_between_dots]`
     tone_ext_flags: [u32; 4],
 }
 
@@ -2920,7 +2920,7 @@ fn resolve_layer_tone_gpu(
             if tone_on { r.mode } else { 0 },
             u32::from(r.invert),
             u32::from(r.reflect_opacity),
-            0,
+            u32::from(r.white),
         ],
         analytic_code: r.analytic_code,
         cell,

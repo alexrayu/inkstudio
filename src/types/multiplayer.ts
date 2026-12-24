@@ -189,6 +189,7 @@ export type LayerClearableField =
   | 'toneTextureMix'
   | 'toneTextureInvert'
   | 'toneReflectOpacity'
+  | 'toneWhite'
   | 'layerColorEnabled'
   | 'layerColor'
   | 'layerSubColor'

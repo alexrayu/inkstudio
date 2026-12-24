@@ -84,14 +84,17 @@ export const TONE_DEFAULTS = {
   textureMix: 0,
 } as const;
 
+/** Imported tones go beyond the slider. The renderer draws nothing finer than this. */
+export const MAX_TONE_FREQUENCY = 1200;
+
 /** Clamps / sanitizes the extended tone fields of a layer patch. */
 export function sanitizeTonePatch(
   patch: Partial<LayerItem>
 ): Partial<LayerItem> {
   const out: Partial<LayerItem> = { ...patch };
   const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
-  if (out.toneFrequency !== undefined) out.toneFrequency = clamp(Math.round(out.toneFrequency * 2) / 2, 5, 85);
-  if (out.toneAngle !== undefined) out.toneAngle = clamp(Math.round(out.toneAngle), 0, 90);
+  if (out.toneFrequency !== undefined) out.toneFrequency = clamp(out.toneFrequency, 1, MAX_TONE_FREQUENCY);
+  if (out.toneAngle !== undefined) out.toneAngle = clamp(Math.round(out.toneAngle), 0, 179);
   if (out.toneDensity !== undefined) out.toneDensity = clamp(Math.round(out.toneDensity), 1, 100);
   if (out.toneNoiseSize !== undefined) out.toneNoiseSize = clamp(out.toneNoiseSize, 0.5, 32);
   if (out.toneNoiseFactor !== undefined) out.toneNoiseFactor = clamp(Math.round(out.toneNoiseFactor), 0, 100);

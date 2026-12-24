@@ -326,6 +326,7 @@ export interface NativeLayerNodeMeta {
   toneTextureMix?: number;
   toneTextureInvert?: boolean;
   toneReflectOpacity?: boolean;
+  toneWhite?: boolean;
   layerColorEnabled?: boolean;
   layerColor?: string;
   layerSubColor?: string;
@@ -373,6 +374,7 @@ export interface NativeLayerPropsPatch {
   toneTextureMix?: number;
   toneTextureInvert?: boolean;
   toneReflectOpacity?: boolean;
+  toneWhite?: boolean;
   layerColorEnabled?: boolean;
   layerColor?: string;
   layerSubColor?: string;

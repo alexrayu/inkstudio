@@ -11,7 +11,7 @@
 //! - mode 3: cell map roughened by a texture, re-uniformized so density stays exact
 //!
 //! `tone_ext = [offset_x, offset_y, texel_px, texture_mix]`,
-//! `tone_ext_flags = [mode, invert_texture, reflect_opacity, _]`.
+//! `tone_ext_flags = [mode, invert_texture, reflect_opacity, white_between_dots]`.
 //! The CPU reference is `tone_maps::ToneEvaluator`.
 
 pub const SCREENTONE_WGSL: &str = r#"
@@ -178,6 +178,74 @@ fn eval_tone_ink(
     return select(0.0, 1.0, t < density);
 }
 
+// Share of a pixel the dots cover at `density`.
+fn tone_coverage(
+    density: f32,
+    doc_coord: vec2<f32>,
+    d_doc_x: vec2<f32>,
+    d_doc_y: vec2<f32>,
+    tone_frequency: f32,
+    tone_angle_rad: f32,
+    tone_dpi: f32,
+    tone_dot_shape: u32,
+    zoom: f32,
+    ext: vec4<f32>,
+    ext_flags: vec4<u32>,
+    cell_map: texture_2d<f32>,
+    tex_map: texture_2d<f32>,
+) -> f32 {
+    if (density <= 0.001) {
+        return 0.0;
+    }
+    if (density >= 0.999) {
+        return 1.0;
+    }
+
+    let cell_size = max(3.5, tone_dpi / max(1.0, tone_frequency));
+    let cos_a = cos(tone_angle_rad);
+    let sin_a = sin(tone_angle_rad);
+
+    var a = floor(cell_size * cos_a + 0.5);
+    var b = floor(cell_size * sin_a + 0.5);
+    var denom = a * a + b * b;
+    if (denom < 4.0) {
+        let fb = max(2.0, floor(cell_size + 0.5));
+        if (abs(cos_a) >= abs(sin_a)) {
+            if (cos_a >= 0.0) { a = fb; } else { a = -fb; }
+            b = 0.0;
+        } else {
+            a = 0.0;
+            if (sin_a >= 0.0) { b = fb; } else { b = -fb; }
+        }
+        denom = a * a + b * b;
+    }
+
+    // At 100%+ zoom (and 1:1 GPU export), emit strictly 1-bit binary CSP pixels
+    if (zoom >= 0.99) {
+        return eval_tone_ink(floor(doc_coord), density, a, b, denom, tone_dot_shape, tone_angle_rad, ext, ext_flags, cell_map, tex_map);
+    }
+
+    // Below 100% zoom: anti-moiré 2x2 supersampling converging smoothly to continuous density
+    var cell_px = sqrt(denom);
+    if (ext_flags.x == 2u) {
+        // Texture / noise tones: grain size is a few texels.
+        cell_px = max(1.5, ext.z * 2.5);
+    }
+    let footprint = max(length(d_doc_x), length(d_doc_y));
+    let moire_blend = 1.0 - smoothstep(cell_px * 0.35, cell_px * 0.85, footprint);
+    if (moire_blend <= 0.001) {
+        return density;
+    }
+
+    let s0 = eval_tone_ink(floor(doc_coord - 0.25 * d_doc_x - 0.25 * d_doc_y), density, a, b, denom, tone_dot_shape, tone_angle_rad, ext, ext_flags, cell_map, tex_map);
+    let s1 = eval_tone_ink(floor(doc_coord + 0.25 * d_doc_x - 0.25 * d_doc_y), density, a, b, denom, tone_dot_shape, tone_angle_rad, ext, ext_flags, cell_map, tex_map);
+    let s2 = eval_tone_ink(floor(doc_coord - 0.25 * d_doc_x + 0.25 * d_doc_y), density, a, b, denom, tone_dot_shape, tone_angle_rad, ext, ext_flags, cell_map, tex_map);
+    let s3 = eval_tone_ink(floor(doc_coord + 0.25 * d_doc_x + 0.25 * d_doc_y), density, a, b, denom, tone_dot_shape, tone_angle_rad, ext, ext_flags, cell_map, tex_map);
+    let ss_cov = 0.25 * (s0 + s1 + s2 + s3);
+
+    return mix(density, ss_cov, moire_blend);
+}
+
 fn evaluate_screentone(
     src_color: vec4<f32>,
     doc_coord: vec2<f32>,
@@ -209,56 +277,16 @@ fn evaluate_screentone(
         density = clamp((1.0 - lum) * src_color.a, 0.0, 1.0);
     }
 
-    if (density <= 0.001) {
-        return vec4<f32>(0.0);
-    }
-    if (density >= 0.999) {
-        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
-    }
-
-    let cell_size = max(3.5, tone_dpi / max(1.0, tone_frequency));
-    let cos_a = cos(tone_angle_rad);
-    let sin_a = sin(tone_angle_rad);
-
-    var a = floor(cell_size * cos_a + 0.5);
-    var b = floor(cell_size * sin_a + 0.5);
-    var denom = a * a + b * b;
-    if (denom < 4.0) {
-        let fb = max(2.0, floor(cell_size + 0.5));
-        if (abs(cos_a) >= abs(sin_a)) {
-            if (cos_a >= 0.0) { a = fb; } else { a = -fb; }
-            b = 0.0;
-        } else {
-            a = 0.0;
-            if (sin_a >= 0.0) { b = fb; } else { b = -fb; }
-        }
-        denom = a * a + b * b;
-    }
-
-    // At 100%+ zoom (and 1:1 GPU export), emit strictly 1-bit binary CSP pixels
-    if (zoom >= 0.99) {
-        let ink = eval_tone_ink(floor(doc_coord), density, a, b, denom, tone_dot_shape, tone_angle_rad, ext, ext_flags, cell_map, tex_map);
+    let ink = tone_coverage(density, doc_coord, d_doc_x, d_doc_y, tone_frequency, tone_angle_rad, tone_dpi, tone_dot_shape, zoom, ext, ext_flags, cell_map, tex_map);
+    if (ext_flags.w == 0u || tone_density_type == 0u) {
         return vec4<f32>(0.0, 0.0, 0.0, ink);
     }
-
-    // Below 100% zoom: anti-moiré 2x2 supersampling converging smoothly to continuous density
-    var cell_px = sqrt(denom);
-    if (ext_flags.x == 2u) {
-        // Texture / noise tones: grain size is a few texels.
-        cell_px = max(1.5, ext.z * 2.5);
+    // White between the dots, where the opacity of the layer covers its place in the pattern
+    let paint = tone_coverage(clamp(src_color.a, 0.0, 1.0), doc_coord, d_doc_x, d_doc_y, tone_frequency, tone_angle_rad, tone_dpi, tone_dot_shape, zoom, ext, ext_flags, cell_map, tex_map);
+    let alpha = max(paint, ink);
+    if (alpha <= 0.0) {
+        return vec4<f32>(0.0);
     }
-    let footprint = max(length(d_doc_x), length(d_doc_y));
-    let moire_blend = 1.0 - smoothstep(cell_px * 0.35, cell_px * 0.85, footprint);
-    if (moire_blend <= 0.001) {
-        return vec4<f32>(0.0, 0.0, 0.0, density);
-    }
-
-    let s0 = eval_tone_ink(floor(doc_coord - 0.25 * d_doc_x - 0.25 * d_doc_y), density, a, b, denom, tone_dot_shape, tone_angle_rad, ext, ext_flags, cell_map, tex_map);
-    let s1 = eval_tone_ink(floor(doc_coord + 0.25 * d_doc_x - 0.25 * d_doc_y), density, a, b, denom, tone_dot_shape, tone_angle_rad, ext, ext_flags, cell_map, tex_map);
-    let s2 = eval_tone_ink(floor(doc_coord - 0.25 * d_doc_x + 0.25 * d_doc_y), density, a, b, denom, tone_dot_shape, tone_angle_rad, ext, ext_flags, cell_map, tex_map);
-    let s3 = eval_tone_ink(floor(doc_coord + 0.25 * d_doc_x + 0.25 * d_doc_y), density, a, b, denom, tone_dot_shape, tone_angle_rad, ext, ext_flags, cell_map, tex_map);
-    let ss_cov = 0.25 * (s0 + s1 + s2 + s3);
-
-    return vec4<f32>(0.0, 0.0, 0.0, mix(density, ss_cov, moire_blend));
+    return vec4<f32>(vec3<f32>(1.0 - ink / alpha), alpha);
 }
 "#;

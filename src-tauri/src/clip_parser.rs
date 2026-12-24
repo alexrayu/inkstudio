@@ -1,11 +1,11 @@
 use crate::doc_wire::{
-    blit_offset_tile_into_map, pack_parsed_document, AssembledLayer, RawMask, RawTile, BYTES_32BIT,
-    MAX_CANVAS_DIM, TILE_PIXELS, TILE_SIZE,
+    blit_offset_tile_into_map, pack_parsed_document, AssembledLayer, LayerTone, RawMask, RawTile,
+    BYTES_32BIT, MAX_CANVAS_DIM, TILE_PIXELS, TILE_SIZE,
 };
 use flate2::read::{DeflateDecoder, ZlibDecoder};
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
-use ink_engine::document::{ComicFrame, Point2D};
+use ink_engine::document::{ComicFrame, Point2D, ToneDotShape};
 use rayon::prelude::*;
 use rusqlite::{config::DbConfig, types::Value, Connection, DatabaseName};
 use serde::Serialize;
@@ -1022,6 +1022,55 @@ struct MipmapInfoRecord {
     offscreen_id: i64,
     this_scale: f64,
     next_index: i64,
+}
+
+/// Tone effect of a layer: section `EffectTone` of `LayerEffectInfo`, big endian. After the name:
+/// u32 on, f64 resolution of the frequency, u32 dot shape, u32 density source (2 = fixed),
+/// u32 fixed density in percent, f64 lines per inch, 8 unknown bytes, u32 angle in degrees.
+/// Source: crates/csp-format/src/tone.rs in github.com/nanikasheila/CLIP_STUDIO_PAINT_Format.
+fn parse_csp_layer_tone(row: &SqlRow, dpi: u32) -> Option<LayerTone> {
+    // Switching the effect off keeps its settings in the file
+    if get_i64(row, &["LayerEffectAttached"], 0) != 1 {
+        return None;
+    }
+    let info = get_bytes(row, &["LayerEffectInfo"])?;
+    // Sections start with u32 length and UTF-16 characters of their name
+    let mut name = vec![0, 0, 0, 10];
+    name.extend("EffectTone".encode_utf16().flat_map(u16::to_be_bytes));
+    let at = info.windows(name.len()).position(|w| w == name)? + name.len();
+    let tone = info.get(at..at + 44)?;
+    let f64_at = |off: usize| read_u64_be(tone, off).map(f64::from_bits);
+    if read_u32_be(tone, 0)? == 0 {
+        return None;
+    }
+    // The renderer counts lines at 72 dpi or more
+    let dpi = f64::from(dpi.max(72));
+    let frequency = f64_at(24)? * dpi / f64_at(4)?;
+    if !(1.0..=dpi).contains(&frequency) {
+        return None;
+    }
+    // Numbered as in the list of Clip Studio. The other shapes are not known.
+    let dot_shape = match read_u32_be(tone, 12)? {
+        2 => ToneDotShape::Square,
+        3 => ToneDotShape::Diamond,
+        4 => ToneDotShape::Line,
+        5 => ToneDotShape::Cross,
+        _ => ToneDotShape::Circle,
+    };
+    // All shapes but lines look the same after a quarter turn
+    let turn = if dot_shape == ToneDotShape::Line { 180 } else { 90 };
+    Some(LayerTone {
+        frequency: frequency as f32,
+        angle: (read_u32_be(tone, 40)? % turn) as f32,
+        dot_shape,
+        density: match read_u32_be(tone, 16)? {
+            2 => Some(read_u32_be(tone, 20)?.clamp(1, 100) as f32),
+            _ => None,
+        },
+        // Unless the layer expresses black only. Color layers keep an unused setting.
+        white: !matches!(get_opt_i64(row, &["LayerColorTypeIndex"]), Some(1 | 2))
+            || get_i64(row, &["LayerColorTypeWhiteChecked"], 1) != 0,
+    })
 }
 
 fn is_csp_fill_or_paper_layer(
@@ -2254,6 +2303,7 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
                     tiles: Vec::new(),
                     mask,
                     text_data: None,
+                    tone: None,
                 };
             }
 
@@ -2429,6 +2479,7 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
 
             AssembledLayer {
                 layer_type: if plan.text.is_some() { "text" } else { "raster" }.to_string(),
+                tone: parse_csp_layer_tone(plan.row, dpi).filter(|_| !plan.is_frame_border_overlay),
                 text_data: plan.text.as_ref().map(|t| csp_text_to_text_data(t, dpi)),
                 id: plan.id,
                 name: plan.name,
@@ -6821,6 +6872,123 @@ pub(crate) mod tests {
             border_blocks,
             ..FrameClip::new(&vectors)
         })
+    }
+
+    /// `LayerEffectInfo` with a border section before the tone, as Clip Studio writes it.
+    fn build_tone_effect(on: u32, dpi: f64, shape: u32, source: u32, lines: f64, angle: u32) -> Vec<u8> {
+        let mut tone = Vec::new();
+        tone.extend(on.to_be_bytes());
+        tone.extend(dpi.to_be_bytes());
+        for v in [shape, source, 35] {
+            tone.extend(v.to_be_bytes());
+        }
+        tone.extend(lines.to_be_bytes());
+        for v in [1, 0, angle, 30, 0, 0, 0, 0, 0, 0, 0] {
+            tone.extend(v.to_be_bytes());
+        }
+        assert_eq!(tone.len(), 76);
+        let mut info = Vec::new();
+        for (name, data) in [("EffectEdge", &[0u8; 24][..]), ("EffectTone", &tone)] {
+            info.extend((name.len() as u32).to_be_bytes());
+            info.extend(name.encode_utf16().flat_map(u16::to_be_bytes));
+            info.extend(data);
+        }
+        [&(info.len() as u32 + 8).to_be_bytes()[..], &2u32.to_be_bytes(), &info].concat()
+    }
+
+    #[test]
+    fn test_layer_tones_are_imported() {
+        let tone_of = |attached: i64, info: Vec<u8>, dpi: u32| {
+            let row = SqlRow::from([
+                ("LayerEffectAttached".to_string(), Value::Integer(attached)),
+                ("LayerEffectInfo".to_string(), Value::Blob(info)),
+            ]);
+            parse_csp_layer_tone(&row, dpi)
+        };
+        let tone = |frequency, angle, dot_shape, density| LayerTone {
+            frequency,
+            angle,
+            dot_shape,
+            density,
+            white: true,
+        };
+        let image = build_tone_effect(1, 600.0, 1, 0, 85.0, 45);
+        assert_eq!(tone_of(1, image.clone(), 600), Some(tone(85.0, 45.0, ToneDotShape::Circle, None)));
+        // The dots keep their size in pixels when the resolutions differ
+        assert_eq!(tone_of(1, image.clone(), 300).unwrap().frequency, 42.5);
+        let fixed = build_tone_effect(1, 600.0, 4, 2, 60.0, 270);
+        assert_eq!(tone_of(1, fixed, 600), Some(tone(60.0, 90.0, ToneDotShape::Line, Some(35.0))));
+        // A layer that expresses black only keeps the gaps transparent
+        for (color_type, white) in [(0, true), (1, false), (2, false)] {
+            let row = SqlRow::from([
+                ("LayerEffectAttached".to_string(), Value::Integer(1)),
+                ("LayerEffectInfo".to_string(), Value::Blob(image.clone())),
+                ("LayerColorTypeIndex".to_string(), Value::Integer(color_type)),
+                ("LayerColorTypeWhiteChecked".to_string(), Value::Integer(0)),
+            ]);
+            assert_eq!(parse_csp_layer_tone(&row, 600).unwrap().white, white, "{color_type}");
+        }
+        let angle = |shape, degrees| {
+            tone_of(1, build_tone_effect(1, 600.0, shape, 0, 60.0, degrees), 600).unwrap().angle
+        };
+        assert_eq!((angle(1, 135), angle(4, 135)), (45.0, 135.0));
+        // Six lines at 36 dpi are six pixels, like twelve at the 72 dpi of the renderer
+        let coarse = build_tone_effect(1, 36.0, 1, 0, 6.0, 45);
+        assert_eq!(tone_of(1, coarse, 36).unwrap().frequency, 12.0);
+        // Switched off for the layer or in the section
+        assert_eq!(tone_of(0, image.clone(), 600), None);
+        assert_eq!(tone_of(1, build_tone_effect(0, 600.0, 1, 0, 85.0, 45), 600), None);
+        // Unusable numbers and cut-off data
+        for (dpi, lines) in [(0.0, 85.0), (600.0, 0.0), (600.0, -5.0), (f64::NAN, 85.0), (600.0, f64::MAX)] {
+            assert_eq!(tone_of(1, build_tone_effect(1, dpi, 1, 0, lines, 45), 600), None, "{dpi} {lines}");
+        }
+        for len in 0..image.len() - 32 {
+            assert_eq!(tone_of(1, image[..len].to_vec(), 600), None, "{len} bytes");
+        }
+    }
+
+    #[test]
+    fn test_tones_reach_the_document_and_the_ink_file() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE Canvas (CanvasWidth REAL, CanvasHeight REAL, CanvasResolution REAL,
+                CanvasUnit INTEGER, CanvasRootFolder INTEGER);
+            CREATE TABLE Layer (MainId INTEGER, LayerName TEXT, LayerFolder INTEGER,
+                LayerFirstChildIndex INTEGER, LayerNextIndex INTEGER, LayerType INTEGER,
+                LayerVisibility INTEGER, LayerEffectAttached INTEGER, LayerEffectInfo BLOB);
+            INSERT INTO Canvas VALUES (256, 256, 600.0, 0, 1);
+            INSERT INTO Layer VALUES (1, '', 1, 2, 0, 256, 1, NULL, NULL);
+            INSERT INTO Layer VALUES (2, 'Plain', 0, 0, 3, 1, 1, NULL, NULL);
+            INSERT INTO Layer VALUES (3, 'Gray', 0, 0, 4, 1, 1, 1, NULL);
+            INSERT INTO Layer VALUES (4, 'Fixed', 0, 0, 0, 1, 1, 1, NULL);",
+        )
+        .unwrap();
+        for (id, source) in [(3, 0), (4, 2)] {
+            conn.execute(
+                "UPDATE Layer SET LayerEffectInfo = ?1 WHERE MainId = ?2",
+                rusqlite::params![build_tone_effect(1, 600.0, 2, source, 60.0, 45), id],
+            )
+            .unwrap();
+        }
+        let sqlite = conn.serialize(DatabaseName::Main).unwrap().to_vec();
+        let mut clip = b"CSFCHUNK".to_vec();
+        clip.extend([0u8; 16]);
+        clip.extend(build_chunk(b"SQLi", &sqlite));
+
+        let parsed = parse_clip_assembled(&clip).expect("parse_clip_assembled failed");
+        let (doc, _) = crate::native_docs::hydrate_assembled_document(parsed, "d", "d", 1);
+        let bytes = ink_engine::io::serialize_ink_document(&doc, 1, None).unwrap().bytes;
+        let saved = ink_engine::io::parse_ink_document(&bytes, "d", "d", 1).unwrap();
+        for doc in [&doc, &saved] {
+            let settings = |name: &str| {
+                let meta = &doc.layers.iter().find(|l| l.meta.name == name).unwrap().meta;
+                (meta.tone_enabled, meta.tone_white, meta.is_tone_layer, meta.tone_dot_shape, meta.tone_density)
+            };
+            let square = Some(ToneDotShape::Square);
+            assert_eq!(settings("Plain"), (None, None, None, None, None));
+            assert_eq!(settings("Gray"), (Some(true), Some(true), Some(false), square, None));
+            assert_eq!(settings("Fixed"), (Some(true), Some(true), Some(true), square, Some(35.0)));
+        }
     }
 
     struct FrameClip<'a> {

@@ -1201,6 +1201,53 @@ fn test_gpu_screentone_all_shapes_and_textures_match_cpu_reference() {
     }
 }
 
+/// White between the dots hides the layers below as far as the paint of the layer is opaque.
+#[test]
+fn test_tone_white_covers_the_layers_below() {
+    let _dx12_guard = crate::lock_dx12_test();
+    let Some(mut renderer) = try_headless_renderer(64, 64) else {
+        return;
+    };
+    let mut shares = |white: Option<bool>, color: [u8; 4], max_dim: Option<u32>| {
+        let mut doc = make_empty_doc(&format!("doc-tone-white-{white:?}-{color:?}"), 256, 256);
+        let mut tone = LayerNodeMeta::new_raster("tone", "Tone");
+        tone.tone_enabled = Some(true);
+        tone.tone_frequency = Some(30.0);
+        tone.tone_white = white;
+        for meta in [tone, LayerNodeMeta::new_raster("base", "Base")] {
+            let grid = SparseLayerGrid::new(TileFormat::Color32Bit);
+            doc.layers.push(LayerNode { meta, grid });
+        }
+        fill_layer_rect(&mut doc, "base", RectI32::new(0, 0, 256, 256), [255, 0, 0, 255]);
+        fill_layer_rect(&mut doc, "tone", RectI32::new(0, 0, 256, 256), color);
+        let options = FlattenOptions { max_dim, ..Default::default() };
+        let (w, h, rgba) = renderer.render_document_flattened(&doc, None, &options).unwrap();
+        let mean = |c: usize| {
+            rgba.chunks_exact(4).map(|p| f64::from(p[c])).sum::<f64>() / 255.0 / f64::from(w * h)
+        };
+        // White is the only one with green, black the only one without red
+        [1.0 - mean(0), mean(1), mean(0) - mean(1)]
+    };
+    // Full size and a zoomed-out view, where the dots blur into a gray
+    for max_dim in [None, Some(16)] {
+        for (white, color, want) in [
+            (None, [128, 128, 128, 255], [0.5, 0.0, 0.5]),
+            (Some(false), [255, 255, 255, 255], [0.0, 0.0, 1.0]),
+            (Some(true), [128, 128, 128, 255], [0.5, 0.5, 0.0]),
+            (Some(true), [255, 255, 255, 255], [0.0, 1.0, 0.0]),
+            (Some(true), [0, 0, 0, 255], [1.0, 0.0, 0.0]),
+            (Some(true), [128, 128, 128, 128], [0.25, 0.25, 0.5]),
+            (Some(true), [0, 0, 0, 0], [0.0, 0.0, 1.0]),
+        ] {
+            let got = shares(white, color, max_dim);
+            assert!(
+                got.iter().zip(want).all(|(a, b): (&f64, f64)| (a - b).abs() < 0.06),
+                "white {white:?}, {color:?}, {max_dim:?}: {got:?}, expected {want:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn test_gpu_adjustment_layers_all_4_types() {
     let _dx12_guard = crate::lock_dx12_test();

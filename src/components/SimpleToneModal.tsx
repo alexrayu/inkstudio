@@ -63,7 +63,7 @@ export const SimpleToneModal: React.FC<SimpleToneModalProps> = ({
   }, [isOpen, initialFrequency, initialDensity, initialAngle, initialDotShape]);
 
   const toneValue = useMemo<ToneLayerSettings>(
-    () => ({ ...extras, toneDotShape: dotShape, toneFrequency: frequency, toneAngle: angle }),
+    () => ({ ...extras, toneDensityType: 'specified' as const, toneDotShape: dotShape, toneFrequency: frequency, toneAngle: angle }),
     [extras, dotShape, frequency, angle]
   );
 
