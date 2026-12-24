@@ -83,12 +83,12 @@ pub use camera::{
     NativeCameraNavigator, MAX_ZOOM, MIN_ZOOM,
 };
 pub use compositor::{
-    CmykStandard, CompositorDisplayConfig, DocBounds, FlattenOptions, OnionSkinFrame, ScissorRect,
-    SoftProofConfig, StackCacheStats, WgpuCompositor,
+    CmykStandard, CompositorDisplayConfig, DocBounds, FlattenMoment, FlattenOptions, LayerPose,
+    OnionSkinFrame, ScissorRect, SoftProofConfig, StackCacheStats, WgpuCompositor,
 };
 pub use document::{
-    BlendMode, CanvasColorMode, CanvasDimensions, CanvasTextureConfig, ComicFrame, Document,
-    DocumentId, DocumentManager, DocumentMetaSnapshot, ExpressionColor, LayerColorLabel, LayerId,
+    BlendMode, CanvasColorMode, CanvasDimensions, CanvasTextureConfig, CelFolder, ComicFrame,
+    Document, DocumentId, DocumentManager, DocumentMetaSnapshot, ExpressionColor, LayerColorLabel, LayerId,
     LayerNode, LayerNodeMeta, LayerPropsPatch, LayerType, ToneDensityType, ToneDotShape,
 };
 pub use engine::{EngineConfig, EngineHandle, EnginePerfSnapshot, EnginePerfStages};

@@ -43,6 +43,12 @@ export const JA_WORKSPACE: TranslationDictionary = {
   // =========================================================================
   'Default Illustration': 'イラスト（標準）',
   'Photoshop Studio': 'Photoshop 風',
+  'Animate Studio': 'Animate 風',
+  'Toonz Studio': 'Toonz 風',
+  'Everything on the right like in Adobe Animate: tools at the edge, properties next to them':
+    'Adobe Animate のように右側へ集約：端にツール、その隣にプロパティ',
+  'Like OpenToonz: tools left, options on top, color and palette right':
+    'OpenToonz 風：左にツール、上にオプション、右にカラーとパレット',
   'Clip Studio': 'CLIP STUDIO 風',
   'Manga Studio': '漫画制作',
   'Minimalist Tablet': 'ミニマル（液タブ向け）',

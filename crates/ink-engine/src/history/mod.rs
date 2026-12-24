@@ -97,6 +97,97 @@ pub struct SelectionDelta {
     pub after: Option<SparseSelectionMask>,
 }
 
+/// Strokes a step added to or removed from a vector layer. A changed stroke is in both lists.
+/// Only the difference is kept, so strokes that collaborators added in the meantime survive an undo.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StrokeListDelta {
+    pub layer_id: LayerId,
+    change: StrokeListChange,
+}
+
+/// The strokes of a [`StrokeListDelta`], as the app sends them (`strokeListChange` in
+/// `vectorEngine.ts`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StrokeListChange {
+    removed: Vec<ListedStroke>,
+    added: Vec<ListedStroke>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ListedStroke {
+    index: usize,
+    key: StrokeKey,
+    stroke: serde_json::Value,
+}
+
+/// Id of a stroke and how many strokes before it have the same one: ids can be missing or doubled.
+type StrokeKey = (String, usize);
+
+fn stroke_keys(strokes: &[serde_json::Value]) -> Vec<StrokeKey> {
+    let mut seen: HashMap<&str, usize> = HashMap::new();
+    strokes
+        .iter()
+        .map(|s| {
+            let id = s.get("id").and_then(|v| v.as_str()).unwrap_or_default();
+            let count = seen.entry(id).or_default();
+            *count += 1;
+            (id.to_string(), *count - 1)
+        })
+        .collect()
+}
+
+impl StrokeListDelta {
+    /// `None` when nothing changed.
+    pub fn new(layer_id: &str, change: StrokeListChange) -> Option<Self> {
+        (!change.removed.is_empty() || !change.added.is_empty())
+            .then(|| Self { layer_id: layer_id.to_string(), change })
+    }
+
+    /// `None` when both lists hold the same strokes.
+    pub fn between(
+        layer_id: &str,
+        before: &[serde_json::Value],
+        after: &[serde_json::Value],
+    ) -> Option<Self> {
+        let missing_in = |list: &[serde_json::Value], other: &[serde_json::Value]| {
+            let others: HashMap<StrokeKey, &serde_json::Value> =
+                stroke_keys(other).into_iter().zip(other).collect();
+            stroke_keys(list)
+                .into_iter()
+                .zip(list)
+                .enumerate()
+                .filter(|(_, (key, stroke))| others.get(key) != Some(stroke))
+                .map(|(index, (key, stroke))| ListedStroke { index, key, stroke: stroke.clone() })
+                .collect::<Vec<_>>()
+        };
+        let change = StrokeListChange {
+            removed: missing_in(before, after),
+            added: missing_in(after, before),
+        };
+        Self::new(layer_id, change)
+    }
+
+    /// The change that takes this one back.
+    pub fn inverse(&self) -> Self {
+        let StrokeListChange { removed, added } = self.change.clone();
+        let change = StrokeListChange { removed: added, added: removed };
+        Self { layer_id: self.layer_id.clone(), change }
+    }
+
+    pub fn apply(&self, strokes: &mut Vec<serde_json::Value>, is_undo: bool) {
+        let StrokeListChange { removed, added } = &self.change;
+        let restored = if is_undo { removed } else { added };
+        let touched: HashSet<&StrokeKey> =
+            removed.iter().chain(added).map(|s| &s.key).collect();
+        let mut keys = stroke_keys(strokes).into_iter();
+        strokes.retain(|_| keys.next().is_none_or(|key| !touched.contains(&key)));
+        for s in restored {
+            strokes.insert(s.index.min(strokes.len()), s.stroke.clone());
+        }
+    }
+}
+
 /// Full Rust-side CoW history entry (kept strictly in Rust memory; only `meta` crosses IPC).
 #[derive(Debug, Clone)]
 pub struct HistoryEntry {
@@ -107,6 +198,7 @@ pub struct HistoryEntry {
     /// Arbitrary non-raster document state delta (rulers, animation, selection) for UI sync.
     pub document_state_delta: Option<serde_json::Value>,
     pub selection_delta: Option<SelectionDelta>,
+    pub stroke_list_delta: Option<StrokeListDelta>,
     pub peer_id: Option<String>,
     pub stroke_id: Option<String>,
     pub is_mask_edit: bool,
@@ -141,6 +233,8 @@ pub struct AppliedHistoryChange {
     pub changed_tiles: HashMap<LayerId, Vec<TileCoord>>,
     /// Layers whose non-destructive mask changed (mask tiles, `has_mask` or default value).
     pub changed_mask_layer_ids: HashSet<LayerId>,
+    /// What changed in the stroke lists of vector layers, in the order it was applied.
+    pub stroke_changes: Vec<StrokeListDelta>,
     /// Tiles where a peer's edits were kept (pixel-level 3-way merge or non-invertible skip).
     pub contested_tile_count: usize,
     /// The document's selection was changed (restored, or a floating one was settled).
@@ -172,6 +266,7 @@ impl AppliedHistoryChange {
             self.changed_tiles.entry(lid).or_default().extend(coords);
         }
         self.changed_mask_layer_ids.extend(other.changed_mask_layer_ids);
+        self.stroke_changes.extend(other.stroke_changes);
         self.contested_tile_count += other.contested_tile_count;
         self.selection_changed |= other.selection_changed;
     }
@@ -193,6 +288,7 @@ impl AppliedHistoryChange {
             && self.document_state_delta.is_none()
             && self.changed_tiles.is_empty()
             && self.changed_mask_layer_ids.is_empty()
+            && self.stroke_changes.is_empty()
             && !self.selection_changed
     }
 }
@@ -278,6 +374,7 @@ impl HistoryStack {
             canvas_resize_delta: None,
             document_state_delta: None,
             selection_delta: None,
+            stroke_list_delta: None,
             peer_id: None,
             stroke_id: None,
             is_mask_edit: false,
@@ -681,6 +778,7 @@ mod tests {
             canvas_resize_delta: None,
             document_state_delta: None,
             selection_delta: None,
+            stroke_list_delta: None,
             peer_id: peer.map(ToString::to_string),
             stroke_id: Some(id.to_string()),
             is_mask_edit: false,

@@ -44,6 +44,12 @@ export const ES_WORKSPACE: TranslationDictionary = {
   'Default Illustration': 'Ilustración predeterminada',
   'Photoshop Studio': 'Estudio Photoshop',
   'Clip Studio': 'Clip Studio',
+  'Animate Studio': 'Estudio Animate',
+  'Toonz Studio': 'Estudio Toonz',
+  'Everything on the right like in Adobe Animate: tools at the edge, properties next to them':
+    'Todo a la derecha como en Adobe Animate: herramientas en el borde y propiedades al lado',
+  'Like OpenToonz: tools left, options on top, color and palette right':
+    'Como OpenToonz: herramientas a la izquierda, opciones arriba, color y paleta a la derecha',
   'Manga Studio': 'Estudio de manga',
   'Minimalist Tablet': 'Tableta minimalista',
   'Balanced Atelier layout with brushes left & color/layers right':

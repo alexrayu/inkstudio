@@ -95,6 +95,15 @@ fn deflate_fast(raw: &[u8]) -> Result<Vec<u8>, String> {
         .map_err(|e| format!("WAL deflate finish error: {e}"))
 }
 
+/// WAL payload with the current stroke list of a vector layer.
+pub fn encode_vector_strokes_to_wal_payload(
+    layer_id: &str,
+    strokes: &serde_json::Value,
+) -> Result<Vec<u8>, String> {
+    let json = serde_json::json!({ "layerId": layer_id, "strokes": strokes });
+    deflate_fast(&serde_json::to_vec(&json).map_err(|e| e.to_string())?)
+}
+
 fn inflate_or_raw(bytes: &[u8], expected_magic: &[u8]) -> Result<Vec<u8>, String> {
     // Multi-byte binary magic headers ("TD", "INKG") cannot collide reliably with valid deflate,
     // whereas single-byte JSON prefix ("{", 0x7B) is a valid fixed-Huffman DEFLATE lead byte.
@@ -476,7 +485,9 @@ pub fn replay_recovery_into_document(
             if meta.has_mask && !grid.has_mask {
                 grid.init_mask(255);
             }
-            LayerNode { meta, grid }
+            let mut node = LayerNode { meta, grid };
+            node.restore_stroke_list();
+            node
         })
         .collect();
 

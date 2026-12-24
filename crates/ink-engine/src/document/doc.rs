@@ -8,6 +8,7 @@ use super::types::{
 use crate::history::{
     format_time_hms, next_history_id, unix_now_ms, AppliedHistoryChange, CanvasResizeDelta,
     HistoryEntry, HistoryItemMeta, HistoryStack, LayerTreeMutation, SelectiveUndoOutcome,
+    StrokeListDelta,
 };
 use crate::io::compositor_cpu;
 use crate::io::png_codec;
@@ -31,6 +32,17 @@ impl LayerNode {
         let mut grid = SparseLayerGrid::new(format);
         grid.has_mask = meta.has_mask;
         Self { meta, grid }
+    }
+
+    /// Gives an empty vector layer its stroke list. Older files and recovery logs leave the list
+    /// out, which otherwise marks a layer that has only pixels and takes no strokes.
+    pub(crate) fn restore_stroke_list(&mut self) {
+        if self.meta.layer_type == LayerType::Vector
+            && self.meta.vector_strokes.is_none()
+            && self.grid.tiles.is_empty()
+        {
+            self.meta.vector_strokes = Some(serde_json::Value::Array(Vec::new()));
+        }
     }
 
     /// O(1) Copy-on-Write clone (duplicates metadata + shares `Arc<TileData>` tile refs).
@@ -282,6 +294,7 @@ impl Document {
                 canvas_resize_delta: None,
                 document_state_delta: Some(delta_val),
                 selection_delta: None,
+                stroke_list_delta: None,
                 peer_id: None,
                 stroke_id: None,
                 is_mask_edit: false,
@@ -436,6 +449,7 @@ impl Document {
             canvas_resize_delta: None,
             document_state_delta: None,
             selection_delta: None,
+            stroke_list_delta: None,
             peer_id: None,
             stroke_id: None,
             is_mask_edit: false,
@@ -712,6 +726,10 @@ impl Document {
             node.meta.tone_reflect_opacity = Some(v);
             visual_changed = true;
         }
+        if let Some(v) = patch.tone_white {
+            node.meta.tone_white = Some(v);
+            visual_changed = true;
+        }
         if let Some(v) = patch.layer_color_enabled {
             node.meta.layer_color_enabled = Some(v);
             visual_changed = true;
@@ -906,6 +924,7 @@ impl Document {
         } else {
             node.grid.clear_raster();
         }
+        let has_strokes = node.meta.vector_strokes.is_some();
         let mut deltas = node
             .grid
             .diff_from_full_snapshot(layer_id, TileKind::Raster, &before_snap);
@@ -914,9 +933,11 @@ impl Document {
             TileKind::ImpastoHeight,
             &before_impasto_snap,
         ));
+        let stroke_list_delta =
+            has_strokes.then(|| self.set_stroke_list(layer_id, Vec::new())).flatten();
         self.dirty_for_render = true;
 
-        if record_history && !deltas.is_empty() {
+        if record_history && (!deltas.is_empty() || stroke_list_delta.is_some()) {
             let now = unix_now_ms();
             self.history.push(HistoryEntry {
                 meta: HistoryItemMeta {
@@ -934,6 +955,7 @@ impl Document {
                 canvas_resize_delta: None,
                 document_state_delta: None,
                 selection_delta: None,
+                stroke_list_delta,
                 peer_id: None,
                 stroke_id: None,
                 is_mask_edit: false,
@@ -1880,6 +1902,7 @@ impl Document {
                 canvas_resize_delta: None,
                 document_state_delta: None,
                 selection_delta: None,
+                stroke_list_delta: None,
                 peer_id,
                 stroke_id,
                 is_mask_edit: is_mask,
@@ -1902,6 +1925,29 @@ impl Document {
         if tile_deltas.is_empty() {
             return None;
         }
+        Some(self.record_layer_step(
+            layer_id,
+            action_type,
+            label,
+            tile_deltas,
+            None,
+            peer_id,
+            stroke_id,
+        ))
+    }
+
+    /// Records changed pixels of a layer, together with its changed vector strokes.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn record_layer_step(
+        &mut self,
+        layer_id: &str,
+        action_type: &str,
+        label: &str,
+        tile_deltas: Vec<CowTileDelta>,
+        stroke_list_delta: Option<StrokeListDelta>,
+        peer_id: Option<String>,
+        stroke_id: Option<String>,
+    ) -> String {
         let now = unix_now_ms();
         let entry_id = next_history_id("hist", now);
         self.history.push(HistoryEntry {
@@ -1920,15 +1966,48 @@ impl Document {
             canvas_resize_delta: None,
             document_state_delta: None,
             selection_delta: None,
+            stroke_list_delta,
             peer_id,
             stroke_id,
             is_mask_edit: false,
         });
         self.dirty_for_render = true;
-        Some(entry_id)
+        entry_id
+    }
+
+    /// Adds and removes the strokes of `delta` in the current list. `false` when its layer is gone
+    /// or was rasterized.
+    pub fn apply_stroke_list_delta(&mut self, delta: &StrokeListDelta, is_undo: bool) -> bool {
+        let Some(node) =
+            self.layer_mut(&delta.layer_id).filter(|n| n.meta.layer_type == LayerType::Vector)
+        else {
+            return false;
+        };
+        let mut strokes = match node.meta.vector_strokes.take() {
+            Some(serde_json::Value::Array(strokes)) => strokes,
+            _ => Vec::new(),
+        };
+        delta.apply(&mut strokes, is_undo);
+        node.meta.vector_strokes = Some(serde_json::Value::Array(strokes));
+        true
+    }
+
+    /// Replaces the stroke list of a vector layer and returns the difference for the history.
+    pub(crate) fn set_stroke_list(
+        &mut self,
+        layer_id: &str,
+        strokes: Vec<serde_json::Value>,
+    ) -> Option<StrokeListDelta> {
+        let node = self.layer_mut(layer_id)?;
+        let before = node.meta.vector_strokes.take();
+        let before = before.as_ref().and_then(|v| v.as_array()).map_or(&[][..], Vec::as_slice);
+        let delta = StrokeListDelta::between(layer_id, before, &strokes);
+        node.meta.vector_strokes = Some(serde_json::Value::Array(strokes));
+        delta
     }
 
     /// Resizes or crops the entire document across all layers with an atomic CoW undo step.
+    /// `document_state_delta` is what the app has to restore together with the canvas.
     #[allow(clippy::too_many_arguments)]
     pub fn resize_canvas(
         &mut self,
@@ -1938,6 +2017,7 @@ impl Document {
         scale_content: bool,
         bg_hex: &str,
         record_history: bool,
+        document_state_delta: Option<serde_json::Value>,
         scratch: Option<&dyn ScratchBackend>,
     ) -> Result<(), String> {
         if new_dims.width == 0 || new_dims.height == 0 {
@@ -2010,8 +2090,9 @@ impl Document {
                     before_grids,
                     after_grids,
                 }),
-                document_state_delta: None,
+                document_state_delta,
                 selection_delta: None,
+                stroke_list_delta: None,
                 peer_id: None,
                 stroke_id: None,
                 is_mask_edit: false,
@@ -2455,7 +2536,15 @@ impl Document {
             Self::record_delta_change(&mut change, delta);
         }
 
-        // 4. Document-level canvas texture overlay restoration
+        // 4. Vector strokes of the layer, in step with its pixels
+        if let Some(ref delta) = entry.stroke_list_delta {
+            if self.apply_stroke_list_delta(delta, is_undo) {
+                change.changed_layer_ids.insert(delta.layer_id.clone());
+                change.stroke_changes.push(if is_undo { delta.inverse() } else { delta.clone() });
+            }
+        }
+
+        // 5. Document-level canvas texture overlay restoration
         if let Some(ref doc_delta) = entry.document_state_delta {
             if let Some(obj) = doc_delta.as_object() {
                 let key = if is_undo {
@@ -2498,7 +2587,7 @@ impl Document {
         change
     }
 
-    fn collect_subtree_ids(&self, root_id: &str) -> Vec<LayerId> {
+    pub(super) fn collect_subtree_ids(&self, root_id: &str) -> Vec<LayerId> {
         let mut out = vec![root_id.to_string()];
         let mut idx = 0;
         while idx < out.len() {

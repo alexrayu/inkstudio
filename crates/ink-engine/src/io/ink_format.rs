@@ -8,11 +8,13 @@
 //! - `preview.png` (stored without re-deflation)
 //! - `tiles/<safeKey>/<tx>_<ty>.bin` (`[format:u8][version:u32 LE][dataLen:u32 LE][rawTileBytes]`)
 //! - `masks/<safeKey>.bin` (`[width:u32 LE][height:u32 LE][alpha8Bytes]`)
+//! - `audio/<sha-256>.bin` (sound files of the animation timeline, stored as they are)
 
 use crate::document::{
     CanvasColorMode, CanvasDimensions, CanvasTextureConfig, Document, LayerNode, LayerNodeMeta,
 };
 use crate::history::unix_now_ms;
+use crate::io::audio_sources;
 use crate::io::png_codec;
 use crate::memory::ScratchBackend;
 use crate::tiles::{
@@ -823,6 +825,14 @@ fn write_ink_to_writer<W: Write>(
         zip.write_entry(prepare_zip_entry(path.clone(), &src.gray, Some(level))?)?;
     }
 
+    for id in audio_sources::referenced_ids(doc.animation_timeline.as_ref()) {
+        if let (Some(path), Some(bytes)) =
+            (audio_sources::zip_path(&id), audio_sources::audio_source(&id))
+        {
+            zip.write_entry(prepare_zip_entry(path, &bytes, None)?)?;
+        }
+    }
+
     // 3. Stream compact manifest.json (no base64 thumbnail bloat)
     let manifest = InkProjectManifest {
         format: "ink-v2".to_string(),
@@ -1063,6 +1073,15 @@ pub fn parse_ink_document(
     let height = manifest.dimensions.height;
     if width == 0 || height == 0 || width > MAX_DOCUMENT_DIM || height > MAX_DOCUMENT_DIM {
         return Err(format!("Invalid .ink dimensions: {width}x{height}"));
+    }
+
+    for entry in &entries {
+        if let Some(id) = audio_sources::id_from_zip_path(&entry.name) {
+            // A damaged sound must not keep the drawings from opening
+            if let Ok(bytes) = inflate_zip_entry(entry, audio_sources::MAX_AUDIO_SOURCE_BYTES) {
+                let _ = audio_sources::insert_audio_source(&id, bytes);
+            }
+        }
     }
 
     // Restore embedded user screentone textures before any layer renders.
@@ -1326,6 +1345,7 @@ pub fn parse_ink_document(
                 }
 
             let mut node = LayerNode { meta, grid };
+            node.restore_stroke_list();
             if node.meta.layer_type.has_tiles() {
                 if let Ok((tw, th, rgba)) = crate::io::compositor_cpu::render_layer_thumbnail_rgba(
                     &node, width, height, 64, 64, None,

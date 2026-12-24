@@ -57,6 +57,7 @@ function collectBrushAssetDataUrls(brush: CspBrush): string[] {
     }
   }
   if (brush.paperTexture) urls.push(brush.paperTexture);
+  if (brush.dualBrushConfig?.paperTexture) urls.push(brush.dualBrushConfig.paperTexture);
   return urls;
 }
 
@@ -205,8 +206,10 @@ function sanitizeDualBrushConfigForStorage(
   const {
     tipImage: _tipImg,
     subTipImages: _subImgs,
+    paperTextureImage: _paperImg,
     tipDataUrl,
     subTips,
+    paperTexture,
     ...rest
   } = cfg;
   if (stripHeavyDataUrls) {
@@ -216,6 +219,7 @@ function sanitizeDualBrushConfigForStorage(
     ...rest,
     ...(tipDataUrl !== undefined ? { tipDataUrl } : {}),
     ...(subTips !== undefined ? { subTips } : {}),
+    ...(paperTexture !== undefined ? { paperTexture } : {}),
   };
 }
 
@@ -243,6 +247,7 @@ function hasHeavyBrushAssets(brush: CspBrush): boolean {
     (brush.subTips && brush.subTips.length > 0) ||
     (brush.dualSubTips && brush.dualSubTips.length > 0) ||
     brush.dualBrushConfig?.tipDataUrl ||
+    brush.dualBrushConfig?.paperTexture ||
     (brush.dualBrushConfig?.subTips && brush.dualBrushConfig.subTips.length > 0)
   );
 }
@@ -332,6 +337,9 @@ function mergeDeferredAssets(brush: CspBrush, record: CspBrush): CspBrush {
       dual.tipDataUrl = recDual.tipDataUrl;
     }
     if (dual.subTips === undefined && recDual.subTips !== undefined) dual.subTips = recDual.subTips;
+    if (dual.paperTexture === undefined && recDual.paperTexture !== undefined) {
+      dual.paperTexture = recDual.paperTexture;
+    }
     out.dualBrushConfig = dual;
   } else if (!out.dualBrushConfig && recDual) {
     out.dualBrushConfig = { ...recDual };
@@ -1064,6 +1072,7 @@ export async function prepareBrushSettingsForCsp(
     flow: brush.flow,
     brushDensity: brush.brushDensity,
     adjustDensityByGap: brush.adjustDensityByGap,
+    cspRules: brush.cspRules,
     blendTipsMode: brush.blendTipsMode,
     brushCombineMode: brush.brushCombineMode,
     opacity: brush.opacity,

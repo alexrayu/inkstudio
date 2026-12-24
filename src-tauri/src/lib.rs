@@ -18,6 +18,7 @@ mod native_engine;
 mod native_tools;
 mod os_hotkeys;
 mod project;
+mod prores;
 mod psd_parser;
 mod raster_journal;
 mod raster_ops;
@@ -1539,6 +1540,7 @@ async fn native_engine_render_navigator_preview(
     apply_value_check: Option<bool>,
 ) -> Result<tauri::ipc::Response, String> {
     let opts = ink_engine::FlattenOptions {
+        view: None,
         max_dim: Some(max_dim.unwrap_or(512).clamp(64, 1024)),
         region: None,
         fill_white_background: !show_checkerboard.unwrap_or(false),
@@ -1547,6 +1549,8 @@ async fn native_engine_render_navigator_preview(
         soft_proof: soft_proof.unwrap_or_default(),
         apply_value_check: apply_value_check.unwrap_or(false),
         cel_visibility_overrides: std::collections::HashMap::new(),
+        layer_poses: std::collections::HashMap::new(),
+        moments: Vec::new(),
         onion_skin_frames: Vec::new(),
     };
     let (w, h, rgba) = tokio::task::spawn_blocking(move || {
@@ -1799,6 +1803,34 @@ fn percent_decode_header(s: &str) -> String {
 }
 
 /// Lists user tone textures currently known to the engine (e.g. restored from an opened `.ink`).
+/// Stores a sound file for the animation timeline (raw body) and returns its `audio:<sha-256>` id.
+#[tauri::command]
+async fn native_audio_source_put(req: tauri::ipc::Request<'_>) -> Result<String, String> {
+    let data = match req.body() {
+        tauri::ipc::InvokeBody::Raw(bytes) => bytes.clone(),
+        _ => return Err("Expected raw binary body for an audio file".to_string()),
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        use sha2::{Digest, Sha256};
+        let id = format!("audio:{}", hex::encode(Sha256::digest(&data)));
+        ink_engine::io::audio_sources::insert_audio_source(&id, data)?;
+        Ok(id)
+    })
+    .await
+    .map_err(|e| format!("Audio import worker failed: {e}"))?
+}
+
+/// Original bytes of a timeline sound. Empty when this computer doesn't have the file.
+#[tauri::command]
+async fn native_audio_source_get(id: String) -> Result<tauri::ipc::Response, String> {
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        ink_engine::io::audio_sources::audio_source(&id).map(|bytes| bytes.to_vec())
+    })
+    .await
+    .map_err(|e| format!("Audio read worker failed: {e}"))?;
+    Ok(tauri::ipc::Response::new(bytes.unwrap_or_default()))
+}
+
 #[tauri::command]
 fn native_engine_has_tone_texture(id: String) -> bool {
     ink_engine::compositor::tone_maps::user_tone_texture(&id).is_some()
@@ -2423,6 +2455,7 @@ async fn native_engine_update_layer(
     Ok(snap)
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 async fn native_engine_sync_layers(
     app: tauri::AppHandle,
@@ -2432,6 +2465,7 @@ async fn native_engine_sync_layers(
     record_history: Option<bool>,
     history_label: Option<String>,
     duplicates: Option<Vec<(String, String)>>,
+    document_state_delta: Option<serde_json::Value>,
 ) -> Result<ink_engine::DocumentMetaSnapshot, String> {
     native_engine::wait_for_init().await;
     let rec = record_history.unwrap_or(false);
@@ -2444,6 +2478,7 @@ async fn native_engine_sync_layers(
             rec,
             history_label,
             &duplicates.unwrap_or_default(),
+            document_state_delta,
         )
     })
     .await
@@ -2532,6 +2567,24 @@ async fn native_engine_merge_folder(
 }
 
 #[tauri::command]
+async fn native_engine_merge_layers(
+    app: tauri::AppHandle,
+    doc_id: String,
+    layer_ids: Vec<String>,
+    new_layer_id: String,
+) -> Result<ink_engine::DocumentMetaSnapshot, String> {
+    let doc_id_emit = doc_id.clone();
+    let (snap, collab) = tauri::async_runtime::spawn_blocking(move || {
+        native_docs::merge_layers(&doc_id, layer_ids, new_layer_id)
+    })
+    .await
+    .map_err(|e| format!("Merge layers worker failed: {e}"))??;
+    emit_doc_history(&app, &doc_id_emit, &snap.history);
+    native_tools::emit_collab_local_pixels(&app, collab);
+    Ok(snap)
+}
+
+#[tauri::command]
 async fn native_engine_merge_visible_to_new_layer(
     app: tauri::AppHandle,
     doc_id: String,
@@ -2614,6 +2667,7 @@ async fn native_engine_resize_canvas(
     scale_content: Option<bool>,
     bg_hex: Option<String>,
     record_history: Option<bool>,
+    document_state_delta: Option<serde_json::Value>,
 ) -> Result<ink_engine::DocumentMetaSnapshot, String> {
     let rec = record_history.unwrap_or(true);
     let doc_id_emit = doc_id.clone();
@@ -2626,6 +2680,7 @@ async fn native_engine_resize_canvas(
             scale_content.unwrap_or(false),
             bg_hex.as_deref().unwrap_or("#ffffff"),
             rec,
+            document_state_delta,
         )
     })
     .await
@@ -2901,8 +2956,7 @@ async fn get_system_hardware_info() -> Result<system_perf::SystemHardwareInfo, S
         .map_err(|e| format!("Failed to query system hardware info: {}", e))
 }
 
-/// Installed font family names for the Text tool, for WebViews without `queryLocalFonts`
-/// (WebKitGTK). Empty on platforms whose WebView has that API.
+/// Installed font family names for the Text tool.
 #[tauri::command]
 async fn list_system_fonts() -> Result<Vec<String>, String> {
     tokio::task::spawn_blocking(system_fonts::list_system_font_families)
@@ -3313,6 +3367,15 @@ pub fn run() {
             // saved outside Documents/InkStudio can be reopened directly after app restarts.
             init_persisted_allowed_paths(app.handle());
 
+            // Sounds of unsaved animations, for crash recovery
+            if let Ok(dir) = app.path().app_local_data_dir() {
+                if let Err(err) =
+                    ink_engine::io::audio_sources::set_audio_cache_dir(dir.join("audio-cache"))
+                {
+                    eprintln!("[audio] Failed to prepare the audio cache: {}", err);
+                }
+            }
+
             // Register and queue any files or `inkstudio://` deep links passed on cold launch.
             let launch_args: Vec<String> = std::env::args_os()
                 .skip(1)
@@ -3622,6 +3685,8 @@ pub fn run() {
             native_engine_upload_brush_texture,
             native_engine_register_tone_texture,
             native_engine_has_tone_texture,
+            native_audio_source_put,
+            native_audio_source_get,
             native_engine_render_tone_swatch,
             native_engine_set_policy,
             native_engine_set_collab_points_enabled,
@@ -3650,6 +3715,7 @@ pub fn run() {
             native_engine_set_background_color,
             native_engine_merge_down,
             native_engine_merge_folder,
+            native_engine_merge_layers,
             native_engine_merge_visible_to_new_layer,
             native_engine_add_mask,
             native_engine_remove_mask,
@@ -3736,6 +3802,9 @@ pub fn run() {
             native_engine_export_image_to_path,
             native_tools::native_engine_import_image_layer,
             native_tools::native_engine_read_layer_rgba,
+            native_tools::native_engine_layer_content_bounds,
+            native_tools::native_engine_painted_layers,
+            native_tools::native_engine_render_prores_frame,
             native_tools::native_engine_read_layer_mask_rgba,
             os_hotkeys_sync,
             os_hotkeys_stop,

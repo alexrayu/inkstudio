@@ -1,5 +1,6 @@
 import React, { useCallback } from 'react';
 import {
+  AdjustmentType,
   AdjustmentLayerData,
   CanvasColorMode,
   CanvasDimensions,
@@ -12,6 +13,7 @@ import {
   TileDelta,
 } from '../types/editor';
 import { documentStore } from '../utils/documentStore';
+import { isAdjustmentType } from '../utils/adjustmentTypes';
 import { guardCollabEdit } from '../utils/collabEditGuard';
 import {
   FilmGrainParams,
@@ -84,7 +86,7 @@ export interface UseTonalAndFilterActionsParams {
     extraProps?: Partial<LayerItem>
   ) => void;
   addAdjustmentLayer: (
-    type: 'curves' | 'gradient-map' | 'levels' | 'color-balance',
+    type: AdjustmentType,
     data: AdjustmentLayerData
   ) => void;
   updateAdjustmentData: (layerId: string, data: AdjustmentLayerData) => void;
@@ -135,8 +137,10 @@ export function useTonalAndFilterActions({
   const handleOpenAdjustmentModal = useCallback(
     (
       layerId?: string,
-      initialType: 'curves' | 'gradient-map' | 'levels' | 'color-balance' = 'curves'
+      initialType: AdjustmentType = 'curves'
     ) => {
+      // A layer of a newer app version can have a kind without a dialog
+      if (!isAdjustmentType(initialType)) return;
       uiStoreActions.setAdjustmentModalState({
         isOpen: true,
         layerId: layerId || undefined,
@@ -147,7 +151,7 @@ export function useTonalAndFilterActions({
   );
 
   const handleApplyAdjustment = useCallback(
-    (type: 'curves' | 'gradient-map' | 'levels' | 'color-balance', data: AdjustmentLayerData) => {
+    (type: AdjustmentType, data: AdjustmentLayerData) => {
       const targetId = useUiStore.getState().adjustmentModalState.layerId;
       if (!guardCollabEdit(targetId ? [targetId] : [])) return;
       const adjTypeLabel = tc('adjustmentType', data.type);

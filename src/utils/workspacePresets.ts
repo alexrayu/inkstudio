@@ -492,6 +492,131 @@ export const CLIP_STUDIO_LAYOUT: WorkspaceLayout = {
   ],
 };
 
+/**
+ * Adobe Animate archetype ("Essentials"):
+ * Everything on the right, so that the canvas and the timeline below it get the whole left side.
+ * Tools at the outer edge, Properties / Color / Layers next to them, the rest as icons.
+ */
+export const ANIMATE_STUDIO_LAYOUT: WorkspaceLayout = {
+  leftDocks: [],
+  rightDocks: [
+    {
+      id: 'col-an-util',
+      width: 204,
+      collapsed: true,
+      groups: [
+        {
+          id: 'grp-an-util',
+          panelIds: ['navigator', 'sub-view', 'studio-3d', 'info', 'history', 'quick-access', 'auto-actions'],
+          activePanelId: 'navigator',
+          heightRatio: 1,
+        },
+      ],
+    },
+    {
+      id: 'col-an-main',
+      width: 236,
+      collapsed: false,
+      groups: [
+        {
+          id: 'grp-an-properties',
+          panelIds: ['tool-property', 'subtool', 'brush-size'],
+          activePanelId: 'tool-property',
+          heightRatio: 0.34,
+        },
+        {
+          id: 'grp-an-color',
+          panelIds: ['color', 'color-sets', 'color-sliders', 'color-history'],
+          activePanelId: 'color',
+          heightRatio: 0.28,
+        },
+        {
+          id: 'grp-an-layers',
+          panelIds: ['layers'],
+          activePanelId: 'layers',
+          heightRatio: 0.38,
+        },
+      ],
+    },
+    {
+      id: 'col-an-tools',
+      width: 46,
+      collapsed: false,
+      groups: [
+        {
+          id: 'grp-an-tools',
+          panelIds: ['tools'],
+          activePanelId: 'tools',
+          heightRatio: 1,
+        },
+      ],
+    },
+  ],
+};
+
+/**
+ * OpenToonz archetype:
+ * Tools left with their options in the bar on top, brushes as icons, and on the right the color
+ * editor with the palette always open below it.
+ */
+export const TOONZ_STUDIO_LAYOUT: WorkspaceLayout = {
+  leftDocks: [
+    {
+      id: 'col-tz-tools',
+      width: 46,
+      collapsed: false,
+      groups: [
+        {
+          id: 'grp-tz-tools',
+          panelIds: ['tools'],
+          activePanelId: 'tools',
+          heightRatio: 1,
+        },
+      ],
+    },
+    {
+      id: 'col-tz-brushes',
+      width: 204,
+      collapsed: true,
+      groups: [
+        {
+          id: 'grp-tz-brushes',
+          panelIds: ['subtool', 'brush-size', 'tool-property'],
+          activePanelId: 'subtool',
+          heightRatio: 1,
+        },
+      ],
+    },
+  ],
+  rightDocks: [
+    {
+      id: 'col-tz-main',
+      width: 236,
+      collapsed: false,
+      groups: [
+        {
+          id: 'grp-tz-color',
+          panelIds: ['color', 'color-sliders', 'color-history'],
+          activePanelId: 'color',
+          heightRatio: 0.32,
+        },
+        {
+          id: 'grp-tz-palette',
+          panelIds: ['color-sets'],
+          activePanelId: 'color-sets',
+          heightRatio: 0.24,
+        },
+        {
+          id: 'grp-tz-layers',
+          panelIds: ['layers', 'navigator', 'sub-view', 'studio-3d', 'info', 'history', 'quick-access', 'auto-actions'],
+          activePanelId: 'layers',
+          heightRatio: 0.44,
+        },
+      ],
+    },
+  ],
+};
+
 export const DEFAULT_QUICK_ACCESS_ITEMS: QuickAccessItem[] = [
   { id: 'qa-flip-h', kind: 'command', label: 'Flip Horizontal', commandId: 'flip-h' },
   { id: 'qa-clear-layer', kind: 'command', label: 'Clear Layer', commandId: 'clear-layer' },
@@ -881,6 +1006,10 @@ export function getPresetLayout(preset: BuiltInWorkspacePresetId): WorkspaceLayo
       return cloneLayout(PHOTOSHOP_STUDIO_LAYOUT);
     case 'clip-studio':
       return cloneLayout(CLIP_STUDIO_LAYOUT);
+    case 'animate-studio':
+      return cloneLayout(ANIMATE_STUDIO_LAYOUT);
+    case 'toonz-studio':
+      return cloneLayout(TOONZ_STUDIO_LAYOUT);
     case 'manga-studio':
       return cloneLayout(MANGA_STUDIO_LAYOUT);
     case 'minimalist-tablet':
@@ -892,7 +1021,7 @@ export function getPresetLayout(preset: BuiltInWorkspacePresetId): WorkspaceLayo
 }
 
 export function getPresetDefaultToolOptionsBar(preset: BuiltInWorkspacePresetId): boolean {
-  return preset === 'photoshop-studio';
+  return preset === 'photoshop-studio' || preset === 'toonz-studio';
 }
 
 function mirrorColumnSplitRows(col: DockColumn): DockColumn {
@@ -2944,7 +3073,7 @@ export function loadWorkspaceState(): PersistedWorkspaceState {
     const showToolOptionsBar =
       typeof parsed.showToolOptionsBar === 'boolean'
         ? parsed.showToolOptionsBar
-        : activePreset === 'photoshop-studio';
+        : activePreset !== 'custom' && getPresetDefaultToolOptionsBar(activePreset);
     const statusBarModules = sanitizeStatusBarModules(parsed.statusBarModules);
     const workspaceLocks = sanitizeWorkspaceLocks(parsed.workspaceLocks);
 

@@ -2,7 +2,7 @@
 
 use crate::document::{
     BlendMode, CanvasColorMode, CanvasDimensions, Document, DocumentManager, ExpressionColor,
-    LayerNodeMeta, LayerPropsPatch,
+    LayerNodeMeta, LayerPropsPatch, LayerType,
 };
 use crate::io::{
     encode_cow_deltas_to_wal_payload, encode_document_checkpoint, parse_ink_document,
@@ -382,6 +382,7 @@ fn test_cow_arc_sharing_undo_redo_coalescing_and_canvas_resize() {
         false,
         "#ffffff",
         true,
+        Some(serde_json::json!({ "beforeStraightRuler": null })),
         None,
     )
     .unwrap();
@@ -396,7 +397,8 @@ fn test_cow_arc_sharing_undo_redo_coalescing_and_canvas_resize() {
     assert_eq!(shifted, green);
 
     // Undo canvas resize restores 512x512 and green dot back at (10,10)
-    doc.undo();
+    let undone = doc.undo();
+    assert!(undone.document_state_delta.is_some());
     assert_eq!(doc.dimensions.width, 512);
     let orig_pos = doc
         .layer(&layer_id)
@@ -1167,4 +1169,46 @@ fn animation_timeline_survives_ink_save_and_crash_recovery_checkpoint() {
     );
     assert_eq!(recovered.perspective_ruler, doc.perspective_ruler);
     assert_eq!(recovered.straight_ruler, doc.straight_ruler);
+}
+
+#[test]
+fn empty_vector_layers_without_a_stroke_list_take_strokes_after_loading() {
+    let size = CanvasDimensions { width: 256, height: 256, dpi: 300 };
+    let mut doc = Document::new_blank("doc", "a.ink", size, CanvasColorMode::Color, "#ffffff", 60.0, 50);
+    for id in ["empty", "balloon", "drawn"] {
+        let mut meta = LayerNodeMeta::new_raster(id, id);
+        meta.layer_type = LayerType::Vector;
+        meta.vector_strokes = (id == "drawn").then(|| serde_json::json!([{ "id": "s" }]));
+        doc.add_layer(meta, Some(0), false, false);
+    }
+    let dot = RectI32::new(8, 8, 4, 4);
+    doc.ingest_dirty_rect("balloon", dot, &[255; 64], false, true, "brush", "Dot", None, None, None)
+        .unwrap();
+
+    let check = |doc: &Document| {
+        let strokes = |id: &str| doc.layer(id).unwrap().meta.vector_strokes.clone();
+        assert_eq!(strokes("empty"), Some(serde_json::json!([])));
+        assert_eq!(strokes("balloon"), None);
+        assert_eq!(strokes("drawn"), Some(serde_json::json!([{ "id": "s" }])));
+    };
+    let saved = serialize_ink_document(&doc, 1, None).unwrap();
+    check(&parse_ink_document(&saved.bytes, "again", "a.ink", 50).unwrap());
+
+    let (manifest, snapshot, _) = encode_document_checkpoint(&doc, None).unwrap();
+    let recover = |entries: &[WalRawEntry]| {
+        replay_recovery_into_document("back", &manifest, Some(&snapshot), entries, 50).unwrap().0
+    };
+    check(&recover(&[]));
+
+    // A layer added after the checkpoint: layer entries (type 3) of the log never hold stroke lists
+    let mut added = LayerNodeMeta::new_raster("added", "added");
+    added.layer_type = LayerType::Vector;
+    let mut layers: Vec<_> = doc.layers.iter().map(|l| l.meta.clone()).collect();
+    layers.iter_mut().for_each(|l| l.vector_strokes = None);
+    layers.push(added);
+    let payload = serde_json::to_vec(&serde_json::json!({ "layers": layers })).unwrap();
+    let recovered = recover(&[WalRawEntry { entry_type: 3, payload }]);
+    check(&recovered);
+    let list = &recovered.layer("added").unwrap().meta.vector_strokes;
+    assert_eq!(*list, Some(serde_json::json!([])));
 }

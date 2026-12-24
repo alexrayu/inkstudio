@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  AdjustmentType,
   AnimationTimeline,
   CanvasDimensions,
   CanvasSelection,
@@ -12,6 +13,7 @@ import {
   TransformMode,
   isFolderLikeLayer,
 } from '../types/editor';
+import { ADJUSTMENT_LABELS, ADJUSTMENT_TYPES } from '../utils/adjustmentTypes';
 import { PerspectiveRuler, StraightRuler } from '../types/perspective';
 import {
   AnimationCelInsertMode,
@@ -81,6 +83,7 @@ export interface UseAppMenuSectionsParams {
   hasOpenDocument: boolean;
   dimensions: CanvasDimensions;
   layers: LayerItem[];
+  selectedLayerIds: string[];
   activeLayer: LayerItem | undefined;
   activeLayerId: string;
   selection: CanvasSelection | null;
@@ -138,7 +141,7 @@ export interface UseAppMenuSectionsParams {
   toggleTone?: (layerId: string) => void;
   handleOpenAdjustmentModal: (
     layerId?: string,
-    initialType?: 'curves' | 'gradient-map' | 'levels' | 'color-balance'
+    initialType?: AdjustmentType
   ) => void;
   addLayerMask: (layerId: string, options?: { invert?: boolean }) => void;
   removeLayerMask: (layerId: string) => void;
@@ -176,6 +179,7 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
     hasOpenDocument,
     dimensions,
     layers,
+    selectedLayerIds,
     activeLayer,
     activeLayerId,
     selection,
@@ -879,26 +883,11 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
             label: t('New Adjustment Layer'),
             disabled: !hasOpenDocument,
             submenu: [
-              {
-                id: 'layer-adj-curves',
-                label: t('Tone Curves...'),
-                onClick: () => handleOpenAdjustmentModal(undefined, 'curves'),
-              },
-              {
-                id: 'layer-adj-gradient-map',
-                label: t('Gradient Map...'),
-                onClick: () => handleOpenAdjustmentModal(undefined, 'gradient-map'),
-              },
-              {
-                id: 'layer-adj-levels',
-                label: t('Levels...'),
-                onClick: () => handleOpenAdjustmentModal(undefined, 'levels'),
-              },
-              {
-                id: 'layer-adj-color-balance',
-                label: t('Color Balance...'),
-                onClick: () => handleOpenAdjustmentModal(undefined, 'color-balance'),
-              },
+              ...ADJUSTMENT_TYPES.map((type) => ({
+                id: `layer-adj-${type}`,
+                label: td(`${ADJUSTMENT_LABELS[type]}...`),
+                onClick: () => handleOpenAdjustmentModal(undefined, type),
+              })),
             ],
           },
           {
@@ -971,10 +960,13 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
           },
           {
             id: 'layer-merge-down',
-            label: t('Merge with Layer Below'),
+            label: selectedLayerIds.length > 1 ? t('Merge Selected Layers') : t('Merge with Layer Below'),
             shortcut: sc('layer.mergeDown'),
-            disabled: !hasOpenDocument || !activeLayer || activeLayer.type !== 'raster' || layers.length <= 1,
-            onClick: handleMergeDown,
+            disabled:
+              !hasOpenDocument ||
+              (selectedLayerIds.length <= 1 &&
+                (!activeLayer || activeLayer.type !== 'raster' || layers.length <= 1)),
+            onClick: () => handleMergeDown(),
           },
           {
             id: 'layer-merge-visible-new',
@@ -2241,6 +2233,7 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
       handleInvertSelection,
       handleMergeDown,
       handleMergeFolder,
+      selectedLayerIds,
       handleMoveSelectionToNewLayer,
       handleOpenAdjustmentModal,
       handleOpenFilter,

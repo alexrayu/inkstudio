@@ -12,9 +12,11 @@ import {
   createAppearanceFromPreset,
 } from '../../types/appearance';
 import {
+  ANIMATE_STUDIO_LAYOUT,
   CLIP_STUDIO_LAYOUT,
   DEFAULT_ILLUSTRATION_LAYOUT,
   PHOTOSHOP_STUDIO_LAYOUT,
+  TOONZ_STUDIO_LAYOUT,
   detachPanelToFloatingInLayout,
   findPanelLocation,
   getColumnWidthBounds,
@@ -520,6 +522,24 @@ describe('Pass 5: Workspace Archetypes, Left-Handed Mirror & Custom Workspaces',
     workspaceStoreActions.applyPreset('clip-studio');
     expect(useWorkspaceStore.getState().activePreset).toBe('clip-studio');
     expect(useWorkspaceStore.getState().showToolOptionsBar).toBe(false);
+  });
+
+  it('offers the layouts of animation programs with every panel in reach', () => {
+    for (const layout of [ANIMATE_STUDIO_LAYOUT, TOONZ_STUDIO_LAYOUT]) {
+      const visible = listVisiblePanelIds(layout);
+      // The page list appears with a comic project
+      expect(ALL_DOCK_PANEL_IDS.filter((id) => !visible.has(id))).toEqual(['pages']);
+      expect(mirrorWorkspaceLayout(mirrorWorkspaceLayout(layout))).toMatchObject(layout);
+    }
+    // Animate keeps the left side free
+    expect(ANIMATE_STUDIO_LAYOUT.leftDocks).toEqual([]);
+    expect(sanitizeLayout(ANIMATE_STUDIO_LAYOUT)?.leftDocks).toEqual([]);
+
+    workspaceStoreActions.applyPreset('toonz-studio');
+    expect(useWorkspaceStore.getState().showToolOptionsBar).toBe(true);
+    workspaceStoreActions.applyPreset('animate-studio');
+    expect(useWorkspaceStore.getState().showToolOptionsBar).toBe(false);
+    expect(useWorkspaceStore.getState().layout.leftDocks).toEqual([]);
   });
 
   it('mirrors workspace layout with exact double-mirror reversibility and moves tools rail to outer right edge', () => {

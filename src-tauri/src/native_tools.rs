@@ -293,6 +293,13 @@ where
         (doc.clone_cow_snapshot_for_tool(), scratch, fp)
     };
 
+    let stroke_list = |l: &ink_engine::document::LayerNode| match &l.meta.vector_strokes {
+        Some(serde_json::Value::Array(strokes)) => strokes.clone(),
+        _ => Vec::new(),
+    };
+    let strokes_before: std::collections::HashMap<_, _> =
+        snap.layers.iter().map(|l| (l.meta.id.clone(), stroke_list(l))).collect();
+
     let res = crate::system_perf::run_on_worker_pool(|| op(&mut snap, Some(scratch.as_ref())))?;
     let Some(target_lid) = extract_modified_layer(&res) else {
         return Ok((res, None));
@@ -314,7 +321,16 @@ where
             snap.layers.into_iter().find(|l| l.meta.id == target_lid_owned),
             doc.layer_mut(&target_lid_owned),
         ) {
+            // Only the strokes this operation changed: the list can be newer than the snapshot
+            let stroke_delta = ink_engine::history::StrokeListDelta::between(
+                &target_lid_owned,
+                &strokes_before[&target_lid_owned],
+                &stroke_list(&src_layer),
+            );
             dst_layer.grid = src_layer.grid;
+            if let Some(delta) = stroke_delta {
+                doc.apply_stroke_list_delta(&delta, false);
+            }
             // The snapshot starts with an empty history, so its first push synthesized an
             // "initial" (New Document) base entry; only the tool's real entries belong in Undo.
             for entry in snap
@@ -1819,6 +1835,7 @@ pub async fn native_rasterize_vector_layer(
     doc_id: Option<String>,
     layer_id: String,
     strokes: Vec<VectorStrokePath>,
+    stroke_change: Option<ink_engine::history::StrokeListChange>,
     record_history: Option<bool>,
 ) -> Result<VectorRasterResult, String> {
     let did = resolve_doc_id(doc_id.as_deref())?;
@@ -1827,7 +1844,9 @@ pub async fn native_rasterize_vector_layer(
         let rec = record_history.unwrap_or(true);
         run_off_lock_single_layer_op(
             &did_clone,
-            |doc, scratch| rasterize_vector_layer(doc, &layer_id, &strokes, rec, scratch),
+            |doc, scratch| {
+                rasterize_vector_layer(doc, &layer_id, &strokes, stroke_change.clone(), rec, scratch)
+            },
             |r| r.modified.then_some(r.layer_id.as_str()),
         )
     })
@@ -2286,6 +2305,23 @@ pub async fn native_engine_export_image(
     Ok(tauri::ipc::Response::new(encoded))
 }
 
+/// Renders the document as a ProRes 4444 frame for a QuickTime file.
+#[tauri::command]
+pub async fn native_engine_render_prores_frame(
+    doc_id: Option<String>,
+    options: Option<FlattenOptions>,
+) -> Result<tauri::ipc::Response, String> {
+    let opts = options.unwrap_or_default();
+    let frame = tokio::task::spawn_blocking(move || {
+        native_engine::barrier_flush_active_stroke(true);
+        let (width, height, rgba) = native_docs::flatten_document_rgba(doc_id, opts)?;
+        crate::prores::encode_frame(&rgba, width, height)
+    })
+    .await
+    .map_err(|e| format!("ProRes worker failed: {e}"))??;
+    Ok(tauri::ipc::Response::new(frame))
+}
+
 #[tauri::command]
 pub async fn native_engine_import_image_layer(
     app: tauri::AppHandle,
@@ -2386,6 +2422,36 @@ pub async fn native_engine_read_layer_rgba(
     Ok(tauri::ipc::Response::new(bytes))
 }
 
+/// Smallest rectangle around everything painted on these layers together.
+#[tauri::command]
+pub async fn native_engine_layer_content_bounds(
+    doc_id: Option<String>,
+    layer_ids: Vec<String>,
+) -> Result<Option<RectI32>, String> {
+    let did = resolve_doc_id(doc_id.as_deref())?;
+    tokio::task::spawn_blocking(move || {
+        native_engine::barrier_flush_active_stroke(true);
+        native_docs::layers_content_bounds(&did, &layer_ids)
+    })
+    .await
+    .map_err(|e| format!("Layer bounds worker failed: {e}"))?
+}
+
+/// Which of these layers are painted at their point.
+#[tauri::command]
+pub async fn native_engine_painted_layers(
+    doc_id: Option<String>,
+    points: Vec<native_docs::LayerPoint>,
+) -> Result<Vec<String>, String> {
+    let did = resolve_doc_id(doc_id.as_deref())?;
+    tokio::task::spawn_blocking(move || {
+        native_engine::barrier_flush_active_stroke(true);
+        native_docs::painted_layers(&did, &points)
+    })
+    .await
+    .map_err(|e| format!("Layer hit test worker failed: {e}"))?
+}
+
 /// Returns layer mask as `[has: u8, default_val: u8, w: u32 LE, h: u32 LE, rgba8...]` for zero-canvas PSD export.
 #[tauri::command]
 pub async fn native_engine_read_layer_mask_rgba(
@@ -2409,4 +2475,67 @@ pub async fn native_engine_read_layer_mask_rgba(
     .await
     .map_err(|e| format!("Read layer mask worker failed: {e}"))??;
     Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ink_engine::document::{CanvasColorMode, CanvasDimensions, LayerNodeMeta, LayerType};
+
+    #[test]
+    fn vector_strokes_reach_the_live_document() {
+        let doc_id = "doc-vector-commit";
+        let size = CanvasDimensions { width: 64, height: 64, dpi: 300 };
+        let docs = documents_handle();
+        docs.write().create_document(doc_id, "Vector", size, CanvasColorMode::Color, "#ffffff", 60.0);
+        let mut meta = LayerNodeMeta::new_raster("vector", "Vector");
+        meta.layer_type = LayerType::Vector;
+        docs.write().get_document_mut(doc_id).unwrap().add_layer(meta, Some(0), false, false);
+
+        let add_stroke = |index: usize, id: &str| -> Option<ink_engine::history::StrokeListChange> {
+            let added = serde_json::json!({ "index": index, "key": [id, 0], "stroke": { "id": id } });
+            serde_json::from_value(serde_json::json!({ "removed": [], "added": [added] })).ok()
+        };
+        // A stroke off the canvas changes no pixels, but it still belongs to the layer
+        for (index, id, y) in [(0, "a", 32.0), (1, "off", 900.0)] {
+            let paths = [serde_json::from_value::<VectorStrokePath>(serde_json::json!({
+                "id": id, "points": [{ "x": 5, "y": y, "pressure": 1 }, { "x": 60, "y": y, "pressure": 1 }],
+                "color": "#000000", "size": 8
+            }))
+            .unwrap()];
+            run_off_lock_single_layer_op(
+                doc_id,
+                |doc, scratch| {
+                    rasterize_vector_layer(doc, "vector", &paths, add_stroke(index, id), true, scratch)
+                },
+                |r| r.modified.then_some(r.layer_id.as_str()),
+            )
+            .unwrap();
+            let mgr = docs.read();
+            let strokes = &mgr.get_document(doc_id).unwrap().layer("vector").unwrap().meta.vector_strokes;
+            let strokes = strokes.as_ref().unwrap().as_array().unwrap();
+            assert_eq!((strokes.len(), &strokes[index]["id"]), (index + 1, &serde_json::json!(id)));
+        }
+
+        // A list that got newer while a tool was running keeps its new strokes
+        let add = |id: &str| {
+            let mut mgr = docs.write();
+            let layer = mgr.get_document_mut(doc_id).unwrap().layer_mut("vector").unwrap();
+            let list = layer.meta.vector_strokes.as_mut().unwrap().as_array_mut().unwrap();
+            list.push(serde_json::json!({ "id": id }));
+        };
+        run_off_lock_single_layer_op(
+            doc_id,
+            |doc, scratch| {
+                add("peer");
+                rasterize_vector_layer(doc, "vector", &[], add_stroke(2, "c"), true, scratch)
+            },
+            |r| r.modified.then_some(r.layer_id.as_str()),
+        )
+        .unwrap();
+        let strokes = docs.read().get_document(doc_id).unwrap().layer("vector").unwrap().meta.vector_strokes.clone();
+        let ids: Vec<_> = strokes.unwrap().as_array().unwrap().iter().map(|s| s["id"].clone()).collect();
+        assert_eq!(ids, ["a", "off", "c", "peer"]);
+        docs.write().close_document(doc_id);
+    }
 }

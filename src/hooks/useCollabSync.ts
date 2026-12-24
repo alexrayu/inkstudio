@@ -6,6 +6,7 @@ import {
   CanvasDimensions,
   DocumentTab,
   LayerItem,
+  isPixelOnlyVectorLayer,
 } from '../types/editor';
 import {
   CollabPeer,
@@ -73,6 +74,7 @@ import {
 } from '../utils/collabEditGuard';
 import { routeCollabLocalPixels } from '../utils/collabLocalPixelsRouter';
 import { runLayerTreeDiffStep } from '../utils/collabLayerTreeDiff';
+import { parkAnimationTimeline } from '../utils/animationEngine';
 import {
   LayerTreeFlushOptions,
   LayerTreeFlushResult,
@@ -636,7 +638,13 @@ export function useCollabSync({
               hardness: 0.9,
               closed: Boolean(s.closed),
             }));
-          void nativeRasterizeVectorLayer(targetLayerId, nativePaths, false)
+          void nativeRasterizeVectorLayer(
+            targetLayerId,
+            nativePaths,
+            false,
+            useDocumentStore.getState().activeDocumentId,
+            { before: beforeStrokes, after: afterStrokes }
+          )
             .then(() => {
               updateLayerThumbnail(targetLayerId, true);
             })
@@ -839,7 +847,7 @@ export function useCollabSync({
         disposeLayerAwaitingSessions(action.layerId);
         const layerId = action.layerId;
         const target = layersRef.current.find((l) => l.id === layerId);
-        if (target?.type === 'vector') {
+        if (target?.type === 'vector' && !isPixelOnlyVectorLayer(target)) {
           target.vectorStrokes = [];
           lastSyncedWireLayersRef.current = lastSyncedWireLayersRef.current.map((wl) =>
             wl.id === layerId ? { ...wl, vectorStrokes: [] } : wl
@@ -915,7 +923,26 @@ export function useCollabSync({
   }, []);
 
   const handleRemoteAnimationSync = useCallback((timeline: AnimationTimeline | null) => {
-    const normalized = normalizeAnimForSync(timeline, null);
+    let normalized = normalizeAnimForSync(timeline, null);
+    // Older app versions don't send sound, camera, motions or symbols at all; that must not
+    // delete them here
+    const { animationTimeline: local, activeDocumentId: localDocId } = useDocumentStore.getState();
+    if (normalized && local) {
+      const {
+        audioClips = local.audioClips,
+        camera = local.camera,
+        motions = local.motions,
+        symbols = local.symbols,
+      } = normalized;
+      normalized = {
+        ...normalized,
+        ...(audioClips ? { audioClips } : {}),
+        ...(camera ? { camera } : {}),
+        ...(motions ? { motions } : {}),
+        ...(symbols ? { symbols } : {}),
+      };
+    }
+    if (!normalized && local && localDocId) parkAnimationTimeline(localDocId, local);
     lastSyncedAnimationRef.current = normalized;
     documentStoreActions.setAnimationTimeline(normalized);
     const activeDocId = useDocumentStore.getState().activeDocumentId;
@@ -1658,7 +1685,7 @@ export function useCollabSync({
       showToast(t('Layer is locked'));
       return;
     }
-    if (active?.type === 'vector') {
+    if (active?.type === 'vector' && !isPixelOnlyVectorLayer(active)) {
       active.vectorStrokes = [];
     }
     clearActiveLayer();

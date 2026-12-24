@@ -422,6 +422,9 @@ pub struct LayerNodeMeta {
     /// CSP "Reflect layer opacity": opacity changes dot size (true, default) or dot alpha (false).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tone_reflect_opacity: Option<bool>,
+    /// White between the dots where the layer has light paint. Off by default: only the dots are drawn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone_white: Option<bool>,
 
     // Layer Color Tint (CSP Layer Color)
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -514,6 +517,7 @@ impl LayerNodeMeta {
             tone_texture_mix: None,
             tone_texture_invert: None,
             tone_reflect_opacity: None,
+            tone_white: None,
             layer_color_enabled: None,
             layer_color: None,
             layer_sub_color: None,
@@ -641,6 +645,7 @@ pub struct LayerPropsPatch {
     pub tone_texture_mix: Option<f32>,
     pub tone_texture_invert: Option<bool>,
     pub tone_reflect_opacity: Option<bool>,
+    pub tone_white: Option<bool>,
     pub layer_color_enabled: Option<bool>,
     pub layer_color: Option<String>,
     pub layer_sub_color: Option<String>,

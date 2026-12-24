@@ -115,7 +115,7 @@ pub struct NativeAutoCreatedCelPayload {
     pub doc_id: String,
     pub frame_index: u32,
     pub layer: ink_engine::LayerNodeMeta,
-    pub insert_index: usize,
+    pub folder: Option<ink_engine::CelFolder>,
 }
 
 pub const EVENT_CAMERA: &str = "native-engine://camera";
@@ -2140,7 +2140,7 @@ mod win_host {
                                             doc_id,
                                             frame_index,
                                             layer,
-                                            insert_index,
+                                            folder,
                                         } => {
                                             let _ = app_handle.emit(
                                                 EVENT_AUTO_CREATED_CEL,
@@ -2148,7 +2148,7 @@ mod win_host {
                                                     doc_id,
                                                     frame_index,
                                                     layer,
-                                                    insert_index,
+                                                    folder,
                                                 },
                                             );
                                         }

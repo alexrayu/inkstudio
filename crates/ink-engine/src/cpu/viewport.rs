@@ -15,11 +15,12 @@
 
 use crate::collab::CpuRemoteDraftManager;
 use crate::compositor::select_lod_for_zoom;
-use crate::document::{BlendMode, Document, LayerType};
-use crate::io::compositor_cpu::{apply_layer_color_tint_tile, blend_rgba8_over, CompiledAdjustment};
+use crate::document::Document;
+use crate::io::compositor_cpu::{apply_layer_color_tint_tile, extract_layer_tint, mul_div255};
+use crate::io::layer_steps::{apply_mask, draw_layers, layer_steps, LayerPixels, LayerStep};
 use crate::memory::ScratchBackend;
 use crate::tiles::{
-    parse_hex_rgba8, SparseLayerGrid, TileCoord, TileData, TileStorage, BYTES_32BIT, MAX_TILE_LOD,
+    SparseLayerGrid, TileCoord, TileData, TileStorage, BYTES_32BIT, MAX_TILE_LOD,
     TILE_SIZE,
 };
 use crate::types::CameraState;
@@ -263,15 +264,19 @@ pub fn visible_doc_rect(params: &CpuViewParams, doc_w: u32, doc_h: u32) -> crate
 struct StackEntry {
     doc_layer_index: usize,
     key: u32,
-    opacity: f32,
-    blend: BlendMode,
-    clipped: bool,
-    /// Keep this layer's (masked) alpha so the clipped layers above it can use it.
-    store_base_alpha: bool,
+    /// False for folders and adjustment layers, only their mask is read.
+    has_color: bool,
     tint: Option<([u8; 4], [u8; 4])>,
     mask: bool,
     mask_default: u8,
-    adjustment: Option<CompiledAdjustment>,
+}
+
+/// The layers whose tiles are read, and the order in which they are drawn.
+struct Stack {
+    entries: Vec<StackEntry>,
+    /// Position in `entries` by position in `Document::layers`.
+    entry_of_layer: Vec<usize>,
+    steps: Vec<LayerStep>,
 }
 
 /// Coarse (LOD ≥ 1) cached copy of one layer's color or mask tile.
@@ -390,119 +395,66 @@ impl CpuViewportRenderer {
     }
 
     /// Builds the bottom-to-top stack of layers that can contribute pixels (export semantics).
-    fn build_stack(&mut self, doc: &Document, drafts: Option<&CpuRemoteDraftManager>) -> Vec<StackEntry> {
-        let mut entries: Vec<StackEntry> = Vec::with_capacity(doc.layers.len());
-        let mut base_ok = false;
-        for (idx, layer) in doc.layers.iter().enumerate().rev() {
-            let meta = &layer.meta;
-            if meta.layer_type.is_folder_like() {
-                continue;
-            }
-            let clipped = meta.clipped.unwrap_or(false);
-            let visible = doc.is_layer_effectively_visible(&meta.id);
-            let opacity = doc.effective_opacity(&meta.id);
-            let mask = layer.grid.has_mask && meta.mask_enabled.unwrap_or(true);
-            if meta.layer_type == LayerType::Adjustment {
-                if !visible || opacity <= 0.001 || (clipped && !base_ok) {
-                    continue;
-                }
-                let Some(adj) = CompiledAdjustment::from_meta(meta) else {
-                    continue;
-                };
-                let key = self.layer_key(&doc.id, &meta.id);
-                entries.push(StackEntry {
-                    doc_layer_index: idx,
-                    key,
-                    opacity,
-                    blend: meta.blend_mode,
-                    clipped,
-                    store_base_alpha: false,
-                    tint: None,
-                    mask,
-                    mask_default: layer.grid.mask_default_value,
-                    adjustment: Some(adj),
-                });
-                continue;
-            }
-            // An empty layer still contributes while a collaborator's live stroke is on it.
-            let empty = layer.grid.tiles.is_empty()
-                && !drafts.is_some_and(|d| d.layer_has_drafts(&meta.id));
-            if !visible || opacity <= 0.001 || empty {
-                if !clipped {
-                    base_ok = false;
-                }
-                continue;
-            }
-            if clipped && !base_ok {
-                continue;
-            }
-            if !clipped {
-                base_ok = true;
-            }
-            let tint = if meta.layer_color_enabled.unwrap_or(false) {
-                let primary = meta
-                    .layer_color
-                    .as_deref()
-                    .and_then(parse_hex_rgba8)
-                    .unwrap_or([28, 115, 194, 255]);
-                let sub = meta
-                    .layer_sub_color
-                    .as_deref()
-                    .and_then(parse_hex_rgba8)
-                    .unwrap_or([255, 255, 255, 255]);
-                Some((primary, sub))
-            } else {
-                None
+    fn build_stack(&mut self, doc: &Document, drafts: Option<&CpuRemoteDraftManager>) -> Stack {
+        // An empty layer still contributes while a collaborator's live stroke is on it.
+        let steps = layer_steps(doc, &|layer| {
+            !layer.grid.tiles.is_empty() || drafts.is_some_and(|d| d.layer_has_drafts(&layer.meta.id))
+        }, false);
+        let mut entries = Vec::with_capacity(steps.len());
+        let mut entry_of_layer = vec![0; doc.layers.len()];
+        for step in &steps {
+            let (index, has_color) = match step {
+                LayerStep::Layer { index, .. } => (*index, true),
+                LayerStep::Adjust { index, .. } | LayerStep::Close { mask: Some(index), .. } => (*index, false),
+                _ => continue,
             };
-            let key = self.layer_key(&doc.id, &meta.id);
+            let layer = &doc.layers[index];
+            entry_of_layer[index] = entries.len();
             entries.push(StackEntry {
-                doc_layer_index: idx,
-                key,
-                opacity,
-                blend: meta.blend_mode,
-                clipped,
-                store_base_alpha: false,
-                tint,
-                mask,
+                doc_layer_index: index,
+                key: self.layer_key(&doc.id, &layer.meta.id),
+                has_color,
+                tint: extract_layer_tint(layer).filter(|_| has_color),
+                mask: layer.grid.has_mask && layer.meta.mask_enabled.unwrap_or(true),
                 mask_default: layer.grid.mask_default_value,
-                adjustment: None,
             });
         }
-        // A base layer keeps its alpha only when a clipped layer sits directly above it.
-        for i in 0..entries.len() {
-            if entries[i].clipped || entries[i].adjustment.is_some() {
-                continue;
-            }
-            let next_clipped = entries[i + 1..]
-                .iter()
-                .find(|e| e.adjustment.is_none() || e.clipped)
-                .is_some_and(|e| e.clipped);
-            entries[i].store_base_alpha = next_clipped;
-        }
-        entries
+        Stack { entries, entry_of_layer, steps }
     }
 
-    fn stack_signature(doc: &Document, stack: &[StackEntry]) -> u64 {
+    fn stack_signature(doc: &Document, stack: &Stack) -> u64 {
         let mut h = Fnv::new();
         h.u64(doc.dimensions.width as u64);
         h.u64(doc.dimensions.height as u64);
-        for e in stack {
+        for step in &stack.steps {
+            let (kind, paint) = match step {
+                LayerStep::Open | LayerStep::FrameStart { .. } | LayerStep::FrameEnd { .. } => (0, None),
+                LayerStep::Layer { paint, .. } => (1, Some(paint)),
+                LayerStep::Adjust { index, paint, .. } => {
+                    if let Some(ref v) = doc.layers[*index].meta.adjustment_data {
+                        h.bytes(v.to_string().as_bytes());
+                    }
+                    (2, Some(paint))
+                }
+                LayerStep::Close { mask, paint } => (3 + u64::from(mask.is_some()), Some(paint)),
+            };
+            h.u64(kind);
+            if let Some(paint) = paint {
+                h.u64(paint.opacity.to_bits() as u64);
+                h.u64(paint.blend as u64);
+                h.u64(u64::from(paint.atop));
+            }
+        }
+        for e in &stack.entries {
             let layer = &doc.layers[e.doc_layer_index];
             h.u64(e.key as u64);
-            h.u64(e.opacity.to_bits() as u64);
-            h.u64(e.blend as u64);
-            h.u64(u64::from(e.clipped) | (u64::from(e.mask) << 1) | (u64::from(e.store_base_alpha) << 2));
+            h.u64(u64::from(e.mask));
             h.u64(e.mask_default as u64);
             h.u64(layer.grid.format as u64);
             h.u64(layer.meta.mono_threshold.unwrap_or(128) as u64);
             if let Some((p, s)) = e.tint {
                 h.u64(u32::from_le_bytes(p) as u64);
                 h.u64(u32::from_le_bytes(s) as u64);
-            }
-            if e.adjustment.is_some() {
-                if let Some(ref v) = layer.meta.adjustment_data {
-                    h.bytes(v.to_string().as_bytes());
-                }
             }
         }
         h.finish()
@@ -568,9 +520,9 @@ impl CpuViewportRenderer {
             let mut work: Vec<(LodKey, Option<LodLayerTile>, usize, u8)> = Vec::new();
             for ty in vis.ty0..vis.ty0 + vis.rows {
                 for tx in vis.tx0..vis.tx0 + vis.cols {
-                    for e in &stack {
+                    for e in &stack.entries {
                         let layer = &doc.layers[e.doc_layer_index];
-                        if e.adjustment.is_none() {
+                        if e.has_color {
                             let k = LodKey {
                                 layer: e.key,
                                 is_mask: false,
@@ -691,23 +643,23 @@ impl CpuViewportRenderer {
         stats
     }
 
-    fn flat_key(&self, doc: &Document, stack: &[StackEntry], sig: u64, lod: u8, tx: i32, ty: i32) -> u64 {
+    fn flat_key(&self, doc: &Document, stack: &Stack, sig: u64, lod: u8, tx: i32, ty: i32) -> u64 {
         let mut h = Fnv::new();
         h.u64(sig);
         h.u64(lod as u64);
         h.u64(tx as u32 as u64 | ((ty as u32 as u64) << 32));
         let c = TileCoord::new(tx, ty);
-        for e in stack {
+        for e in &stack.entries {
             let grid = &doc.layers[e.doc_layer_index].grid;
             if lod == 0 {
-                if e.adjustment.is_none() {
+                if e.has_color {
                     h.u64(grid.tiles.get(&c).map_or(0, |t| t.version));
                 }
                 if e.mask {
                     h.u64(grid.mask_tiles.get(&c).map_or(0, |t| t.version));
                 }
             } else {
-                if e.adjustment.is_none() {
+                if e.has_color {
                     let k = LodKey {
                         layer: e.key,
                         is_mask: false,
@@ -1038,10 +990,135 @@ fn downsample_mask_quadrant(
 // Flattened tiles
 // ---------------------------------------------------------------------------------------------
 
+/// The source tiles of `(lod, tx, ty)`.
+struct TilePixels<'a> {
+    doc: &'a Document,
+    stack: &'a Stack,
+    lod_tiles: &'a HashMap<LodKey, LodLayerTile>,
+    lod: u8,
+    tx: i32,
+    ty: i32,
+    scratch: Option<&'a dyn ScratchBackend>,
+    drafts: Option<&'a CpuRemoteDraftManager>,
+    tmp: Vec<u8>,
+    mask_tmp: Vec<u8>,
+    layer_buf: Vec<u8>,
+}
+
+impl<'a> TilePixels<'a> {
+    fn entry(&self, index: usize) -> &'a StackEntry {
+        &self.stack.entries[self.stack.entry_of_layer[index]]
+    }
+
+    fn lod_key(&self, layer: u32, is_mask: bool) -> LodKey {
+        LodKey { layer, is_mask, lod: self.lod, tx: self.tx, ty: self.ty }
+    }
+
+    /// Mask for this tile (`None` = fully revealed).
+    fn mask_tile(&mut self, e: &StackEntry) -> Option<&[u8]> {
+        if !e.mask {
+            return None;
+        }
+        if self.lod > 0 {
+            let lod_tiles = self.lod_tiles;
+            let tile = lod_tiles.get(&self.lod_key(e.key, true));
+            if let Some(data) = tile.and_then(|t| t.data.as_deref()) {
+                return Some(data);
+            }
+        } else {
+            let coord = TileCoord::new(self.tx, self.ty);
+            if let Some(t) = self.doc.layers[e.doc_layer_index].grid.mask_tiles.get(&coord) {
+                if let Some(px) = t.solid_rgba8() {
+                    self.mask_tmp.clear();
+                    self.mask_tmp.resize(TPX, px[0]);
+                } else {
+                    self.mask_tmp = t.materialize_raw(self.scratch).unwrap_or_default();
+                    self.mask_tmp.resize(TPX, e.mask_default);
+                }
+                return Some(&self.mask_tmp);
+            }
+        }
+        if e.mask_default == 255 {
+            return None;
+        }
+        self.mask_tmp.clear();
+        self.mask_tmp.resize(TPX, e.mask_default);
+        Some(&self.mask_tmp)
+    }
+}
+
+impl LayerPixels for TilePixels<'_> {
+    fn color(&mut self, index: usize, draw: &mut dyn FnMut(&[u8])) -> Result<(), String> {
+        let e = self.entry(index);
+        let layer = &self.doc.layers[index];
+        let mut tmp = std::mem::take(&mut self.tmp);
+        let mut layer_buf = std::mem::take(&mut self.layer_buf);
+        let src: Option<&[u8]> = if self.lod == 0 {
+            match layer.grid.tiles.get(&TileCoord::new(self.tx, self.ty)) {
+                Some(t) => {
+                    let thresh = layer.meta.mono_threshold.unwrap_or(128);
+                    if thresh != 128 && t.format == crate::tiles::TileFormat::Monochrome1Bit {
+                        tmp = t
+                            .to_format_raw(crate::tiles::TileFormat::Color32Bit, thresh, false, self.scratch)
+                            .unwrap_or_default();
+                        Some(&tmp)
+                    } else {
+                        t.rgba8_for_upload(self.scratch, &mut tmp).ok()
+                    }
+                }
+                None => None,
+            }
+        } else {
+            self.lod_tiles.get(&self.lod_key(e.key, false)).and_then(|t| t.data.as_deref())
+        };
+        let src = src.filter(|s| s.len() >= BYTES_32BIT).map(|s| &s[..BYTES_32BIT]);
+
+        // Collaborators' live strokes on this layer, composited into a copy of its tile
+        // (over / atop when alpha-locked / destination-out for erasers) so the layer's mask,
+        // clipping, blend mode and opacity apply to them like to committed pixels.
+        let drafts = self.drafts.filter(|d| d.layer_has_drafts(&layer.meta.id));
+        let mut in_buf = false;
+        if src.is_some() || drafts.is_some() {
+            if drafts.is_some() || e.tint.is_some() || e.mask {
+                layer_buf.clear();
+                layer_buf.extend_from_slice(src.unwrap_or_default());
+                layer_buf.resize(BYTES_32BIT, 0);
+                in_buf = true;
+            }
+        }
+        let mut drawn = src.is_some();
+        if let Some(d) = drafts {
+            let locked = layer.meta.alpha_locked.unwrap_or(false);
+            drawn |= d.apply_to_layer_tile(&layer.meta.id, self.lod, self.tx, self.ty, locked, &mut layer_buf);
+        }
+        if drawn && in_buf {
+            if let Some(tint) = e.tint {
+                apply_layer_color_tint_tile(&mut layer_buf, tint);
+            }
+            if let Some(mask) = self.mask_tile(e) {
+                apply_mask(&mut layer_buf, mask);
+            }
+            draw(&layer_buf);
+        } else if let Some(src) = src {
+            draw(src);
+        }
+        self.tmp = tmp;
+        self.layer_buf = layer_buf;
+        Ok(())
+    }
+
+    fn mask(&mut self, index: usize, draw: &mut dyn FnMut(Option<&[u8]>)) -> Result<(), String> {
+        let e = self.entry(index);
+        draw(self.mask_tile(e));
+        Ok(())
+    }
+}
+
 /// Composites the stack for tile `(lod, tx, ty)`. `None` = fully transparent.
+#[allow(clippy::too_many_arguments)]
 fn build_flat_tile(
     doc: &Document,
-    stack: &[StackEntry],
+    stack: &Stack,
     lod_tiles: &HashMap<LodKey, LodLayerTile>,
     lod: u8,
     tx: i32,
@@ -1049,173 +1126,20 @@ fn build_flat_tile(
     scratch: Option<&dyn ScratchBackend>,
     drafts: Option<&CpuRemoteDraftManager>,
 ) -> Option<Box<[u32]>> {
-    let coord = TileCoord::new(tx, ty);
-    let mut draft_buf: Vec<u8> = Vec::new();
-    let mut acc: Vec<u8> = Vec::new();
-    let mut layer_buf: Vec<u8> = Vec::new();
-    let mut tmp: Vec<u8> = Vec::new();
-    let mut mask_tmp: Vec<u8> = Vec::new();
-    let mut base_alpha: Vec<u8> = Vec::new();
-    let mut base_valid = false;
-
-    for e in stack {
-        let layer = &doc.layers[e.doc_layer_index];
-        // Mask for this tile (`None` = fully revealed).
-        let mask: Option<&[u8]> = if e.mask {
-            if lod == 0 {
-                match layer.grid.mask_tiles.get(&coord) {
-                    Some(t) => {
-                        if let Some(px) = t.solid_rgba8() {
-                            mask_tmp.clear();
-                            mask_tmp.resize(TPX, px[0]);
-                        } else {
-                            mask_tmp = t.materialize_raw(scratch).unwrap_or_else(|_| vec![e.mask_default; TPX]);
-                            if mask_tmp.len() != TPX {
-                                mask_tmp = vec![e.mask_default; TPX];
-                            }
-                        }
-                        Some(&mask_tmp[..])
-                    }
-                    None if e.mask_default == 255 => None,
-                    None => {
-                        mask_tmp.clear();
-                        mask_tmp.resize(TPX, e.mask_default);
-                        Some(&mask_tmp[..])
-                    }
-                }
-            } else {
-                let k = LodKey {
-                    layer: e.key,
-                    is_mask: true,
-                    lod,
-                    tx,
-                    ty,
-                };
-                match lod_tiles.get(&k).and_then(|t| t.data.as_deref()) {
-                    Some(d) => Some(d),
-                    None if e.mask_default == 255 => None,
-                    None => {
-                        mask_tmp.clear();
-                        mask_tmp.resize(TPX, e.mask_default);
-                        Some(&mask_tmp[..])
-                    }
-                }
-            }
-        } else {
-            None
-        };
-
-        if let Some(ref adj) = e.adjustment {
-            if acc.is_empty() {
-                continue;
-            }
-            let clip = if e.clipped {
-                if !base_valid {
-                    continue;
-                }
-                Some(&base_alpha[..])
-            } else {
-                None
-            };
-            adj.apply_to_tile(&mut acc, e.opacity, e.blend, mask, clip);
-            continue;
-        }
-
-        // Source pixels (straight RGBA8).
-        let src: Option<&[u8]> = if lod == 0 {
-            match layer.grid.tiles.get(&coord) {
-                Some(t) => {
-                    let thresh = layer.meta.mono_threshold.unwrap_or(128);
-                    if thresh != 128 && t.format == crate::tiles::TileFormat::Monochrome1Bit {
-                        tmp = t
-                            .to_format_raw(crate::tiles::TileFormat::Color32Bit, thresh, false, scratch)
-                            .unwrap_or_default();
-                        (tmp.len() == BYTES_32BIT).then_some(&tmp[..])
-                    } else {
-                        t.rgba8_for_upload(scratch, &mut tmp).ok()
-                    }
-                }
-                None => None,
-            }
-        } else {
-            let k = LodKey {
-                layer: e.key,
-                is_mask: false,
-                lod,
-                tx,
-                ty,
-            };
-            lod_tiles.get(&k).and_then(|t| t.data.as_deref())
-        };
-        let src = src.filter(|s| s.len() >= BYTES_32BIT);
-        // Collaborators' live strokes on this layer, composited into a copy of its tile
-        // (over / atop when alpha-locked / destination-out for erasers) so the layer's mask,
-        // clipping, blend mode and opacity apply to them like to committed pixels.
-        let src: Option<&[u8]> = match drafts {
-            Some(d) if d.layer_has_drafts(&layer.meta.id) => {
-                draft_buf.clear();
-                match src {
-                    Some(s) => draft_buf.extend_from_slice(&s[..BYTES_32BIT]),
-                    None => draft_buf.resize(BYTES_32BIT, 0),
-                }
-                let alpha_locked = layer.meta.alpha_locked.unwrap_or(false);
-                if d.apply_to_layer_tile(&layer.meta.id, lod, tx, ty, alpha_locked, &mut draft_buf) {
-                    Some(&draft_buf[..])
-                } else {
-                    src
-                }
-            }
-            _ => src,
-        };
-        let Some(src) = src else {
-            if !e.clipped && e.store_base_alpha {
-                base_valid = false;
-            }
-            continue;
-        };
-
-        if e.clipped && !base_valid {
-            continue;
-        }
-        let needs_copy = e.tint.is_some() || mask.is_some() || e.clipped;
-        if needs_copy {
-            layer_buf.clear();
-            layer_buf.extend_from_slice(&src[..BYTES_32BIT]);
-            if let Some(t) = e.tint {
-                apply_layer_color_tint_tile(&mut layer_buf, t);
-            }
-            if let Some(m) = mask {
-                for (px, &mv) in layer_buf.chunks_exact_mut(4).zip(m.iter()) {
-                    px[3] = ((u32::from(px[3]) * u32::from(mv) + 127) / 255) as u8;
-                }
-            }
-            if e.clipped {
-                for (px, &ba) in layer_buf.chunks_exact_mut(4).zip(base_alpha.iter()) {
-                    px[3] = ((u32::from(px[3]) * u32::from(ba) + 127) / 255) as u8;
-                }
-            }
-        }
-        let layer_px: &[u8] = if needs_copy {
-            &layer_buf
-        } else {
-            &src[..BYTES_32BIT]
-        };
-
-        if e.store_base_alpha {
-            base_alpha.clear();
-            base_alpha.extend(layer_px.chunks_exact(4).map(|p| p[3]));
-            base_valid = true;
-        }
-
-        if acc.is_empty() {
-            acc.resize(BYTES_32BIT, 0);
-        }
-        if matches!(e.blend, BlendMode::Normal | BlendMode::PassThrough) {
-            blend_normal_straight(&mut acc, layer_px, e.opacity);
-        } else {
-            blend_rgba8_over(&mut acc, layer_px, e.opacity, e.blend);
-        }
-    }
+    let mut pixels = TilePixels {
+        doc,
+        stack,
+        lod_tiles,
+        lod,
+        tx,
+        ty,
+        scratch,
+        drafts,
+        tmp: Vec::new(),
+        mask_tmp: Vec::new(),
+        layer_buf: Vec::new(),
+    };
+    let acc = draw_layers(&stack.steps, &mut pixels, BYTES_32BIT).ok()?;
 
     if acc.is_empty() {
         return None;
@@ -1239,48 +1163,6 @@ fn build_flat_tile(
         })
         .collect();
     any.then_some(out)
-}
-
-#[inline(always)]
-fn mul_div255(v: u32, a: u32) -> u32 {
-    let t = v * a + 128;
-    (t + (t >> 8)) >> 8
-}
-
-/// Straight-alpha Normal "over" with integer fast paths (transparent / opaque source pixels).
-fn blend_normal_straight(dst: &mut [u8], src: &[u8], opacity: f32) {
-    let op = (opacity.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
-    if op == 0 {
-        return;
-    }
-    for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
-        let sa = if op == 255 {
-            u32::from(s[3])
-        } else {
-            mul_div255(u32::from(s[3]), op)
-        };
-        if sa == 0 {
-            continue;
-        }
-        let da = u32::from(d[3]);
-        if sa == 255 || da == 0 {
-            d[0] = s[0];
-            d[1] = s[1];
-            d[2] = s[2];
-            d[3] = sa as u8;
-            continue;
-        }
-        // out_a = sa + da * (1 - sa) ; out_c = (sc * sa + dc * da * (1 - sa)) / out_a
-        let inv = 255 - sa;
-        let db = da * inv; // scaled by 255
-        let out_a255 = sa * 255 + db; // out_a * 255 (scaled by 255)
-        let half = out_a255 / 2;
-        for c in 0..3 {
-            let num = u32::from(s[c]) * sa * 255 + u32::from(d[c]) * db;
-            d[c] = ((num + half) / out_a255).min(255) as u8;
-        }
-        d[3] = ((out_a255 + 127) / 255).min(255) as u8;
-    }
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -48,6 +48,8 @@ export type BuiltInWorkspacePresetId =
   | 'default-illustration'
   | 'photoshop-studio'
   | 'clip-studio'
+  | 'animate-studio'
+  | 'toonz-studio'
   | 'manga-studio'
   | 'minimalist-tablet';
 
@@ -57,6 +59,8 @@ export const BUILT_IN_WORKSPACE_PRESET_IDS: readonly BuiltInWorkspacePresetId[] 
   'default-illustration',
   'photoshop-studio',
   'clip-studio',
+  'animate-studio',
+  'toonz-studio',
   'manga-studio',
   'minimalist-tablet',
 ] as const;
@@ -632,6 +636,8 @@ export const WORKSPACE_PRESET_LABELS: Record<WorkspacePresetId, string> = {
   'default-illustration': 'Default Illustration',
   'photoshop-studio': 'Photoshop Studio',
   'clip-studio': 'Clip Studio',
+  'animate-studio': 'Animate Studio',
+  'toonz-studio': 'Toonz Studio',
   'manga-studio': 'Manga Studio',
   'minimalist-tablet': 'Minimalist Tablet',
   custom: 'Custom',
@@ -641,6 +647,8 @@ export const WORKSPACE_PRESET_DESCRIPTIONS: Record<BuiltInWorkspacePresetId, str
   'default-illustration': 'Balanced Atelier layout with brushes left & color/layers right',
   'photoshop-studio': 'Slim left tool rail, right Color/Brushes/Layers stack & top Options Bar',
   'clip-studio': 'Classic CSP SubTool / Property / Size left + Navigator / Color / Layers right',
+  'animate-studio': 'Everything on the right like in Adobe Animate: tools at the edge, properties next to them',
+  'toonz-studio': 'Like OpenToonz: tools left, options on top, color and palette right',
   'manga-studio': 'Inking-first panels with dedicated Quick Access & Brush Size stack',
   'minimalist-tablet': 'Collapsed icon rails for maximum pen-display canvas space',
 };

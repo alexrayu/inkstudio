@@ -34,6 +34,7 @@ export const ES_BRUSHES: TranslationDictionary = {
   'grainMap::Flow': 'Sigue el trazo',
   'textureMode::Compare': 'Densidad comparada',
   'textureMode::Height': 'Altura',
+  'textureMode::Height (Linear)': 'Altura (lineal)',
   'textureMode::Outline': 'Contorno',
   'dualBlend::Lin Burn': 'Subexponer lineal',
   'dualBlend::Col Burn': 'Subexponer color',

@@ -189,6 +189,7 @@ export type LayerClearableField =
   | 'toneTextureMix'
   | 'toneTextureInvert'
   | 'toneReflectOpacity'
+  | 'toneWhite'
   | 'layerColorEnabled'
   | 'layerColor'
   | 'layerSubColor'
@@ -222,6 +223,7 @@ export interface BrushAssetRefs {
   tipHash?: string;
   dualTipHash?: string;
   paperTextureHash?: string;
+  dualPaperTextureHash?: string;
   subTipHashes?: SubTipAssetRef[];
   dualSubTipHashes?: SubTipAssetRef[];
 }

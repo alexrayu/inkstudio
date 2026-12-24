@@ -196,6 +196,9 @@ export interface NaturalPaintSettings {
   penetrationCurve?: [number, number][]; // Pressure-to-canvas-valley penetration curve
 }
 
+/** Pigment Strength of a brush without natural paint settings (as in `effective_pigment_strength`). */
+export const DEFAULT_PIGMENT_STRENGTH = 0.85;
+
 export const DEFAULT_NATURAL_PAINT_SETTINGS: NaturalPaintSettings = {
   enabled: false,
   spatialMixing: false,
@@ -319,7 +322,10 @@ export type CspPaperTextureMode =
   | 'color-burn'
   | 'linear-burn'
   | 'height'
-  | 'outline';
+  | 'outline'
+  | 'color-dodge'
+  | 'hard-mix'
+  | 'height-linear';
 
 export type CspBlendTipsMode = 'normal' | 'darken' | 'compare';
 
@@ -361,7 +367,10 @@ export type DualBrushCompositeMode =
   | 'screen'
   | 'lighten'
   | 'hard-mix'
-  | 'normal';
+  | 'normal'
+  | 'add-glow'
+  | 'color-dodge'
+  | 'height-linear';
 
 export interface CspDualBrushConfig {
   enabled: boolean;
@@ -378,6 +387,12 @@ export interface CspDualBrushConfig {
   angle?: number;
   angleDynamics?: CspAngleDynamicsMode;
   angleSensor?: CspSensorConfig;
+  rotationRandomScale?: number;
+  adjustDensityByGap?: boolean;
+  sizeSensor?: CspSensorConfig;
+  densitySensor?: CspSensorConfig;
+  thicknessSensor?: CspSensorConfig;
+  intervalSensor?: CspSensorConfig;
   flipH?: CspTipFlipMode;
   flipV?: CspTipFlipMode;
   spray?: CspSpraySettings;
@@ -388,6 +403,32 @@ export interface CspDualBrushConfig {
   subTipOrder?: CspSubTipOrder;
   isRibbon?: boolean;
   ribbonRepeatMode?: 'repeat' | 'reverse' | 'once';
+  /** CSP "Apply RGB value": the second brush blends its color into the stroke, not its opacity. */
+  blendColor?: boolean;
+  /** Anti-aliasing of the second brush (default: same as the main brush). */
+  antiAlias?: number;
+  blendTipsMode?: CspBlendTipsMode;
+  isColorTip?: boolean;
+  isDualToneTip?: boolean;
+  /** Paper image of the second brush; `paper` holds its settings. */
+  paperTexture?: string;
+  paperTextureImage?: HTMLImageElement;
+  paper?: CspDualBrushPaper;
+}
+
+/** Paper texture settings of the second brush, same meaning as the main brush's `paperTexture*`. */
+export interface CspDualBrushPaper {
+  density: number; // 0.0 to 1.0
+  densitySensor?: CspSensorConfig;
+  mode?: CspPaperTextureMode;
+  mappingMode?: GrainMappingMode;
+  scale?: number;
+  rotate?: number;
+  brightness?: number; // -100 to 100
+  contrast?: number; // -100 to 100
+  inverted?: boolean;
+  applyEachPlot?: boolean;
+  emphasizeDensity?: boolean;
 }
 
 export interface CspSensorConfig {
@@ -433,6 +474,20 @@ export interface BrushDynamics {
   hueJitterSensor?: CspSensorConfig;
   saturationJitterSensor?: CspSensorConfig;
   luminanceJitterSensor?: CspSensorConfig;
+  /**
+   * CSP "Change brush tip color" without "Random": a fixed shift from -1 to 1 instead of a random
+   * range (hue: 1 = 360°). The channel's *JitterSensor scales it.
+   */
+  hueShift?: number;
+  saturationShift?: number;
+  brightnessShift?: number;
+  /** Which color changes; the sub color only shows in two-color tips (default: main). */
+  colorChangeTarget?: 'both' | 'main' | 'sub';
+  /** CSP "Randomize per stroke" ranges used together with the per-dab change. */
+  strokeHueJitter?: number;
+  strokeSaturationJitter?: number;
+  strokeBrightnessJitter?: number;
+  strokeSubColorJitter?: number;
 }
 
 export const DEFAULT_BRUSH_DYNAMICS: BrushDynamics = {
@@ -503,6 +558,11 @@ export interface CspBrush {
   // CSP Ink & Density Controls
   brushDensity?: number; // 0.0 to 1.0 (CSP Brush Density)
   adjustDensityByGap?: boolean; // CSP Adjust brush density by gap
+  /**
+   * Imported from Clip Studio Paint: strokes start without the pointed tip that InkStudio adds,
+   * opacity only limits the stroke, and textured tips keep their grays at every anti-aliasing level.
+   */
+  cspRules?: boolean;
   blendTipsMode?: CspBlendTipsMode; // normal | darken | compare
   brushCombineMode?: CspBrushCombineMode;
   sizeSensor?: CspSensorConfig;
@@ -602,6 +662,11 @@ export interface BrushSettings {
   flow: number; // Ink flow rate / CSP Brush Density (0.0 to 1.0)
   brushDensity?: number; // Explicit CSP Brush Density alias (0.0 to 1.0)
   adjustDensityByGap?: boolean; // CSP Adjust brush density by gap
+  /**
+   * Imported from Clip Studio Paint: strokes start without the pointed tip that InkStudio adds,
+   * opacity only limits the stroke, and textured tips keep their grays at every anti-aliasing level.
+   */
+  cspRules?: boolean;
   blendTipsMode?: CspBlendTipsMode; // CSP Blend brush tips with darken / compare
   brushCombineMode?: CspBrushCombineMode;
   spacing: number; // Spacing between stamps (0.01 to 1.0)
@@ -736,17 +801,111 @@ export interface OnionSkinSettings {
   opacity: number;
 }
 
+/** A sound on the animation timeline. The file itself is kept by `services/animationAudio`. */
+export interface AnimationAudioClip {
+  id: string;
+  /** `audio:<hash>` of the original file, embedded into the `.ink` project */
+  sourceId: string;
+  name: string;
+  startFrame: number;
+  /** Seconds skipped at the beginning of the file */
+  trimStart: number;
+  /** Seconds played */
+  duration: number;
+  /** 1 is the original loudness, up to 2 */
+  volume: number;
+  muted?: boolean;
+}
+
+/** Movement from a key to the next one. `hold` stays and then jumps. */
+export type AnimationEasing = 'linear' | 'ease' | 'ease-in' | 'ease-out' | 'hold';
+
+export interface CameraPose {
+  /** Center of the picture in canvas px */
+  x: number;
+  y: number;
+  /** Picture pixels per canvas pixel */
+  zoom: number;
+  /** Degrees clockwise, not wrapped: 360 is a full turn */
+  rotation: number;
+}
+
+export interface AnimationCameraKey extends CameraPose {
+  frame: number;
+  /** Movement towards the next key */
+  easing: AnimationEasing;
+}
+
+/** Where a layer is shown, relative to where it was drawn. */
+export interface LayerMotionPose {
+  /** Offset in canvas px */
+  x: number;
+  y: number;
+  scale: number;
+  /** Degrees clockwise, not wrapped: 360 is a full turn */
+  rotation: number;
+}
+
+export interface LayerMotionKey extends LayerMotionPose {
+  frame: number;
+  /** Movement towards the next key */
+  easing: AnimationEasing;
+}
+
+/** Movement of a layer, or of a folder with everything in it. */
+export interface LayerMotion {
+  layerId: string;
+  /** Canvas point that the layer turns and grows around, before it is moved */
+  pivotX: number;
+  pivotY: number;
+  /** At least one, sorted by frame */
+  keys: LayerMotionKey[];
+}
+
+export interface LayerSymbolKey {
+  frame: number;
+  /** Layer or folder directly in the symbol that is shown from here on, `null` for nothing */
+  drawing: string | null;
+  /** A drawing stays until the next key */
+  easing: 'hold';
+}
+
+/** A folder that shows one of the drawings in it at a time, like the shapes of a mouth. */
+export interface LayerSymbol {
+  /** The folder */
+  layerId: string;
+  /** At least one, sorted by frame */
+  keys: LayerSymbolKey[];
+}
+
+/** What the exported picture shows of the canvas, frame by frame. */
+export interface AnimationCamera {
+  /** Turning the camera off keeps its keys */
+  enabled: boolean;
+  /** Size of the exported picture in px */
+  width: number;
+  height: number;
+  /** At least one, sorted by frame */
+  keys: AnimationCameraKey[];
+}
+
 export interface AnimationTimeline {
   fps: number;
   totalFrames: number;
   currentFrame: number;
   cels: Record<number, string>; // Mapping frame index to layer ID
+  audioClips?: AnimationAudioClip[];
+  camera?: AnimationCamera;
+  /** One per layer at most */
+  motions?: LayerMotion[];
+  /** One per folder at most */
+  symbols?: LayerSymbol[];
   onionSkin: OnionSkinSettings;
   isPlaying?: boolean;
   loop?: boolean;
 }
 
-export type AnimationExportFormat = 'gif' | 'apng' | 'webm' | 'mp4' | 'png-zip';
+export type AnimationExportFormat = 'gif' | 'apng' | 'webm' | 'mp4' | 'mov' | 'png-zip';
 
 export interface DocumentTab {
   id: string;
@@ -1313,11 +1472,49 @@ export interface ColorBalanceAdjustmentData {
   preserveLuminosity?: boolean;
 }
 
+export interface BrightnessContrastAdjustmentData {
+  type: 'brightness-contrast';
+  brightness: number; // -100 to 100
+  contrast: number;   // -100 to 100
+}
+
+export interface HueSaturationAdjustmentData {
+  type: 'hue-saturation';
+  hue: number;        // -180 to 180
+  saturation: number; // -100 to 100
+  luminosity: number; // -100 to 100
+}
+
+export interface PosterizationAdjustmentData {
+  type: 'posterization';
+  levels: number; // 2 to 32
+}
+
+export interface BinarizationAdjustmentData {
+  type: 'binarization';
+  threshold: number; // 0 to 255
+}
+
+export interface ReverseGradientAdjustmentData {
+  type: 'reverse-gradient';
+}
+
+/** Corrections that are set with plain sliders, or have no settings at all. */
+export type SliderAdjustmentData =
+  | BrightnessContrastAdjustmentData
+  | HueSaturationAdjustmentData
+  | PosterizationAdjustmentData
+  | BinarizationAdjustmentData
+  | ReverseGradientAdjustmentData;
+
 export type AdjustmentLayerData =
   | CurvesAdjustmentData
   | GradientMapAdjustmentData
   | LevelsAdjustmentData
-  | ColorBalanceAdjustmentData;
+  | ColorBalanceAdjustmentData
+  | SliderAdjustmentData;
+
+export type AdjustmentType = AdjustmentLayerData['type'];
 
 export interface LayerStyleStroke {
   enabled: boolean;
@@ -1387,6 +1584,7 @@ export type ToneLayerSettings = Pick<
   | 'toneAngle'
   | 'toneDotShape'
   | 'toneDensity'
+  | 'toneDensityType'
   | 'toneNoiseSize'
   | 'toneNoiseFactor'
   | 'toneOffsetX'
@@ -1396,6 +1594,7 @@ export type ToneLayerSettings = Pick<
   | 'toneTextureMix'
   | 'toneTextureInvert'
   | 'toneReflectOpacity'
+  | 'toneWhite'
 >;
 
 export type LayerColorLabel =
@@ -1463,6 +1662,8 @@ export interface LayerItem {
   toneTextureInvert?: boolean;
   /** CSP "Reflect layer opacity" (default true). */
   toneReflectOpacity?: boolean;
+  /** White between the dots where the layer has light paint (default false). */
+  toneWhite?: boolean;
   // Clip Studio Paint Style Layer Color (Tint Effect)
   layerColorEnabled?: boolean;
   layerColor?: string; // Primary tint color (default: '#1c73c2')
@@ -1532,6 +1733,16 @@ export function hasTileBackedLayer(layer: Pick<LayerItem, 'type'> | null | undef
     layer?.type === 'frame' ||
     layer?.type === 'text'
   );
+}
+
+/**
+ * Vector layer that has pixels but no strokes, such as a speech balloon from a Clip Studio file.
+ * Drawing strokes on it would replace its pixels.
+ */
+export function isPixelOnlyVectorLayer(
+  layer: Pick<LayerItem, 'type' | 'vectorStrokes'> | null | undefined
+): boolean {
+  return layer?.type === 'vector' && layer.vectorStrokes == null;
 }
 
 export type Layer = LayerItem;
@@ -1649,6 +1860,8 @@ export interface LoadedDocument {
   previewDataUrl?: string;
   /** Persisted active work time in milliseconds (restored from .ink, .sora, .psd/.psb). */
   workTimeMs?: number;
+  /** Visible Clip Studio correction layers that the import left out. */
+  skippedCorrectionLayers?: number;
 }
 
 export type CmykStandard = 'japan-color-2001' | 'us-web-coated-swop' | 'iso-coated-v2';
