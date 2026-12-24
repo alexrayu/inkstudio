@@ -7,6 +7,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { MenuItem, MenuSection } from '../types/editor';
 import { isMacWkWebViewRuntime } from '../utils/interfaceScale';
+import { matchesKeyboardEvent, shortcutManager } from '../utils/shortcutManager';
 import { requestAppClose } from '../utils/appCloseFlow';
 import { isEditableTarget } from './GlobalShortcutListener';
 import { uiStoreActions, useUiStore } from '../stores';
@@ -187,6 +188,26 @@ export function dispatchMacMenuAction(
   return true;
 }
 
+export type MacWindowCommand = 'quit' | 'minimize';
+
+/**
+ * Cmd+Q / Cmd+M pressed while the web view has the keyboard focus. These two exist only in the
+ * menu bar, so without this they depend on WebKit handing the key press back to AppKit.
+ * Returns `null` when something else already took the key or the user bound it to a command.
+ */
+export function resolveMacWindowCommand(e: KeyboardEvent): MacWindowCommand | null {
+  if (e.defaultPrevented) return null;
+  const command = matchesKeyboardEvent(e, 'OS+Q')
+    ? 'quit'
+    : matchesKeyboardEvent(e, 'OS+M')
+      ? 'minimize'
+      : null;
+  if (!command) return null;
+  return shortcutManager.matchEvent(e, useUiStore.getState().appSettings.shortcuts)
+    ? null
+    : command;
+}
+
 export interface MacNativeMenuSyncProps {
   menuSections: MenuSection[];
   isTransformActive?: boolean;
@@ -257,6 +278,26 @@ export const MacNativeMenuSync: React.FC<MacNativeMenuSyncProps> = React.memo(
         disposed = true;
         unlisten?.();
       };
+    }, [enabled]);
+
+    useEffect(() => {
+      if (!enabled) return;
+      const handleKeyDown = (e: KeyboardEvent) => {
+        const command = resolveMacWindowCommand(e);
+        if (!command) return;
+        // Also keeps WebKit from passing the key on, so the menu item does not run it again.
+        e.preventDefault();
+        if (e.repeat) return;
+        if (command === 'quit') {
+          requestAppClose();
+          return;
+        }
+        void import('@tauri-apps/api/window')
+          .then(({ getCurrentWindow }) => getCurrentWindow().minimize())
+          .catch((err) => console.warn('Failed to minimize window:', err));
+      };
+      window.addEventListener('keydown', handleKeyDown);
+      return () => window.removeEventListener('keydown', handleKeyDown);
     }, [enabled]);
 
     // Synchronize the dynamic menu tree to the native macOS menu bar.

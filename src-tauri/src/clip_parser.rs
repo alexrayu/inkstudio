@@ -24,6 +24,9 @@ const MAX_MATERIAL_DIM: u32 = 4096;
 const MAX_MATERIAL_RGBA_BYTES: usize = 64 * 1024 * 1024;
 const MAX_MATERIAL_XML_BYTES: usize = 2 * 1024 * 1024;
 const MAX_SUT_MATERIALS: usize = 256;
+/// Tool group packs (`.sutg`) share one material table between all of their brushes.
+const MAX_SUTG_MATERIALS: usize = 2048;
+const MAX_SUTG_BRUSHES: usize = 512;
 const MAX_PNG_BYTES: usize = 32 * 1024 * 1024;
 
 const SQLITE_SIG: &[u8; 16] = b"SQLite format 3\0";
@@ -3883,7 +3886,11 @@ fn decode_material_file_blob(file_data: &[u8]) -> DecodedMaterialBlob {
 }
 
 fn format_node_uuid(row: &SqlRow) -> Option<String> {
-    for &key in &["NodeUuid", "NodeUUID", "Uuid", "UUID"] {
+    format_uuid_column(row, &["NodeUuid", "NodeUUID", "Uuid", "UUID"])
+}
+
+fn format_uuid_column(row: &SqlRow, keys: &[&str]) -> Option<String> {
+    for &key in keys {
         if let Some(val) = row.get(key) {
             match val {
                 Value::Text(s) => {
@@ -3935,6 +3942,47 @@ fn get_case_insensitive_opt_i64(row: &SqlRow, target_keys_lower: &[&str]) -> Opt
     None
 }
 
+/// Variant columns that name the secondary (dual brush) variant of a brush.
+const DUAL_VARIANT_ID_COLUMNS: &[&str] = &[
+    "dualbrushvariantid",
+    "dualvariantid",
+    "brushdualvariantid",
+    "secondaryvariantid",
+    "subvariantid",
+];
+
+/// Looks up `Variant` rows by `VariantID`, falling back to `_PW_ID`.
+struct SutVariantIndex {
+    by_variant_id: HashMap<i64, usize>,
+    by_pw_id: HashMap<i64, usize>,
+}
+
+impl SutVariantIndex {
+    fn build(all_variants: &[SqlRow]) -> Self {
+        let mut by_variant_id = HashMap::new();
+        let mut by_pw_id = HashMap::new();
+        for (idx, vrow) in all_variants.iter().enumerate() {
+            if let Some(vid) = get_opt_i64(vrow, &["VariantID"]) {
+                by_variant_id.entry(vid).or_insert(idx);
+            }
+            if let Some(pwid) = get_opt_i64(vrow, &["_PW_ID"]) {
+                by_pw_id.entry(pwid).or_insert(idx);
+            }
+        }
+        Self {
+            by_variant_id,
+            by_pw_id,
+        }
+    }
+
+    fn resolve(&self, vid: i64) -> Option<usize> {
+        self.by_variant_id
+            .get(&vid)
+            .or_else(|| self.by_pw_id.get(&vid))
+            .copied()
+    }
+}
+
 struct SelectedSutNodesAndVariants {
     node_name: Option<String>,
     node_uuid: Option<String>,
@@ -3954,23 +4002,8 @@ fn select_sut_nodes_and_variants(
     let all_nodes = query_table(conn, tables, "Node");
     let all_variants = query_table(conn, tables, "Variant");
 
-    let mut variant_by_variant_id = HashMap::<i64, usize>::new();
-    let mut variant_by_pw_id = HashMap::<i64, usize>::new();
-    for (idx, vrow) in all_variants.iter().enumerate() {
-        if let Some(vid) = get_opt_i64(vrow, &["VariantID"]) {
-            variant_by_variant_id.entry(vid).or_insert(idx);
-        }
-        if let Some(pwid) = get_opt_i64(vrow, &["_PW_ID"]) {
-            variant_by_pw_id.entry(pwid).or_insert(idx);
-        }
-    }
-
-    let resolve_variant_idx = |vid: i64| -> Option<usize> {
-        variant_by_variant_id
-            .get(&vid)
-            .or_else(|| variant_by_pw_id.get(&vid))
-            .copied()
-    };
+    let variant_index = SutVariantIndex::build(&all_variants);
+    let resolve_variant_idx = |vid: i64| variant_index.resolve(vid);
 
     // Priority 1: Node row with NodeVariantId > 0 matching an existing VariantID / _PW_ID
     let chosen_node_idx: Option<usize> = all_nodes
@@ -4066,17 +4099,8 @@ fn select_sut_nodes_and_variants(
     let dual_idx: Option<usize> = primary_idx.and_then(|p_idx| {
         let p_row = &all_variants[p_idx];
         // Priority 1: Explicit DualBrushVariantId / DualVariantId / SecondaryVariantId reference
-        if let Some(dvid) = get_case_insensitive_opt_i64(
-            p_row,
-            &[
-                "dualbrushvariantid",
-                "dualvariantid",
-                "brushdualvariantid",
-                "secondaryvariantid",
-                "subvariantid",
-            ],
-        )
-        .filter(|&v| v > 0)
+        if let Some(dvid) =
+            get_case_insensitive_opt_i64(p_row, DUAL_VARIANT_ID_COLUMNS).filter(|&v| v > 0)
         {
             if let Some(idx) = resolve_variant_idx(dvid) {
                 if idx != p_idx {
@@ -4212,34 +4236,15 @@ pub struct SutExtractMeta {
     pub materials: Vec<SutMaterialRow>,
 }
 
-/// Extracts Node, Variant (primary + optional dual/secondary), and full-resolution decoded
-/// MaterialFile rows from a `.sut` brush file natively in Rust without needing WASM `sql.js`.
-/// Binary wire format: `[magic: "SUTD"][meta_json_len: u32 LE][meta_json][blob_section]`
-pub fn extract_sut_sqlite_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
-    let chunks = parse_csp_chunks(bytes);
-    let sqlite_data = find_sqlite_data(&chunks, bytes).ok_or_else(|| {
-        "Invalid Clip Studio Paint file: No SQLite database header found in .sut".to_string()
-    })?;
-
-    let conn = open_readonly_mem_sqlite(sqlite_data)?;
-    let tables = get_table_names(&conn);
-
-    let selected = select_sut_nodes_and_variants(&conn, &tables);
-
-    let mut blobs = Vec::<u8>::new();
-    let (variant_scalars, variant_blobs) = if let Some(ref pv) = selected.primary_variant {
-        split_variant_row(pv, &mut blobs)?
-    } else {
-        (HashMap::new(), HashMap::new())
-    };
-
-    let (dual_variant_scalars, dual_variant_blobs) = if let Some(ref dv) = selected.dual_variant {
-        let (ds, db) = split_variant_row(dv, &mut blobs)?;
-        (Some(ds), Some(db))
-    } else {
-        (None, None)
-    };
-
+/// Reads and decodes the `MaterialFile` rows (brush tips and paper textures), appending their
+/// bytes to `blobs`.
+fn read_sut_materials(
+    conn: &Connection,
+    tables: &HashSet<String>,
+    max_materials: usize,
+    keep_decoded_archives: bool,
+    blobs: &mut Vec<u8>,
+) -> Result<Vec<SutMaterialRow>, String> {
     let mut raw_materials: Vec<(String, String, Vec<u8>, String)> = Vec::new();
     if tables.contains("MaterialFile") {
         if let Ok(mut stmt) =
@@ -4265,7 +4270,7 @@ pub fn extract_sut_sqlite_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
                 };
                 Ok((pw_id, orig, data, cat))
             }) {
-                for item in rows.flatten().take(MAX_SUT_MATERIALS) {
+                for item in rows.flatten().take(max_materials) {
                     if !item.2.is_empty() {
                         raw_materials.push(item);
                     }
@@ -4288,9 +4293,15 @@ pub fn extract_sut_sqlite_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
     for ((pw_id, original_path, data, catalog_path), decoded) in decoded_materials {
         let off = u32::try_from(blobs.len())
             .map_err(|_| "SUT material payload exceeds 4 GB".to_string())?;
-        let len = u32::try_from(data.len())
+        // The raw archive is only needed again when the full-resolution layer did not decode.
+        let raw: &[u8] = if keep_decoded_archives || decoded.source != "layer" {
+            &data
+        } else {
+            &[]
+        };
+        let len = u32::try_from(raw.len())
             .map_err(|_| "SUT material exceeds 4 GB".to_string())?;
-        blobs.extend_from_slice(&data);
+        blobs.extend_from_slice(raw);
 
         let (decoded_png_offset, decoded_png_len) = if let Some(png) = decoded.png_bytes {
             let png_off = u32::try_from(blobs.len())
@@ -4319,6 +4330,38 @@ pub fn extract_sut_sqlite_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
             decoded_from_layer: Some(decoded.source == "layer"),
         });
     }
+    Ok(materials)
+}
+
+/// Extracts Node, Variant (primary + optional dual/secondary), and full-resolution decoded
+/// MaterialFile rows from a `.sut` brush file natively in Rust without needing WASM `sql.js`.
+/// Binary wire format: `[magic: "SUTD"][meta_json_len: u32 LE][meta_json][blob_section]`
+pub fn extract_sut_sqlite_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let chunks = parse_csp_chunks(bytes);
+    let sqlite_data = find_sqlite_data(&chunks, bytes).ok_or_else(|| {
+        "Invalid Clip Studio Paint file: No SQLite database header found in .sut".to_string()
+    })?;
+
+    let conn = open_readonly_mem_sqlite(sqlite_data)?;
+    let tables = get_table_names(&conn);
+
+    let selected = select_sut_nodes_and_variants(&conn, &tables);
+
+    let mut blobs = Vec::<u8>::new();
+    let (variant_scalars, variant_blobs) = if let Some(ref pv) = selected.primary_variant {
+        split_variant_row(pv, &mut blobs)?
+    } else {
+        (HashMap::new(), HashMap::new())
+    };
+
+    let (dual_variant_scalars, dual_variant_blobs) = if let Some(ref dv) = selected.dual_variant {
+        let (ds, db) = split_variant_row(dv, &mut blobs)?;
+        (Some(ds), Some(db))
+    } else {
+        (None, None)
+    };
+
+    let materials = read_sut_materials(&conn, &tables, MAX_SUT_MATERIALS, true, &mut blobs)?;
 
     let meta = SutExtractMeta {
         node_name: selected.node_name,
@@ -4338,6 +4381,173 @@ pub fn extract_sut_sqlite_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
 
     let mut out = Vec::with_capacity(8 + meta_json.len() + blobs.len());
     out.extend_from_slice(b"SUTD");
+    out.extend_from_slice(&meta_len.to_le_bytes());
+    out.extend_from_slice(&meta_json);
+    out.extend_from_slice(&blobs);
+    Ok(out)
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SutGroupBrushMeta {
+    pub node_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_uuid: Option<String>,
+    pub variant_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_init_variant_id: Option<i64>,
+    pub variant_scalars: HashMap<String, serde_json::Value>,
+    pub variant_blobs: HashMap<String, SutVariantBlobRef>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dual_variant_scalars: Option<HashMap<String, serde_json::Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dual_variant_blobs: Option<HashMap<String, SutVariantBlobRef>>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SutGroupExtractMeta {
+    pub group_name: Option<String>,
+    pub brushes: Vec<SutGroupBrushMeta>,
+    /// Shared by every brush in the pack; each brush names the ones it uses.
+    pub materials: Vec<SutMaterialRow>,
+}
+
+/// Walks the `Node` tree (`NodeFirstChildUuid` / `NodeNextUuid`) in palette order and returns
+/// `(row index, parent row index)`. Rows without usable links keep their row order.
+fn ordered_sut_nodes(all_nodes: &[SqlRow]) -> Vec<(usize, Option<usize>)> {
+    let norm = |s: String| s.to_ascii_lowercase();
+    let mut idx_by_uuid = HashMap::<String, usize>::new();
+    for (idx, node) in all_nodes.iter().enumerate() {
+        if let Some(uuid) = format_node_uuid(node) {
+            idx_by_uuid.entry(norm(uuid)).or_insert(idx);
+        }
+    }
+    let link = |idx: usize, key: &str| -> Option<usize> {
+        format_uuid_column(&all_nodes[idx], &[key])
+            .and_then(|uuid| idx_by_uuid.get(&norm(uuid)).copied())
+            .filter(|&target| target != idx)
+    };
+    let links: Vec<(Option<usize>, Option<usize>)> = (0..all_nodes.len())
+        .map(|idx| (link(idx, "NodeFirstChildUuid"), link(idx, "NodeNextUuid")))
+        .collect();
+    let linked_to: HashSet<usize> = links
+        .iter()
+        .flat_map(|(child, next)| [*child, *next])
+        .flatten()
+        .collect();
+
+    let mut visited = vec![false; all_nodes.len()];
+    let mut ordered = Vec::with_capacity(all_nodes.len());
+    // Roots first; the second pass only picks up rows stuck in a broken (cyclic) chain.
+    let roots = (0..all_nodes.len()).filter(|idx| !linked_to.contains(idx));
+    for start in roots.chain(0..all_nodes.len()) {
+        let mut stack = vec![(start, None)];
+        while let Some((idx, parent)) = stack.pop() {
+            if std::mem::replace(&mut visited[idx], true) {
+                continue;
+            }
+            ordered.push((idx, parent));
+            let (child, next) = links[idx];
+            if let Some(next) = next {
+                stack.push((next, parent));
+            }
+            if let Some(child) = child {
+                stack.push((child, Some(idx)));
+            }
+        }
+    }
+    ordered
+}
+
+/// Extracts every sub tool of a Clip Studio tool group file (`.sutg`). It uses the same tables as
+/// a `.sut`, with one `Node` + `Variant` per sub tool and one shared `MaterialFile` table.
+/// Binary wire format: `[magic: "SUTG"][meta_json_len: u32 LE][meta_json][blob_section]`
+pub fn extract_sutg_sqlite_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let chunks = parse_csp_chunks(bytes);
+    let sqlite_data = find_sqlite_data(&chunks, bytes).ok_or_else(|| {
+        "Invalid Clip Studio Paint file: No SQLite database header found in .sutg".to_string()
+    })?;
+    let conn = open_readonly_mem_sqlite(sqlite_data)?;
+    let tables = get_table_names(&conn);
+    let all_nodes = query_table(&conn, &tables, "Node");
+    let all_variants = query_table(&conn, &tables, "Variant");
+    let variant_index = SutVariantIndex::build(&all_variants);
+
+    let dual_idx_of = |primary_idx: usize| -> Option<usize> {
+        get_case_insensitive_opt_i64(&all_variants[primary_idx], DUAL_VARIANT_ID_COLUMNS)
+            .filter(|&v| v > 0)
+            .and_then(|v| variant_index.resolve(v))
+            .filter(|&idx| idx != primary_idx)
+    };
+    let variant_idx_of = |node: &SqlRow| -> Option<usize> {
+        get_opt_i64(node, &["NodeVariantId"])
+            .filter(|&v| v > 0)
+            .and_then(|v| variant_index.resolve(v))
+    };
+    let name_of = |node: &SqlRow| -> Option<String> {
+        let name = get_str(node, &["NodeName"], "").trim().to_string();
+        (!name.is_empty()).then_some(name)
+    };
+
+    // A variant that only serves as another brush's dual tip is not a brush of its own.
+    let dual_only: HashSet<usize> = all_nodes
+        .iter()
+        .filter_map(variant_idx_of)
+        .filter_map(dual_idx_of)
+        .collect();
+    let selected: Vec<(usize, Option<usize>, usize)> = ordered_sut_nodes(&all_nodes)
+        .into_iter()
+        .filter_map(|(idx, parent)| {
+            let variant_idx = variant_idx_of(&all_nodes[idx])?;
+            (!dual_only.contains(&variant_idx)).then_some((idx, parent, variant_idx))
+        })
+        .take(MAX_SUTG_BRUSHES)
+        .collect();
+    if selected.is_empty() {
+        return Err("No sub tools found in this .sutg file".to_string());
+    }
+
+    let group_name = selected
+        .iter()
+        .find_map(|&(_, parent, _)| parent.and_then(|p| name_of(&all_nodes[p])));
+
+    let mut blobs = Vec::<u8>::new();
+    let mut brushes = Vec::with_capacity(selected.len());
+    for (node_idx, _, variant_idx) in selected {
+        let node = &all_nodes[node_idx];
+        let (variant_scalars, variant_blobs) =
+            split_variant_row(&all_variants[variant_idx], &mut blobs)?;
+        let (dual_variant_scalars, dual_variant_blobs) = match dual_idx_of(variant_idx) {
+            Some(dual_idx) => {
+                let (scalars, refs) = split_variant_row(&all_variants[dual_idx], &mut blobs)?;
+                (Some(scalars), Some(refs))
+            }
+            None => (None, None),
+        };
+        brushes.push(SutGroupBrushMeta {
+            node_name: name_of(node),
+            node_uuid: format_node_uuid(node),
+            variant_id: get_opt_i64(node, &["NodeVariantId"]),
+            node_init_variant_id: get_opt_i64(node, &["NodeInitVariantId"]).filter(|&v| v > 0),
+            variant_scalars,
+            variant_blobs,
+            dual_variant_scalars,
+            dual_variant_blobs,
+        });
+    }
+    let materials = read_sut_materials(&conn, &tables, MAX_SUTG_MATERIALS, false, &mut blobs)?;
+
+    let meta_json = serde_json::to_vec(&SutGroupExtractMeta {
+        group_name,
+        brushes,
+        materials,
+    })
+    .map_err(|e| format!("Failed to serialize SUTG metadata: {}", e))?;
+    let meta_len = u32::try_from(meta_json.len())
+        .map_err(|_| "SUTG metadata exceeds 4 GB".to_string())?;
+    let mut out = Vec::with_capacity(8 + meta_json.len() + blobs.len());
+    out.extend_from_slice(b"SUTG");
     out.extend_from_slice(&meta_len.to_le_bytes());
     out.extend_from_slice(&meta_json);
     out.extend_from_slice(&blobs);
@@ -5909,6 +6119,94 @@ pub(crate) mod tests {
             }
         }
         (w, h, rgba)
+    }
+
+    #[test]
+    fn test_sutg_extracts_every_brush_in_palette_order() {
+        let png = encode_rgba8_to_png(8, 8, &[255u8; 8 * 8 * 4]).unwrap();
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "
+            CREATE TABLE Node (
+                _PW_ID INTEGER PRIMARY KEY, NodeName TEXT, NodeUuid BLOB, NodeNextUuid BLOB,
+                NodeFirstChildUuid BLOB, NodeVariantId INTEGER, NodeInitVariantId INTEGER
+            );
+            CREATE TABLE Variant (
+                _PW_ID INTEGER PRIMARY KEY, VariantID INTEGER, BrushSize REAL,
+                DualBrushVariantId INTEGER, BrushPatternImageArray BLOB
+            );
+            CREATE TABLE MaterialFile (
+                _PW_ID INTEGER PRIMARY KEY, OriginalPath TEXT, FileData BLOB, CatalogPath TEXT
+            );
+            ",
+        )
+        .unwrap();
+        let uuid = |n: u8| vec![n; 16];
+        let none: Option<Vec<u8>> = None;
+        // Row order differs from palette order (root -> group -> Ink, Pencil, Smudge).
+        for (id, name, node, next, child, variant) in [
+            (1, "", 1u8, none.clone(), Some(uuid(2)), 0),
+            (2, "Comic Pack", 2, none.clone(), Some(uuid(5)), 0),
+            (3, "Smudge", 3, none.clone(), none.clone(), 30),
+            (4, "Pencil", 4, Some(uuid(3)), none.clone(), 20),
+            (5, "Ink", 5, Some(uuid(4)), none.clone(), 10),
+            (6, "Ink dual tip", 6, none.clone(), none.clone(), 11),
+        ] {
+            conn.execute(
+                "INSERT INTO Node VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0)",
+                rusqlite::params![id, name, uuid(node), next, child, variant],
+            )
+            .unwrap();
+        }
+        for (id, variant, size, dual, tip) in [
+            (1, 10, 12.0, 11, Some(b".:01:02:ink0000001".to_vec())),
+            (2, 11, 5.0, 0, None),
+            (3, 20, 8.0, 0, None),
+            (4, 30, 40.0, 0, None),
+        ] {
+            conn.execute(
+                "INSERT INTO Variant VALUES (?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params![id, variant, size, dual, tip],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO MaterialFile VALUES (1, 'tip', ?1, '.:01:02:ink0000001')",
+            rusqlite::params![png],
+        )
+        .unwrap();
+        let bytes = conn.serialize(DatabaseName::Main).unwrap().to_vec();
+
+        let wire = extract_sutg_sqlite_binary(&bytes).expect("extract_sutg_sqlite_binary failed");
+        assert_eq!(&wire[0..4], b"SUTG");
+        let meta_len = u32::from_le_bytes(wire[4..8].try_into().unwrap()) as usize;
+        let meta: serde_json::Value = serde_json::from_slice(&wire[8..8 + meta_len]).unwrap();
+        assert_eq!(meta["groupName"], "Comic Pack");
+        let brushes = meta["brushes"].as_array().unwrap();
+        let names: Vec<_> = brushes.iter().map(|b| b["nodeName"].as_str().unwrap()).collect();
+        assert_eq!(names, ["Ink", "Pencil", "Smudge"]);
+        assert_eq!(brushes[0]["variantScalars"]["BrushSize"], 12.0);
+        assert_eq!(brushes[0]["dualVariantScalars"]["BrushSize"], 5.0);
+        // A neighbouring brush must never be mistaken for a dual tip.
+        assert!(brushes[1].get("dualVariantScalars").is_none());
+        assert_eq!(meta["materials"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn test_sutg_survives_missing_and_cyclic_links() {
+        let row = |uuid: &str, next: Option<&str>| -> SqlRow {
+            let mut r = SqlRow::new();
+            r.insert("NodeUuid".into(), Value::Text(uuid.into()));
+            if let Some(n) = next {
+                r.insert("NodeNextUuid".into(), Value::Text(n.into()));
+            }
+            r
+        };
+        let order = |rows: &[SqlRow]| -> Vec<usize> {
+            ordered_sut_nodes(rows).into_iter().map(|(i, _)| i).collect()
+        };
+        assert_eq!(order(&[row("a", None), row("b", None)]), [0, 1]);
+        assert_eq!(order(&[row("a", Some("b")), row("b", Some("a"))]), [0, 1]);
     }
 
     #[test]

@@ -42,7 +42,7 @@ import {
   LastStrokeEndState,
   PushHistoryStepFn,
 } from './types';
-import { t } from '../../i18n';
+import { t, td } from '../../i18n';
 
 export interface UseDrawingHistoryParams {
   activeSessionId?: string | null;
@@ -527,7 +527,7 @@ export function useDrawingHistory({
             : '') ||
         '';
       const prefix = direction === 'undo' ? t('Undo') : t('Redo');
-      dispatchActionToast(resolvedLabel ? `${prefix}: ${resolvedLabel}` : prefix, 'history');
+      dispatchActionToast(resolvedLabel ? `${prefix}: ${td(resolvedLabel)}` : prefix, 'history');
     },
     [resolveSnapshotIndex]
   );

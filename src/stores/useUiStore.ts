@@ -741,7 +741,8 @@ export const uiStoreActions = {
         const unsubscribe = useUiStore.subscribe(() => {
           if (useUiStore.getState().appDialog.isOpen) return;
           unsubscribe();
-          resolve();
+          // The closed dialog may be followed by another one of the same action
+          setTimeout(resolve);
         });
       });
     }

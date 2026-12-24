@@ -221,7 +221,9 @@ describe('Home screen direct file opening', () => {
     await open('back.clip', 1);
     expect(dialog().message).toContain('3 correction layer(s) of "cover.clip"');
     await close();
-    expect(dialog().message).toContain('1 correction layer(s) of "back.clip"');
+    await vi.waitFor(() =>
+      expect(dialog().message).toContain('1 correction layer(s) of "back.clip"')
+    );
     await close();
     expect(dialog().isOpen).toBe(false);
   });
