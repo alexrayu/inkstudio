@@ -530,6 +530,9 @@ export const ES_SETTINGS: TranslationDictionary = {
   'Workspace & Bars': 'Espacio de trabajo y barras',
 
   // Look Presets & Descriptions
+  'Studio Grey': 'Gris de estudio',
+  'Medium grey panels with clear edges, visible fields and solid blue-grey selections':
+    'Paneles de gris medio con bordes claros, campos visibles y selecciones sólidas gris azulado',
   'Graphite Atelier': 'Atelier de grafito',
   'Neutral charcoal dark studio calibrated for color-accurate painting':
     'Estudio oscuro de carbón neutro calibrado para pintar con colores precisos',

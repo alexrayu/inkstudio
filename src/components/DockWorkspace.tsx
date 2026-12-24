@@ -3489,7 +3489,7 @@ export const DockWorkspace: React.FC<DockWorkspaceProps> = React.memo(({
               height: visibleDropTarget.previewRect.height,
               zIndex: 49,
             }}
-            className="pointer-events-none rounded-ui-xs border-2 border-ui-accent bg-ui-accent-subtle flex items-center justify-center transition-all duration-75"
+            className="pointer-events-none rounded-ui-xs border-2 border-ui-accent bg-ui-accent/14 flex items-center justify-center transition-all duration-75"
           >
             <span className="px-2 py-0.5 rounded-ui-xs bg-ui-elevated border border-ui-accent-border text-[10px] font-medium text-ui-primary whitespace-nowrap shadow-ui-floating">
               {visibleDropTarget.label}
