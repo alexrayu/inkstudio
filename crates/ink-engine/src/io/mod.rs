@@ -6,6 +6,7 @@ pub mod audio_sources;
 pub mod compositor_cpu;
 pub mod image_codec;
 pub mod ink_format;
+pub(crate) mod layer_steps;
 pub mod png_codec;
 pub mod wal;
 

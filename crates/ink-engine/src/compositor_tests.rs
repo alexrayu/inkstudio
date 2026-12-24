@@ -4791,3 +4791,261 @@ fn test_8bit_compositor_targets_quantize_cleanly_and_halve_surface_vram() {
     }
     renderer.tile_pool_mut().invalidate_document(&doc.id);
 }
+
+/// Layers of the folder tests, top to bottom. Every layer is 64x64 on a 300x300 page, spread over
+/// the edge between tiles.
+struct FolderCase {
+    doc: Document,
+}
+
+impl FolderCase {
+    fn new() -> Self {
+        Self { doc: make_empty_doc("doc-cpu-folders", 300, 300) }
+    }
+
+    fn add(mut self, meta: LayerNodeMeta, parent: Option<&str>) -> Self {
+        let grid = SparseLayerGrid::new(TileFormat::Color32Bit);
+        self.doc.layers.push(LayerNode { meta, grid });
+        self.doc.layers.last_mut().unwrap().meta.parent_id = parent.map(Into::into);
+        self
+    }
+
+    fn layer(self, id: &str, parent: Option<&str>, at: (i32, i32), color: [u8; 4], set: fn(&mut LayerNodeMeta)) -> Self {
+        let mut meta = LayerNodeMeta::new_raster(id, id);
+        set(&mut meta);
+        let mut case = self.add(meta, parent);
+        fill_layer_rect(&mut case.doc, id, RectI32::new(at.0, at.1, 64, 64), color);
+        case
+    }
+
+    fn folder(self, id: &str, parent: Option<&str>, set: fn(&mut LayerNodeMeta)) -> Self {
+        let mut meta = LayerNodeMeta::new_raster(id, id);
+        meta.layer_type = LayerType::Folder;
+        set(&mut meta);
+        self.add(meta, parent)
+    }
+
+    /// Hides everything right of x = 250.
+    fn masked(mut self, id: &str) -> Self {
+        let layer = self.doc.layers.iter_mut().find(|l| l.meta.id == id).unwrap();
+        let mask: Vec<u8> = (0..300 * 300).map(|i| if i % 300 < 250 { 255 } else { 0 }).collect();
+        layer.grid.write_mask8_rect(&mask, RectI32::new(0, 0, 300, 300), None).unwrap();
+        layer.grid.has_mask = true;
+        layer.meta.has_mask = true;
+        self
+    }
+}
+
+const RED: [u8; 4] = [255, 0, 0, 255];
+const GREEN: [u8; 4] = [0, 255, 0, 255];
+const BLUE: [u8; 4] = [0, 0, 255, 255];
+const GRAY: [u8; 4] = [128, 128, 128, 255];
+
+fn folder_cases() -> Vec<(&'static str, FolderCase)> {
+    let plain: fn(&mut LayerNodeMeta) = |_| {};
+    let base = |c: FolderCase| c.layer("bottom", None, (200, 200), GRAY, |_| {});
+    let children = |c: FolderCase| {
+        c.layer("a", Some("f"), (210, 210), RED, |_| {}).layer("b", Some("f"), (230, 230), GREEN, |_| {})
+    };
+    let invert = |m: &mut LayerNodeMeta| {
+        m.layer_type = LayerType::Adjustment;
+        m.adjustment_data = Some(serde_json::json!({
+            "type": "levels", "blackPoint": 0, "gamma": 1.0, "whitePoint": 255,
+            "outputMin": 255, "outputMax": 0, "channel": "rgb"
+        }));
+    };
+    vec![
+        ("plain folder", base(children(FolderCase::new().folder("f", None, plain)))),
+        ("pass through", base(FolderCase::new()
+            .folder("f", None, |m| m.blend_mode = BlendMode::PassThrough)
+            .layer("a", Some("f"), (210, 210), RED, |m| m.blend_mode = BlendMode::Multiply))),
+        ("blend inside an isolated folder", base(FolderCase::new()
+            .folder("f", None, plain)
+            .layer("a", Some("f"), (210, 210), RED, |m| m.blend_mode = BlendMode::Multiply))),
+        ("mask", base(children(FolderCase::new().folder("f", None, plain)).masked("f"))),
+        ("masked pass through", base(children(
+            FolderCase::new().folder("f", None, |m| m.blend_mode = BlendMode::PassThrough)).masked("f"))),
+        ("disabled mask", base(children(
+            FolderCase::new().folder("f", None, |m| m.mask_enabled = Some(false))).masked("f"))),
+        ("multiply", base(children(FolderCase::new().folder("f", None, |m| m.blend_mode = BlendMode::Multiply)))),
+        ("half opacity", base(children(FolderCase::new().folder("f", None, |m| m.opacity = 0.5)))),
+        ("hidden folder", base(children(FolderCase::new().folder("f", None, |m| m.visible = false)))),
+        ("clipped folder", base(children(FolderCase::new().folder("f", None, |m| m.clipped = Some(true))))),
+        ("layer clipped to a folder", base(children(FolderCase::new()
+            .layer("c", None, (190, 220), BLUE, |m| m.clipped = Some(true))
+            .folder("f", None, plain)))),
+        ("layer clipped to a pass through folder", base(children(FolderCase::new()
+            .layer("c", None, (190, 220), BLUE, |m| m.clipped = Some(true))
+            .folder("f", None, |m| m.blend_mode = BlendMode::PassThrough)))),
+        ("clipped to a multiply layer", base(FolderCase::new()
+            .layer("c", None, (190, 220), BLUE, |m| { m.clipped = Some(true); m.opacity = 0.5; })
+            .layer("a", None, (210, 210), RED, |m| m.blend_mode = BlendMode::Multiply))),
+        ("clipped to a translucent layer", base(FolderCase::new()
+            .layer("c", None, (190, 220), BLUE, |m| m.clipped = Some(true))
+            .layer("a", None, (210, 210), RED, |m| m.opacity = 0.5))),
+        ("clipped to a hidden layer", base(FolderCase::new()
+            .layer("c", None, (190, 220), BLUE, |m| m.clipped = Some(true))
+            .layer("a", None, (210, 210), RED, |m| m.visible = false))),
+        ("nested folders", base(FolderCase::new()
+            .folder("f", None, |m| { m.opacity = 0.5; m.blend_mode = BlendMode::Multiply; })
+            .layer("top", Some("f"), (180, 240), BLUE, |_| {})
+            .folder("g", Some("f"), |m| m.opacity = 0.5)
+            .layer("a", Some("g"), (210, 210), RED, |_| {})
+            .layer("b", Some("g"), (230, 230), GREEN, |_| {})).masked("g")),
+        ("correction layer", base(FolderCase::new().folder("x", None, invert).layer("a", None, (210, 210), RED, plain))),
+        ("correction layer in a folder", base(children(FolderCase::new()
+            .folder("f", None, plain).folder("x", Some("f"), invert)).masked("x"))),
+        ("clipped correction layer", base(FolderCase::new()
+            .folder("x", None, |m| m.clipped = Some(true))
+            .layer("a", None, (210, 210), RED, plain))),
+        ("empty layer clipped to a pass through folder", base(FolderCase::new()
+            .add(LayerNodeMeta { clipped: Some(true), ..LayerNodeMeta::new_raster("c", "c") }, None)
+            .folder("f", None, |m| m.blend_mode = BlendMode::PassThrough)
+            .layer("a", Some("f"), (210, 210), RED, |m| m.blend_mode = BlendMode::Multiply))),
+        ("empty layer clipped to a correction layer", base(FolderCase::new()
+            .add(LayerNodeMeta { clipped: Some(true), ..LayerNodeMeta::new_raster("c", "c") }, None)
+            .folder("x", None, invert))),
+        ("empty folder", base(FolderCase::new().folder("f", None, |m| m.blend_mode = BlendMode::Multiply))),
+    ]
+    .into_iter()
+    .map(|(name, mut case)| {
+        if name == "clipped correction layer" {
+            let x = case.doc.layers.iter_mut().find(|l| l.meta.id == "x").unwrap();
+            invert(&mut x.meta);
+        }
+        (name, case)
+    })
+    .collect()
+}
+
+fn assert_same_picture(name: &str, path: &str, gpu: &[u8], cpu: &[u8]) {
+    assert_eq!(gpu.len(), cpu.len(), "{name}, {path}");
+    for (i, (g, c)) in gpu.chunks_exact(4).zip(cpu.chunks_exact(4)).enumerate() {
+        // The color of a transparent pixel does not matter
+        let same = if g[3] == 0 { c[3] == 0 } else { g.iter().zip(c).all(|(a, b)| a.abs_diff(*b) <= 2) };
+        assert!(same, "{name}, {path}, pixel {},{}: GPU {g:?}, CPU {c:?}", i % 300, i / 300);
+    }
+}
+
+/// Folder masks, blend modes, opacity and clipping look the same in all CPU pictures and on the GPU.
+#[test]
+fn test_cpu_draws_folders_and_clipping_like_the_gpu() {
+    use crate::cpu::viewport::{CpuViewParams, CpuViewportRenderer, SampleQuality};
+    use crate::io::compositor_cpu::{composite_document_downscaled_rgba, composite_document_full_rgba};
+    let _dx12_guard = crate::lock_dx12_test();
+    let Some(mut renderer) = try_headless_renderer(300, 300) else {
+        return;
+    };
+    for (name, FolderCase { mut doc }) in folder_cases() {
+        doc.id = format!("doc-cpu-folders-{name}");
+        let (_, _, gpu) =
+            renderer.render_document_flattened(&doc, None, &FlattenOptions::default()).unwrap();
+        assert_same_picture(name, "full image", &gpu, &composite_document_full_rgba(&doc, None).unwrap());
+        let (w, _, preview) = composite_document_downscaled_rgba(&doc, 300, false, None).unwrap();
+        assert_eq!(w, 300);
+        assert_same_picture(name, "preview", &gpu, &preview);
+        let on_paper = FlattenOptions { fill_white_background: true, ..Default::default() };
+        let (_, _, gpu_on_paper) = renderer.render_document_flattened(&doc, None, &on_paper).unwrap();
+        let (_, _, preview) = composite_document_downscaled_rgba(&doc, 300, true, None).unwrap();
+        assert_same_picture(name, "preview on paper", &gpu_on_paper, &preview);
+
+        // The viewport shows the page on a white ground
+        let camera = CameraState { pan_x: 150.0, pan_y: 150.0, zoom: 1.0, ..Default::default() };
+        let params = CpuViewParams {
+            camera,
+            width_px: 300,
+            height_px: 300,
+            dpr: 1.0,
+            show_checkerboard: false,
+            matte_rgb: [0; 3],
+            quality: SampleQuality::Fast,
+        };
+        let mut view = CpuViewportRenderer::new();
+        view.render(Some(&doc), None, &params);
+        let shown: Vec<u8> =
+            view.canvas.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8, 255]).collect();
+        let on_white: Vec<u8> = gpu
+            .chunks_exact(4)
+            .flat_map(|p| {
+                let over = |c: u8| ((u32::from(c) * u32::from(p[3]) + 255 * (255 - u32::from(p[3])) + 127) / 255) as u8;
+                [over(p[0]), over(p[1]), over(p[2]), 255]
+            })
+            .collect();
+        assert_same_picture(name, "viewport", &on_white, &shown);
+    }
+}
+
+/// Rounding must not make the masks smaller than the preview.
+#[test]
+fn test_cpu_preview_of_long_pages_with_a_masked_correction_layer() {
+    for (w, h) in [(800, 12000), (12000, 800), (1000, 332), (333, 1000)] {
+        let mut doc = make_empty_doc("doc-cpu-long", w, h);
+        let mut meta = LayerNodeMeta::new_raster("x", "x");
+        meta.layer_type = LayerType::Adjustment;
+        meta.adjustment_data = Some(serde_json::json!({
+            "type": "levels", "blackPoint": 0, "gamma": 1.0, "whitePoint": 255,
+            "outputMin": 255, "outputMax": 0, "channel": "rgb"
+        }));
+        let mut grid = SparseLayerGrid::new(TileFormat::Color32Bit);
+        grid.has_mask = true;
+        grid.mask_default_value = 255;
+        doc.layers.push(LayerNode { meta, grid });
+        doc.layers.push(LayerNode {
+            meta: LayerNodeMeta::new_raster("a", "a"),
+            grid: SparseLayerGrid::new(TileFormat::Color32Bit),
+        });
+        fill_layer_rect(&mut doc, "a", RectI32::new(0, 0, w, h), RED);
+        let preview = crate::io::compositor_cpu::composite_document_downscaled_rgba(&doc, 320, true, None);
+        let (_, _, rgba) = preview.unwrap();
+        assert!(rgba.chunks_exact(4).all(|p| p == [0, 255, 255, 255]), "{w}x{h}");
+    }
+}
+
+/// Changing a folder redraws the cached tiles of the CPU viewport.
+#[test]
+fn test_cpu_viewport_redraws_after_folder_changes() {
+    use crate::cpu::viewport::{CpuViewParams, CpuViewportRenderer, SampleQuality};
+    let mut doc = FolderCase::new()
+        .folder("f", None, |_| {})
+        .layer("a", Some("f"), (210, 210), RED, |_| {})
+        .layer("bottom", None, (200, 200), GRAY, |_| {})
+        .masked("f")
+        .doc;
+    for zoom in [1.0, 0.25] {
+        let camera = CameraState { pan_x: 150.0, pan_y: 150.0, zoom, ..Default::default() };
+        let params = CpuViewParams {
+            camera,
+            width_px: 300,
+            height_px: 300,
+            dpr: 1.0,
+            show_checkerboard: false,
+            matte_rgb: [0; 3],
+            quality: SampleQuality::Fast,
+        };
+        let mut view = CpuViewportRenderer::new();
+        view.render(Some(&doc), None, &params);
+        let changes: [fn(&mut LayerNodeMeta); 5] = [
+            |m| m.opacity = 0.5,
+            |m| m.blend_mode = BlendMode::Multiply,
+            |m| m.mask_enabled = Some(false),
+            |m| m.clipped = Some(true),
+            |m| *m = LayerNodeMeta { layer_type: LayerType::Folder, has_mask: true, ..LayerNodeMeta::new_raster("f", "f") },
+        ];
+        for (i, change) in changes.iter().enumerate() {
+            let before = view.canvas.clone();
+            assert_eq!(view.render(Some(&doc), None, &params).rebuilt_flat_tiles, 0);
+            change(&mut doc.layers[0].meta);
+            view.render(Some(&doc), None, &params);
+            assert!(before != view.canvas, "change {i} at zoom {zoom}");
+            let mut fresh = CpuViewportRenderer::new();
+            fresh.render(Some(&doc), None, &params);
+            assert!(fresh.canvas == view.canvas, "change {i} at zoom {zoom}");
+        }
+        // The mask of the folder itself
+        let before = view.canvas.clone();
+        doc.layers[0].grid.write_mask8_rect(&[0; 400], RectI32::new(210, 210, 20, 20), None).unwrap();
+        view.render(Some(&doc), None, &params);
+        assert!(before != view.canvas, "mask at zoom {zoom}");
+        doc = FolderCase { doc }.masked("f").doc;
+    }
+}
