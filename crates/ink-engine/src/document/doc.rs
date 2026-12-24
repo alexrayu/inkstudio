@@ -2160,13 +2160,24 @@ impl Document {
         change
     }
 
-    /// Puts lifted art back on its layer in a snapshot that is about to be saved: a file has no
-    /// selection, so the lifted pixels would be missing from it. Take the snapshot with
-    /// [`Self::clone_cow_snapshot_for_tool`], which keeps the selection.
+    /// Puts lifted art back on its layer in a snapshot that is about to be saved or exported: a
+    /// file has no selection, so the lifted pixels would be missing from it. Take the snapshot with
+    /// [`Self::clone_cow_snapshot_for_tool`], which keeps the selection, and call this after the
+    /// document lock is released: a large selection takes a while.
     pub fn settle_snapshot_for_saving(&mut self, scratch: Option<&dyn ScratchBackend>) -> Result<(), String> {
         self.try_settle_floating_selection(scratch).1?;
         self.selection = None;
         Ok(())
+    }
+
+    /// Like [`Self::settle_snapshot_for_saving`] for crash recovery: lifted art goes back to where
+    /// it was before the lift. The journal adds only what a move changes compared to that, so a
+    /// copy at another place would never be removed.
+    pub fn settle_snapshot_before_lift(&mut self, scratch: Option<&dyn ScratchBackend>) -> Result<(), String> {
+        if let Some(fl) = self.selection.as_mut().and_then(|s| s.floating.as_mut()) {
+            (fl.x, fl.y) = (fl.orig_x, fl.orig_y);
+        }
+        self.settle_snapshot_for_saving(scratch)
     }
 
     fn try_settle_floating_selection(
