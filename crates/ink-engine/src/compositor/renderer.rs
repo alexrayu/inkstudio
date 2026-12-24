@@ -5792,6 +5792,23 @@ fn compute_final_scene_sig(
     h.finish()
 }
 
+/// Makes every mask slot available again. Recorded draws read their slots only when they are
+/// submitted, so they go out first.
+fn submit_and_unpin_masks(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    arenas: &mut FrameArenas,
+    encoder: &mut wgpu::CommandEncoder,
+    tile_pool: &mut GpuTilePool,
+) {
+    let next = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("ink-compositor-encoder-masks"),
+    });
+    let recorded = std::mem::replace(encoder, next);
+    *encoder = arenas.flush_and_submit(device, queue, recorded);
+    tile_pool.unpin_all_mask_slots();
+}
+
 /// Uploads visible sparse `R8Unorm` mask tiles into `tile_pool.mask_atlas` and projects them
 /// directly on GPU into a razor-sharp viewport-resolution `R8Unorm` texture inside `doc_mask_cache`
 /// ONLY when `DocMaskSig` (keyed on `grid.mask_version`, NEVER `layer_version`!) changes.
@@ -5826,88 +5843,24 @@ fn ensure_gpu_viewport_mask_projected(
 
     let doc_key = tile_pool.intern_doc(&doc.id);
     let layer_key = tile_pool.intern_layer(&layer.meta.id);
-    let mut insts: Vec<SparseTileInst> = Vec::new();
     let mask_default_f = layer.grid.mask_default_value as f32 / 255.0;
 
-    if !layer.grid.mask_tiles.is_empty() && !view.frustum.is_empty() {
+    let max_doc_tx = (doc.dimensions.width.max(1) as i32 - 1).div_euclid(TILE_SIZE as i32);
+    let max_doc_ty = (doc.dimensions.height.max(1) as i32 - 1).div_euclid(TILE_SIZE as i32);
+
+    let mut visible: Vec<TileCoord> = Vec::new();
+    if !view.frustum.is_empty() {
         let min_tx = view.frustum.min_x.div_euclid(TILE_SIZE as i32);
         let max_tx = (view.frustum.max_x - 1).div_euclid(TILE_SIZE as i32);
         let min_ty = view.frustum.min_y.div_euclid(TILE_SIZE as i32);
         let max_ty = (view.frustum.max_y - 1).div_euclid(TILE_SIZE as i32);
-        let max_doc_tx = (doc.dimensions.width.max(1) as i32 - 1).div_euclid(TILE_SIZE as i32);
-        let max_doc_ty = (doc.dimensions.height.max(1) as i32 - 1).div_euclid(TILE_SIZE as i32);
-
-        let mut uploaded_slots: HashMap<TileCoord, i32> =
-            HashMap::with_capacity(layer.grid.mask_tiles.len().min(96));
-        for (&coord, mask_tile) in &layer.grid.mask_tiles {
-            if coord.tx < min_tx - 1
-                || coord.tx > max_tx + 1
-                || coord.ty < min_ty - 1
-                || coord.ty > max_ty + 1
-                || !view.is_tile_visible(coord.tx, coord.ty, TILE_SIZE as i32, 1)
-            {
-                continue;
-            }
-            let mkey = GpuTileKey {
-                doc_id: doc_key,
-                layer_id: layer_key,
-                lod: 0,
-                coord,
-            };
-            if let Ok(mslot) =
-                tile_pool.ensure_mask_uploaded(device, queue, mkey, mask_tile, scratch)
-            {
-                tile_pool.pin_mask_slot(mslot);
-                uploaded_slots.insert(coord, mslot as i32);
-            }
-        }
-
-        let lookup_mask_neighbor = |tx: i32, ty: i32| -> i32 {
-            if tx < 0 || ty < 0 || tx > max_doc_tx || ty > max_doc_ty {
-                return -2;
-            }
-            let nc = TileCoord::new(tx, ty);
-            if let Some(&s) = uploaded_slots.get(&nc) {
-                return s;
-            }
-            if layer.grid.mask_tiles.contains_key(&nc) {
-                -2
-            } else {
-                -1
-            }
-        };
-
-        insts.reserve(uploaded_slots.len());
-        for (&coord, &mslot) in &uploaded_slots {
-            if coord.tx < min_tx
-                || coord.tx > max_tx
-                || coord.ty < min_ty
-                || coord.ty > max_ty
-                || !view.is_tile_visible(coord.tx, coord.ty, TILE_SIZE as i32, 0)
-            {
-                continue;
-            }
-            insts.push(SparseTileInst {
-                tile_origin_doc: [
-                    (coord.tx * TILE_SIZE as i32) as f32,
-                    (coord.ty * TILE_SIZE as i32) as f32,
-                ],
-                slot_f: mslot as f32,
-                aux_f: mask_default_f,
-                neighbors_cardinal: [
-                    lookup_mask_neighbor(coord.tx - 1, coord.ty),
-                    lookup_mask_neighbor(coord.tx + 1, coord.ty),
-                    lookup_mask_neighbor(coord.tx, coord.ty - 1),
-                    lookup_mask_neighbor(coord.tx, coord.ty + 1),
-                ],
-                neighbors_diag: [
-                    lookup_mask_neighbor(coord.tx - 1, coord.ty - 1),
-                    lookup_mask_neighbor(coord.tx + 1, coord.ty - 1),
-                    lookup_mask_neighbor(coord.tx - 1, coord.ty + 1),
-                    lookup_mask_neighbor(coord.tx + 1, coord.ty + 1),
-                ],
-            });
-        }
+        visible.extend(layer.grid.mask_tiles.keys().copied().filter(|c| {
+            (min_tx..=max_tx).contains(&c.tx)
+                && (min_ty..=max_ty).contains(&c.ty)
+                && view.is_tile_visible(c.tx, c.ty, TILE_SIZE as i32, 0)
+        }));
+        // Row by row, so tiles drawn together share most of their neighbors
+        visible.sort_unstable_by_key(|c| (c.ty, c.tx));
     }
 
     let (target_view, evicted_mask_view_ids) =
@@ -5919,7 +5872,7 @@ fn ensure_gpu_viewport_mask_projected(
     }
     let clear_val = layer.grid.mask_default_value as f64 / 255.0;
 
-    if insts.is_empty() {
+    if visible.is_empty() {
         // Uniform reveal-all or hide-all mask: pure hardware clear, zero draw calls!
         let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("ink-comp-mask-clear-pass"),
@@ -5955,82 +5908,168 @@ fn ensure_gpu_viewport_mask_projected(
         dpr: view.dpr,
         _pad: if mask_nearest { 1.0 } else { 0.0 },
     };
-    arenas.ensure_capacity(
-        device,
-        queue,
-        encoder,
-        std::mem::size_of::<LiveDabUniforms>(),
-        std::mem::size_of_val(insts.as_slice()),
-        0,
-        0,
-    );
-    let u_off = arenas.push_uniform(device, queue, encoder, &uniforms);
-    let (i_start, i_end) = arenas.push_sparse_stroke_tiles(device, queue, encoder, &insts);
-
-    let atlas_id = tile_pool.atlas_id();
-    let mask_atlas_view = tile_pool.mask_atlas_view();
-    let make_bg = || {
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("ink-comp-sparse-mask-bg"),
-            layout: &pipelines.sparse_mask_bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                        buffer: &arenas.uniform_buf,
-                        offset: 0,
-                        size: NonZeroU64::new(std::mem::size_of::<LiveDabUniforms>() as u64),
-                    }),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(mask_atlas_view),
-                },
-            ],
-        })
-    };
-
-    let owned_bg;
-    let bg: &wgpu::BindGroup = if let Some(cache) = bg_cache.as_deref_mut() {
-        let needs_new = cache
-            .sparse_mask_bg
-            .as_ref()
-            .map(|(id, _)| *id != atlas_id)
-            .unwrap_or(true);
-        if needs_new {
-            cache.sparse_mask_bg = Some((atlas_id, make_bg()));
+    // A zoomed-out view can need more tiles than the atlas holds: draw as many as fit at a time
+    let slot_limit = tile_pool.mask_slot_limit();
+    let mut start = 0;
+    while start < visible.len() {
+        let mut needed: HashSet<TileCoord> = HashSet::new();
+        let mut end = start;
+        while let Some(&coord) = visible.get(end) {
+            let missing: Vec<TileCoord> = (-1..=1)
+                .flat_map(|dy| (-1..=1).map(move |dx| TileCoord::new(coord.tx + dx, coord.ty + dy)))
+                .filter(|c| layer.grid.mask_tiles.contains_key(c) && !needed.contains(c))
+                .collect();
+            if end > start && needed.len() + missing.len() > slot_limit {
+                break;
+            }
+            needed.extend(missing);
+            end += 1;
         }
-        &cache.sparse_mask_bg.as_ref().expect("sparse_mask_bg cached").1
-    } else {
-        owned_bg = make_bg();
-        &owned_bg
-    };
+        if tile_pool.unpinned_mask_slots() < needed.len() {
+            submit_and_unpin_masks(device, queue, arenas, encoder, tile_pool);
+        }
 
-    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some("ink-comp-mask-project-pass"),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: target_view,
-            depth_slice: None,
-            resolve_target: None,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(wgpu::Color {
-                    r: clear_val,
-                    g: 0.0,
-                    b: 0.0,
-                    a: 1.0,
-                }),
-                store: wgpu::StoreOp::Store,
-            },
-        })],
-        depth_stencil_attachment: None,
-        timestamp_writes: None,
-        occlusion_query_set: None,
-        multiview_mask: None,
-    });
-    pass.set_pipeline(pipelines.get_sparse_mask_project(device));
-    pass.set_bind_group(0, bg, &[u_off]);
-    pass.set_vertex_buffer(0, arenas.tile_inst_buf.slice(i_start..i_end));
-    pass.draw(0..6, 0..insts.len() as u32);
+        let mut uploaded_slots: HashMap<TileCoord, i32> = HashMap::with_capacity(needed.len());
+        for coord in needed {
+            let mkey = GpuTileKey {
+                doc_id: doc_key,
+                layer_id: layer_key,
+                lod: 0,
+                coord,
+            };
+            let mask_tile = &layer.grid.mask_tiles[&coord];
+            if let Ok(mslot) =
+                tile_pool.ensure_mask_uploaded(device, queue, mkey, mask_tile, scratch)
+            {
+                tile_pool.pin_mask_slot(mslot);
+                uploaded_slots.insert(coord, mslot as i32);
+            }
+        }
+
+        let lookup_mask_neighbor = |tx: i32, ty: i32| -> i32 {
+            if tx < 0 || ty < 0 || tx > max_doc_tx || ty > max_doc_ty {
+                return -2;
+            }
+            let nc = TileCoord::new(tx, ty);
+            if let Some(&s) = uploaded_slots.get(&nc) {
+                return s;
+            }
+            if layer.grid.mask_tiles.contains_key(&nc) {
+                -2
+            } else {
+                -1
+            }
+        };
+
+        let insts: Vec<SparseTileInst> = visible[start..end]
+            .iter()
+            .filter_map(|coord| Some((coord, *uploaded_slots.get(coord)?)))
+            .map(|(coord, mslot)| SparseTileInst {
+                tile_origin_doc: [
+                    (coord.tx * TILE_SIZE as i32) as f32,
+                    (coord.ty * TILE_SIZE as i32) as f32,
+                ],
+                slot_f: mslot as f32,
+                aux_f: mask_default_f,
+                neighbors_cardinal: [
+                    lookup_mask_neighbor(coord.tx - 1, coord.ty),
+                    lookup_mask_neighbor(coord.tx + 1, coord.ty),
+                    lookup_mask_neighbor(coord.tx, coord.ty - 1),
+                    lookup_mask_neighbor(coord.tx, coord.ty + 1),
+                ],
+                neighbors_diag: [
+                    lookup_mask_neighbor(coord.tx - 1, coord.ty - 1),
+                    lookup_mask_neighbor(coord.tx + 1, coord.ty - 1),
+                    lookup_mask_neighbor(coord.tx - 1, coord.ty + 1),
+                    lookup_mask_neighbor(coord.tx + 1, coord.ty + 1),
+                ],
+            })
+            .collect();
+        arenas.ensure_capacity(
+            device,
+            queue,
+            encoder,
+            std::mem::size_of::<LiveDabUniforms>(),
+            std::mem::size_of_val(insts.as_slice()),
+            0,
+            0,
+        );
+        let u_off = arenas.push_uniform(device, queue, encoder, &uniforms);
+        let (i_start, i_end) = arenas.push_sparse_stroke_tiles(device, queue, encoder, &insts);
+
+        let atlas_id = tile_pool.atlas_id();
+        let mask_atlas_view = tile_pool.mask_atlas_view();
+        let make_bg = || {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("ink-comp-sparse-mask-bg"),
+                layout: &pipelines.sparse_mask_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer: &arenas.uniform_buf,
+                            offset: 0,
+                            size: NonZeroU64::new(std::mem::size_of::<LiveDabUniforms>() as u64),
+                        }),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(mask_atlas_view),
+                    },
+                ],
+            })
+        };
+
+        let owned_bg;
+        let bg: &wgpu::BindGroup = if let Some(cache) = bg_cache.as_deref_mut() {
+            let needs_new = cache
+                .sparse_mask_bg
+                .as_ref()
+                .map(|(id, _)| *id != atlas_id)
+                .unwrap_or(true);
+            if needs_new {
+                cache.sparse_mask_bg = Some((atlas_id, make_bg()));
+            }
+            &cache.sparse_mask_bg.as_ref().expect("sparse_mask_bg cached").1
+        } else {
+            owned_bg = make_bg();
+            &owned_bg
+        };
+
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("ink-comp-mask-project-pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: if start == 0 {
+                        wgpu::LoadOp::Clear(wgpu::Color {
+                            r: clear_val,
+                            g: 0.0,
+                            b: 0.0,
+                            a: 1.0,
+                        })
+                    } else {
+                        wgpu::LoadOp::Load
+                    },
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(pipelines.get_sparse_mask_project(device));
+        pass.set_bind_group(0, bg, &[u_off]);
+        // Unreadable tiles leave nothing to draw, and wgpu rejects empty slices
+        if !insts.is_empty() {
+            pass.set_vertex_buffer(0, arenas.tile_inst_buf.slice(i_start..i_end));
+            pass.draw(0..6, 0..insts.len() as u32);
+        }
+        start = end;
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -6318,6 +6357,7 @@ fn prepare_layer_gpu_resources(
         }
         // Upload visible ±1 sparse mask tiles so cross-tile bilinear mask sampling is 100% seamless!
         if has_mask && !layer.grid.mask_tiles.is_empty() {
+            let mut room = tile_pool.unpinned_mask_slots();
             for (&coord, mask_tile) in &layer.grid.mask_tiles {
                 if coord.tx < min_tx - 1
                     || coord.tx > max_tx + 1
@@ -6327,6 +6367,11 @@ fn prepare_layer_gpu_resources(
                 {
                     continue;
                 }
+                if room == 0 {
+                    submit_and_unpin_masks(device, queue, arenas, encoder, tile_pool);
+                    room = tile_pool.unpinned_mask_slots();
+                }
+                room -= 1;
                 let mkey = GpuTileKey {
                     doc_id: doc_key,
                     layer_id: layer_key,
