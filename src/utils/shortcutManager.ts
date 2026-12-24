@@ -1,4 +1,4 @@
-import { BrushPresetId, CspBrush, ToolType } from '../types/editor';
+import { BrushPresetId, CspBrush, ToolType, isBrushLikeTool } from '../types/editor';
 import {
   DEFAULT_MODIFIER_KEY_SETTINGS,
   ModifierAction,
@@ -905,6 +905,7 @@ const SPECIAL_KEY_SPECS: readonly KeyCodeSpec[] = [
   { key: 'ArrowDown', code: 'ArrowDown', aliases: ['arrowdown', 'down'] },
   { key: 'ArrowLeft', code: 'ArrowLeft', aliases: ['arrowleft', 'left'] },
   { key: 'ArrowRight', code: 'ArrowRight', aliases: ['arrowright', 'right'] },
+  { key: 'Insert', code: 'Insert', aliases: ['insert', 'ins'] },
   { key: 'Home', code: 'Home', aliases: ['home'] },
   { key: 'End', code: 'End', aliases: ['end'] },
   { key: 'PageUp', code: 'PageUp', aliases: ['pageup'] },
@@ -1418,7 +1419,7 @@ export class SpringLoadedSubToolController {
     currentPresetId: BrushPresetId
   ): boolean {
     if (
-      (currentTool === 'brush' || currentTool === 'decoration') &&
+      isBrushLikeTool(currentTool) &&
       currentPresetId === targetPresetId
     ) {
       return false;
@@ -1452,7 +1453,7 @@ export class SpringLoadedSubToolController {
     const heldMs = this.nowFn() - hold.downAt;
     if (
       (heldMs >= this.thresholdMs || hold.usedWhileHeld) &&
-      (currentTool === 'brush' || currentTool === 'decoration') &&
+      isBrushLikeTool(currentTool) &&
       currentPresetId === hold.targetPresetId
     ) {
       return { tool: hold.prevTool, presetId: hold.prevPresetId };
@@ -1470,7 +1471,7 @@ export class SpringLoadedSubToolController {
     const heldMs = this.nowFn() - hold.downAt;
     if (
       (heldMs >= this.thresholdMs || hold.usedWhileHeld) &&
-      (currentTool === 'brush' || currentTool === 'decoration') &&
+      isBrushLikeTool(currentTool) &&
       currentPresetId === hold.targetPresetId
     ) {
       return { tool: hold.prevTool, presetId: hold.prevPresetId };

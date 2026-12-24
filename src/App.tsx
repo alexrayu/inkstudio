@@ -67,6 +67,7 @@ import {
 } from './hooks/layerManager/layerTreeOps';
 import { useCollabSync } from './hooks/useCollabSync';
 import { useTonalAndFilterActions } from './hooks/useTonalAndFilterActions';
+import { FILTER_LABELS } from './utils/filterDefinitions';
 import { useAppMenuSections } from './hooks/useAppMenuSections';
 import { useExternalFileDrop } from './hooks/useExternalFileDrop';
 import {
@@ -90,7 +91,8 @@ import { GlobalShortcutListener } from './components/GlobalShortcutListener';
 import { ModalHost } from './components/ModalHost';
 import { AppShell } from './components/AppShell';
 import { notifySplashAppReady, reportSplashProgress } from './utils/splashBridge';
-import { t, tc } from './i18n';
+import { t, tc, td } from './i18n';
+import { localizeCollabMessage } from './utils/collabPermissions';
 
 function cloneAnimationTimelineForHistory(
   timeline: AnimationTimeline | null | undefined
@@ -1184,7 +1186,7 @@ export function App() {
         }
         const perm = collab.canEditLayerById(layerId);
         if (!perm.allowed) {
-          showToast(perm.reason || t('Layer is locked by its owner'));
+          showToast(perm.reason ? localizeCollabMessage(perm.reason) : t('Layer is locked by its owner'));
           return;
         }
       }
@@ -1250,7 +1252,7 @@ export function App() {
       }
       const perm = collab.canEditLayerById(layerId);
       if (!perm.allowed) {
-        showToast(perm.reason || t('Layer is locked by its owner'));
+        showToast(perm.reason ? localizeCollabMessage(perm.reason) : t('Layer is locked by its owner'));
         return false;
       }
       return true;
@@ -1268,7 +1270,7 @@ export function App() {
         }
         const delPerm = collab.canDeleteLayerById(srcId);
         if (!delPerm.allowed) {
-          showToast(delPerm.reason || t('Cannot merge a protected layer'));
+          showToast(delPerm.reason ? localizeCollabMessage(delPerm.reason) : t('Cannot merge a protected layer'));
           return;
         }
         const activeIdx = layerMgr.layers.findIndex((l) => l.id === srcId);
@@ -1279,7 +1281,7 @@ export function App() {
         if (belowLayer) {
           const belowPerm = collab.canEditLayerById(belowLayer.id);
           if (!belowPerm.allowed) {
-            showToast(belowPerm.reason || t('Target layer below is locked by its owner'));
+            showToast(belowPerm.reason ? localizeCollabMessage(belowPerm.reason) : t('Target layer below is locked by its owner'));
             return;
           }
         }
@@ -1334,7 +1336,7 @@ export function App() {
         if (targetId) {
           const perm = collab.canDeleteLayerById(targetId);
           if (!perm.allowed) {
-            showToast(perm.reason || t('Cannot merge a protected folder'));
+            showToast(perm.reason ? localizeCollabMessage(perm.reason) : t('Cannot merge a protected folder'));
             return;
           }
         }
@@ -1643,8 +1645,9 @@ export function App() {
     showToast,
   ]);
 
-  // --- Selection helpers with amount dialogs (menu items used to apply a fixed 5px) ---
+  // --- Selection helpers with amount dialogs (menu items and toolbar buttons) ---
   const selectionAmountMemoryRef = useRef({ expand: 5, contract: 5, feather: 5 });
+  const { handleExpandSelection, handleContractSelection, handleFeatherSelection } = selectionTools;
   const handlePromptSelectionAmount = useCallback(
     async (kind: 'expand' | 'contract' | 'feather') => {
       const titles = {
@@ -1672,11 +1675,23 @@ export function App() {
       if (value === null) return;
       const amount = Math.round(value);
       selectionAmountMemoryRef.current[kind] = amount;
-      if (kind === 'expand') selectionTools.handleExpandSelection(amount);
-      else if (kind === 'contract') selectionTools.handleContractSelection(amount);
-      else selectionTools.handleFeatherSelection(amount);
+      if (kind === 'expand') handleExpandSelection(amount);
+      else if (kind === 'contract') handleContractSelection(amount);
+      else handleFeatherSelection(amount);
     },
-    [selectionTools]
+    [handleExpandSelection, handleContractSelection, handleFeatherSelection]
+  );
+  const handlePromptExpandSelection = useCallback(
+    () => void handlePromptSelectionAmount('expand'),
+    [handlePromptSelectionAmount]
+  );
+  const handlePromptContractSelection = useCallback(
+    () => void handlePromptSelectionAmount('contract'),
+    [handlePromptSelectionAmount]
+  );
+  const handlePromptFeatherSelection = useCallback(
+    () => void handlePromptSelectionAmount('feather'),
+    [handlePromptSelectionAmount]
   );
 
   const handleCropToSelection = useCallback(() => {
@@ -1804,7 +1819,7 @@ export function App() {
       tonalActions.handleApplyFilter(type, params);
       autoActionStoreActions.recordStep(
         'apply-filter',
-        t('Filter: {type}', { type: tc('filterId', type) }),
+        t('Filter: {type}', { type: td(FILTER_LABELS[type]) }),
         {
           filterType: type,
           ...(params || {}),
@@ -1925,10 +1940,15 @@ export function App() {
           if (activeDocumentId) {
             const layer = layerMgr.layersRef.current.find((l) => l.id === id);
             // Rust refuses to clear a locked layer, so its strokes stay
-            if (layer?.vectorStrokes && !layer.locked) layer.vectorStrokes = [];
+            const strokes = layer?.locked ? undefined : layer?.vectorStrokes;
+            if (layer && strokes) layer.vectorStrokes = [];
             void clearNativeLayer(activeDocumentId, id, true)
               .then(() => layerMgr.updateLayerThumbnail(id, true))
-              .catch(() => {});
+              .catch(() => {
+                // The layer can have been replaced by a copy since
+                const kept = layerMgr.layersRef.current.find((l) => l.id === id);
+                if (kept && strokes) kept.vectorStrokes = [...strokes, ...(kept.vectorStrokes ?? [])];
+              });
           }
         },
         mergeDown: () => {
@@ -2141,7 +2161,7 @@ export function App() {
         }
         const editPerm = collab.canEditLayerById(layerMgr.activeLayerId);
         if (!editPerm.allowed) {
-          showToast(editPerm.reason || t('Layer is locked by its owner'));
+          showToast(editPerm.reason ? localizeCollabMessage(editPerm.reason) : t('Layer is locked by its owner'));
           return;
         }
       }
@@ -2273,8 +2293,11 @@ export function App() {
         return;
       }
       if (tool === 'frame' && frameEditTools.handleFrameEditPointerMove(e)) return;
-      if (shapeFillTools.handleShapeFillPointerMove(e)) return;
-      selectionTools.handleSelectionPointerMove(getCanvasCoords(e));
+      if (shapeFillTools.handleShapeFillPointerMove(e, coalescedEvents)) return;
+      selectionTools.handleSelectionPointerMove(
+        getCanvasCoords(e),
+        tool === 'select-lasso' ? coalescedEvents?.map((ev) => getCanvasCoords(ev)) : undefined
+      );
     },
     [
       drawing,
@@ -2408,7 +2431,7 @@ export function App() {
     toggleLayerColor: layerMgr.toggleLayerColor,
     handleConvertLayer: tonalActions.handleConvertLayer,
     deleteLayer: collab.handleDeleteLayer,
-    handleApplyFilter: handleRecordedApplyFilter,
+    handleOpenFilter: tonalActions.handleOpenFilter,
     zoomIn: nav.zoomIn,
     zoomOut: nav.zoomOut,
     resetZoomAndCenter: nav.resetZoomAndCenter,
@@ -2537,9 +2560,9 @@ export function App() {
       onPasteSelection: docLifecycle.handlePasteSelectedLayer,
       onMoveSelectionToNewLayer: selectionTools.handleMoveSelectionToNewLayer,
       onInvertSelection: selectionTools.handleInvertSelection,
-      onExpandSelection: selectionTools.handleExpandSelection,
-      onContractSelection: selectionTools.handleContractSelection,
-      onFeatherSelection: selectionTools.handleFeatherSelection,
+      onExpandSelection: handlePromptExpandSelection,
+      onContractSelection: handlePromptContractSelection,
+      onFeatherSelection: handlePromptFeatherSelection,
       transformSession: selectionTools.transformSession,
       setTransformSession: selectionTools.setTransformSession,
       onApplyTransform: selectionTools.handleApplyTransform,
@@ -2857,6 +2880,8 @@ export function App() {
         handleTonalApply={tonalActions.handleTonalApply}
         handleTonalPreviewChange={tonalActions.handleTonalPreviewChange}
         handleApplyFilter={handleRecordedApplyFilter}
+        handleFilterPreviewChange={tonalActions.handleFilterPreviewChange}
+        handleFilterClose={tonalActions.handleFilterClose}
         handleApplyAdjustment={tonalActions.handleApplyAdjustment}
         handleApplyLayerStyles={tonalActions.handleApplyLayerStyles}
         handleConfirmTone={tonalActions.handleConfirmTone}

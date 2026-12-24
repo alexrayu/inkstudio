@@ -218,7 +218,7 @@ function buildBottomRow(platform: ShortcutPlatform): KeyboardRowSpec {
 
 function buildNavRowTop(): PhysicalKeySpec[] {
   return [
-    sp('sp-nav-top-0', 4),
+    k('Insert', 'Insert', 'Ins', 4),
     k('Home', 'Home', 'Home', 4),
     k('PageUp', 'PageUp', 'PgUp', 4),
   ];

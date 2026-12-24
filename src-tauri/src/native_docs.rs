@@ -1111,19 +1111,36 @@ pub fn add_mask(
     layer_id: &str,
     default_value: u8,
     record_history: bool,
-) -> Result<DocumentMetaSnapshot, String> {
+    from_selection: bool,
+    invert: bool,
+) -> Result<(DocumentMetaSnapshot, CollabLocalPixels), String> {
     native_engine::barrier_flush_active_stroke(true);
     let docs = documents_handle();
-    let snap = {
+    let res = {
         let mut mgr = docs.write();
+        let scratch = Arc::clone(mgr.scratch_backend());
         let doc = mgr
             .get_document_mut(doc_id)
             .ok_or_else(|| format!("Document not found: {doc_id}"))?;
-        doc.add_layer_mask(layer_id, default_value, record_history)?;
-        doc.snapshot_meta()
+        // Only a mask cut from the local selection has content to mirror to collaborators.
+        let collab = if from_selection {
+            let only = [layer_id.to_string()];
+            let probe = crate::native_tools::collab_probe(doc, Some(&only));
+            doc.add_layer_mask_from_selection(
+                layer_id,
+                invert,
+                record_history,
+                Some(scratch.as_ref()),
+            )?;
+            crate::native_tools::collab_finish(doc_id, doc, probe, None)
+        } else {
+            doc.add_layer_mask(layer_id, default_value, record_history)?;
+            None
+        };
+        (doc.snapshot_meta(), collab)
     };
     native_engine::sync_active_document();
-    Ok(snap)
+    Ok(res)
 }
 
 pub fn remove_mask(

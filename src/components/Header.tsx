@@ -287,9 +287,11 @@ export const Header: React.FC<HeaderProps> = React.memo(({
         {!useNativeMacMenuBar && <MenuBar sections={menuSections} />}
       </div>
 
-      {/* Center: Customizable CSP Command Bar + Workspace Preset Selector */}
+      {/* Next to the left group: Customizable CSP Command Bar + Workspace Preset Selector */}
       <div
-        className={`relative flex-1 min-w-0 overflow-hidden flex items-center justify-center px-1 transition-opacity ${
+        data-tauri-drag-region
+        data-testid="header-command-area"
+        className={`relative flex-1 min-w-0 overflow-hidden flex items-center justify-start transition-opacity ${
           isTransformActive ? 'opacity-45 cursor-not-allowed' : ''
         }`}
         onPointerDownCapture={isTransformActive ? handleBlockedInteraction : undefined}

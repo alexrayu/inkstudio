@@ -40,6 +40,7 @@ import {
   Undo2,
   RotateCcw,
   GripVertical,
+  Eraser,
 } from 'lucide-react';
 import {
   BrushCategory,
@@ -47,13 +48,16 @@ import {
   BrushSettings,
   CspBrush,
   DecorationCategory,
-  isPaintTool,
+  isBrushLikeTool,
 } from '../types/editor';
 import type { BrushListStyle, DensityPreset } from '../types/appearance';
 import {
   buildExportableBrush,
   exportBrushToInkbFile,
+  describeBrushPackImport,
   importBrushFile,
+  importBrushPack,
+  isBrushPackFileName,
   isSupportedBrushFileName,
 } from '../utils/inkbBrushFormat';
 import {
@@ -81,6 +85,8 @@ import {
 } from '../utils/presetBrushes';
 import {
   DEFAULT_BRUSH_PRESET_ID,
+  ERASER_PRESET_ID,
+  getFallbackEraserPresetId,
   deleteSavedBrushSettings,
   getFallbackBrushPresetId,
   migrateLegacyPresetId,
@@ -88,6 +94,7 @@ import {
   saveActivePresetId,
 } from '../utils/brushPresetManager';
 import {
+  selectActiveSubToolPresetId,
   useToolStore,
   useUiStore,
   uiStoreActions,
@@ -123,6 +130,7 @@ import { IconButton } from './ui';
 import { resolveAppearanceTokens } from '../utils/themeEngine';
 import { NEUTRAL_BRUSH_DEFAULTS } from '../utils/brushPresetManager';
 import { isImeComposing, useI18n } from '../i18n';
+import { localizeCspImportWarning } from '../utils/cspImportWarnings';
 
 export interface SubToolListProps {
   customBrushes: CspBrush[];
@@ -383,6 +391,7 @@ function renderBuiltinIcon(icon: BuiltinBrushDefinition['icon']) {
   if (icon === 'pencil') return <Pencil className="w-3 h-3 shrink-0 opacity-80" />;
   if (icon === 'droplets') return <Droplets className="w-3 h-3 shrink-0 text-sky-500" />;
   if (icon === 'palette') return <Palette className="w-3 h-3 shrink-0 text-rose-500" />;
+  if (icon === 'eraser') return <Eraser className="w-3 h-3 shrink-0 text-ui-muted" />;
   if (icon === 'sparkles') return <Sparkles className="w-3 h-3 shrink-0 text-violet-500" />;
   return <Paintbrush className="w-3 h-3 shrink-0 opacity-80" />;
 }
@@ -666,7 +675,7 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
   ({ customBrushes, setCustomBrushes }) => {
     const { t, td } = useI18n();
     const currentTool = useToolStore((s) => s.tool);
-    const activePreset = useToolStore((s) => s.activePresetId);
+    const activePreset = useToolStore(selectActiveSubToolPresetId);
     const quickBrushIds = useWorkspaceStore((s) => s.quickBrushPanel.brushIds);
     const quickBrushVisible = useWorkspaceStore((s) => s.quickBrushPanel.visible);
     const customGroups = useSubToolGroupStore((s) => s.groups);
@@ -843,6 +852,7 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
         brush: [],
         blend: [],
         'natural-paint': [],
+        eraser: [],
         'deco-background': [],
         'deco-clothing': [],
         'deco-effect': [],
@@ -938,6 +948,13 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
     ) => {
       setIsImportingSut(true);
       try {
+        if (isBrushPackFileName(file.name)) {
+          // A pack always lands in its own group, whichever group the import started from.
+          const pack = await importBrushPack(file);
+          saveActivePresetId(pack.brushes[0].id);
+          uiStoreActions.showToast(describeBrushPackImport(pack));
+          return;
+        }
         const parsedBrush = await importBrushFile(file);
         setCustomBrushes((prev) => [
           parsedBrush,
@@ -970,13 +987,17 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
           saveActiveDecorationPresetId(parsedBrush.id);
         } else if (isBuiltinGroupTab(effectiveActiveTab)) {
           subToolGroupStoreActions.moveBrushToGroup(parsedBrush.id, effectiveActiveTab);
-          saveActivePresetId(parsedBrush.id);
+          if (effectiveActiveTab === 'eraser') {
+            activateSubToolPreset(parsedBrush.id);
+          } else {
+            saveActivePresetId(parsedBrush.id);
+          }
         } else {
           saveActivePresetId(parsedBrush.id);
         }
         if (parsedBrush.importWarnings && parsedBrush.importWarnings.length > 0) {
           const count = parsedBrush.importWarnings.length;
-          const first = parsedBrush.importWarnings[0];
+          const first = localizeCspImportWarning(parsedBrush.importWarnings[0]);
           uiStoreActions.showToast(
             count === 1
               ? t('Imported "{name}" (Notice: {notice})', {
@@ -1089,7 +1110,9 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
       const normalizedActive = migrateLegacyPresetId(activePreset);
       const normalizedDeleted = migrateLegacyPresetId(presetId);
       if (activePreset === presetId || normalizedActive === normalizedDeleted) {
-        const fallbackId = isDecorationMode
+        const fallbackId = currentTool === 'eraser'
+          ? getFallbackEraserPresetId(remainingCustom, normalizedDeleted)
+          : isDecorationMode
           ? DECORATION_BRUSHES.find(
               (b) => b.id !== normalizedDeleted && !deletedBuiltinSet.has(b.id)
             )?.id ||
@@ -1121,7 +1144,12 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
 
     const handleCreateNewBrush = async () => {
       const id = `inkb-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-      const base = buildExportableBrush(DEFAULT_BRUSH_PRESET_ID, customBrushes);
+      const base = buildExportableBrush(
+        !isDecorationMode && effectiveActiveTab === 'eraser'
+          ? ERASER_PRESET_ID
+          : DEFAULT_BRUSH_PRESET_ID,
+        customBrushes
+      );
       const targetCategory: BrushCategory = isDecorationMode
         ? isDecorationCategory(effectiveActiveDecorationTab)
           ? effectiveActiveDecorationTab
@@ -1665,7 +1693,7 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
       const name = custom ? custom.name : builtin ? builtin.name : presetId;
       const displayName = custom ? custom.name : builtin ? td(builtin.name, 'brushName') : td(presetId, 'brushName');
       const isSelected =
-        isPaintTool(currentTool) &&
+        isBrushLikeTool(currentTool) &&
         (activePreset === presetId ||
           (!activePreset &&
             presetId ===
@@ -1759,7 +1787,7 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
 
             {custom?.importWarnings && custom.importWarnings.length > 0 && (
               <span
-                title={custom.importWarnings.join('\n')}
+                title={custom.importWarnings.map(localizeCspImportWarning).join('\n')}
                 className="pointer-events-none absolute top-0.5 left-1 text-ui-warning"
                 aria-label={t('Import warning')}
               >
@@ -1930,7 +1958,7 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
                 </span>
                 {custom?.importWarnings && custom.importWarnings.length > 0 && (
                   <span
-                    title={custom.importWarnings.join('\n')}
+                    title={custom.importWarnings.map(localizeCspImportWarning).join('\n')}
                     className="text-ui-warning shrink-0"
                     aria-label={t('Import warning')}
                   >
@@ -2010,7 +2038,7 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
 
             {custom?.importWarnings && custom.importWarnings.length > 0 && (
               <span
-                title={custom.importWarnings.join('\n')}
+                title={custom.importWarnings.map(localizeCspImportWarning).join('\n')}
                 className="text-ui-warning shrink-0"
                 aria-label={t('Import warning')}
               >
@@ -2163,7 +2191,7 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
 
               {custom?.importWarnings && custom.importWarnings.length > 0 && (
                 <span
-                  title={custom.importWarnings.join('\n')}
+                  title={custom.importWarnings.map(localizeCspImportWarning).join('\n')}
                   className="text-ui-warning shrink-0"
                   aria-label={t('Import warning')}
                 >
@@ -2646,7 +2674,7 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
                 pendingImportTargetGroupRef.current = null;
                 sutInputRef.current?.click();
               }}
-              title={t('Import Brush (.inkb, .sut)')}
+              title={t('Import Brush (.inkb, .sut, .sutg)')}
               icon={<FolderDown className="w-2.5 h-2.5" />}
             />
             <IconButton
@@ -3044,7 +3072,7 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
           type="file"
           ref={sutInputRef}
           data-testid="subtool-import-file-input"
-          accept=".inkb,.sut"
+          accept=".inkb,.sut,.sutg"
           multiple
           className="hidden"
           onChange={(e) => {
@@ -3089,7 +3117,7 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
           {isDraggingFileOver && (
             <div className="absolute inset-1 bg-ui-elevated/95 border border-ui-accent-border rounded-ui-sm flex flex-col items-center justify-center p-2 text-center z-30 pointer-events-none">
               <FolderDown className="w-4 h-4 text-ui-accent mb-1" />
-              <span className="text-[10px] text-ui-primary">{t('Drop .inkb / .sut')}</span>
+              <span className="text-[10px] text-ui-primary">{t('Drop .inkb / .sut / .sutg')}</span>
             </div>
           )}
 
@@ -3123,7 +3151,7 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
                 data-testid="subtool-decoration-empty-state"
                 className="px-2 py-4 text-[10px] text-ui-muted text-center border border-dashed border-ui-default rounded-ui-sm"
               >
-                {t('No decoration brushes. Import (.inkb / .sut) or click New to add one.')}
+                {t('No decoration brushes. Import (.inkb / .sut / .sutg) or click New to add one.')}
               </div>
             )}
 
@@ -3221,7 +3249,7 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
                 data-testid="subtool-brush-empty-state"
                 className="px-2 py-4 text-[10px] text-ui-muted text-center border border-dashed border-ui-default rounded-ui-sm space-y-2"
               >
-                <div>{t('No brushes available. Import (.inkb / .sut), click New, or restore default brushes.')}</div>
+                <div>{t('No brushes available. Import (.inkb / .sut / .sutg), click New, or restore default brushes.')}</div>
                 {deletedBuiltinIds.length > 0 && (
                   <button
                     type="button"
@@ -3823,7 +3851,7 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
                   pendingImportTargetGroupRef.current = grp;
                   sutInputRef.current?.click();
                 }}
-                title={t('Import Brush (.inkb, .sut)')}
+                title={t('Import Brush (.inkb, .sut, .sutg)')}
                 className="w-full flex items-center gap-1.5 px-2 py-1 rounded-ui-sm hover:bg-ui-control-hover cursor-pointer text-left"
               >
                 <FolderDown className="w-3 h-3 text-ui-accent shrink-0" />

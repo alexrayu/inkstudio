@@ -1032,6 +1032,44 @@ impl Document {
         default_value: u8,
         record_history: bool,
     ) -> Result<LayerNodeMeta, String> {
+        self.add_layer_mask_with(layer_id, default_value, None, record_history, None)
+    }
+
+    /// Attaches a layer mask that reveals the active selection and hides the rest (the other way
+    /// round when `invert`). Without a selection the mask is uniform: reveal all, or hide all
+    /// when `invert`.
+    pub fn add_layer_mask_from_selection(
+        &mut self,
+        layer_id: &str,
+        invert: bool,
+        record_history: bool,
+        scratch: Option<&dyn ScratchBackend>,
+    ) -> Result<LayerNodeMeta, String> {
+        let doc_rect = RectI32::new(0, 0, self.dimensions.width, self.dimensions.height);
+        let content = self.selection.as_ref().and_then(|sel| {
+            let rect = sel.bounds.intersect(doc_rect);
+            if rect.is_empty() {
+                return None;
+            }
+            let mut mask8 = sel.read_rect(rect);
+            if invert {
+                mask8.iter_mut().for_each(|m| *m = 255 - *m);
+            }
+            Some((rect, mask8))
+        });
+        // Outside the selection: hidden, unless inverted. No selection: revealed, unless inverted.
+        let default_value = if content.is_some() == invert { 255 } else { 0 };
+        self.add_layer_mask_with(layer_id, default_value, content, record_history, scratch)
+    }
+
+    fn add_layer_mask_with(
+        &mut self,
+        layer_id: &str,
+        default_value: u8,
+        content: Option<(RectI32, Vec<u8>)>,
+        record_history: bool,
+        scratch: Option<&dyn ScratchBackend>,
+    ) -> Result<LayerNodeMeta, String> {
         let before_layers: Vec<LayerNodeMeta> =
             self.layers.iter().map(|l| l.meta.clone()).collect();
         let before_active = self.active_layer_id.clone();
@@ -1041,6 +1079,9 @@ impl Document {
         };
         let before_grid = (layer_id.to_string(), node.grid.clone_cow());
         node.grid.init_mask(default_value);
+        if let Some((rect, mask8)) = content {
+            node.grid.write_mask8_rect(&mask8, rect, scratch)?;
+        }
         node.meta.has_mask = true;
         node.meta.mask_enabled = Some(true);
         node.meta.mask_linked = Some(true);
