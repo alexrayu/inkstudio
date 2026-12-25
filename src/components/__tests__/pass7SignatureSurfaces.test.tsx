@@ -9,7 +9,7 @@ import { ToolOptionsBar } from '../ToolOptionsBar';
 import { ToolPropertyInspector } from '../ToolPropertyInspector';
 import { uiStoreActions, toolStoreActions } from '../../stores';
 import { DEFAULT_APPEARANCE_CONFIG } from '../../types/appearance';
-import type { LayerItem } from '../../types/editor';
+import type { LayerItem, ToolType } from '../../types/editor';
 import type { RecentDocument } from '../../utils/recentDocumentsManager';
 import { clearBrushPreviewCache, renderBrushStrokePreview } from '../../utils/brushPreview';
 import { SURFACE_TEXTURE_CATALOG } from '../../utils/proceduralBrushTips';
@@ -541,6 +541,71 @@ describe('Pass 7 Signature Craft Surfaces', () => {
     for (const tex of SURFACE_TEXTURE_CATALOG) {
       expect(surfaceSelect!.textContent).toContain(tex.label);
     }
+  });
+
+  it('ToolOptionsBar and ToolPropertyInspector offer the same ranges and options for a setting', () => {
+    root = createRoot(container as unknown as HTMLElement);
+    const onContractSelection = vi.fn();
+    const renderBar = () =>
+      act(() => {
+        root!.render(<ToolOptionsBar forceVisible onContractSelection={onContractSelection} />);
+      });
+    const renderPanel = () =>
+      act(() => {
+        root!.render(
+          <ToolPropertyInspector width={220} customBrushes={[]} setCustomBrushes={vi.fn()} />
+        );
+      });
+    const readSlider = (label: string) => {
+      const found = walk(
+        container,
+        (el) => el.getAttribute('role') === 'slider' && el.getAttribute('aria-label') === label
+      );
+      expect(found, label).toHaveLength(1);
+      return ['aria-valuemin', 'aria-valuemax', 'aria-valuenow', 'aria-valuetext', 'data-variant'].map(
+        (name) => found[0].getAttribute(name)
+      );
+    };
+
+    // Above the old bar maximum of 100
+    act(() => toolStoreActions.updateWandSettings({ tolerance: 200, referMode: 'reference' }));
+    act(() => toolStoreActions.updateBrushSettings({ size: 400 }));
+
+    const cases: Array<[ToolType, string, string]> = [
+      ['select-wand', 'Tol', 'Tolerance'],
+      ['select-pen', 'Size', 'Size'],
+      ['select-eraser', 'Size', 'Size'],
+      ['liquify', 'Size', 'Size'],
+      ['retouch', 'Size', 'Size'],
+      ['shape', 'Stroke', 'Stroke'],
+      ['shape', 'Opacity', 'Opacity'],
+      ['pen', 'Width', 'Stroke Width'],
+      ['pen', 'Opacity', 'Opacity'],
+      ['gradient', 'Opacity', 'Opacity'],
+      ['frame', 'Border', 'Border Width'],
+    ];
+    for (const [tool, barLabel, panelLabel] of cases) {
+      act(() => toolStoreActions.selectTool(tool));
+      renderBar();
+      const inBar = readSlider(barLabel);
+      renderPanel();
+      expect(inBar, `${tool}: ${barLabel}`).toEqual(readSlider(panelLabel));
+    }
+
+    act(() => toolStoreActions.selectTool('select-wand'));
+    renderBar();
+    expect(readSlider('Tol')[2]).toBe('200');
+    const refOption = walk(
+      container,
+      (el) => el.getAttribute('role') === 'radio' && el.textContent.trim() === 'Ref'
+    )[0];
+    expect(refOption?.getAttribute('aria-checked')).toBe('true');
+    const contract = walk(
+      container,
+      (el) => el.tagName === 'BUTTON' && el.textContent.trim() === 'Contract'
+    )[0];
+    act(() => contract!.click());
+    expect(onContractSelection).toHaveBeenCalledTimes(1);
   });
 
   it('shows Stabilization with Size and Opacity, without opening a section', () => {

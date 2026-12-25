@@ -31,7 +31,6 @@ import {
   DEFAULT_BRUSH_DYNAMICS,
   DEFAULT_NATURAL_PAINT_SETTINGS,
   DEFAULT_PIGMENT_STRENGTH,
-  LiquifyMode,
   LIQUIFY_TARGET_OPTIONS,
   resolveLiquifyTarget,
   CspAngleDynamicsMode,
@@ -41,13 +40,11 @@ import {
   CspTaperSettings,
   CspSpraySettings,
   SurfaceTextureId,
-  ShapeKind,
   ShapeDrawMode,
   ShapeFillColorMode,
   GradientType,
   GradientRepeatMode,
   GradientBlendMode,
-  RetouchMode,
   RetouchTonalRange,
   CloneSampleMode,
   PenToolMode,
@@ -58,6 +55,16 @@ import {
   CspBrushCombineMode,
 } from '../types/editor';
 import { isOpenShape } from '../utils/shapeEngine';
+import {
+  FILL_METHOD_LABELS,
+  LIQUIFY_MODE_OPTIONS,
+  RETOUCH_MODE_OPTIONS,
+  SHAPE_KIND_OPTIONS,
+  TOOL_SLIDERS,
+  WAND_REFER_OPTIONS,
+  formatBrushSize,
+  getRetouchStrengthLabel,
+} from '../utils/toolParams';
 import {
   getTextFontOptions,
   queryInstalledSystemFonts,
@@ -125,6 +132,7 @@ interface CompactSliderProps {
   max: number;
   step?: number;
   defaultValue?: number;
+  unit?: string;
   variant?: ScrubSliderVariant;
   logarithmic?: boolean;
   value: number;
@@ -168,12 +176,13 @@ const CompactSlider: React.FC<CompactSliderProps> = ({
   max,
   step = 1,
   defaultValue,
+  unit: unitProp,
   variant,
   logarithmic,
   value,
   onChange,
 }) => {
-  const unit = inferUnitFromValueLabel(valueLabel);
+  const unit = unitProp ?? inferUnitFromValueLabel(valueLabel);
   const resolvedVariant = variant ?? inferCompactVariant(label);
 
   return (
@@ -194,17 +203,6 @@ const CompactSlider: React.FC<CompactSliderProps> = ({
     />
   );
 };
-
-const LIQUIFY_MODES: Array<{ id: LiquifyMode; label: string }> = [
-  { id: 'push', label: 'Push' },
-  { id: 'expand', label: 'Expand' },
-  { id: 'pinch', label: 'Pinch' },
-  { id: 'push-left', label: 'Push Left' },
-  { id: 'push-right', label: 'Push Right' },
-  { id: 'twirl-cw', label: 'Twirl CW' },
-  { id: 'twirl-ccw', label: 'Twirl CCW' },
-  { id: 'reconstruct', label: 'Reconstruct' },
-];
 
 type InspectorAccordionId = 'ink' | 'tip' | 'pressure' | 'stroke' | 'mixing' | 'texture' | 'dynamics';
 
@@ -690,9 +688,9 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
                 </div>
                 {(
                   [
-                    { id: 'refer-all', label: 'All Visible' },
-                    { id: 'refer-active', label: 'Active Layer' },
-                    { id: 'refer-reference', label: 'Reference Layer' },
+                    { id: 'refer-all' },
+                    { id: 'refer-active' },
+                    { id: 'refer-reference' },
                   ] as const
                 ).map((m) => (
                   <button
@@ -705,7 +703,7 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
                         : 'text-ui-secondary hover:text-ui-primary hover:bg-ui-control-hover'
                     }`}
                   >
-                    {t(m.label)}
+                    {t(FILL_METHOD_LABELS[m.id])}
                   </button>
                 ))}
                 <div className="text-[10px] uppercase tracking-wider text-ui-muted px-1 pt-1.5 pb-0.5">
@@ -715,22 +713,18 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
                   [
                     {
                       id: 'enclose-and-fill',
-                      label: 'Enclose and Fill',
                       title: 'Draw a lasso around complex line art to fill all closed areas inside without affecting the background',
                     },
                     {
                       id: 'paint-unfilled',
-                      label: 'Paint Unfilled Area',
                       title: 'Brush over outlines to fill only tiny enclosed unfilled corners and crevices',
                     },
                     {
                       id: 'lasso',
-                      label: 'Lasso Fill',
                       title: 'Draw a freehand shape to fill directly',
                     },
                     {
                       id: 'lasso-erase',
-                      label: 'Lasso Erase',
                       title: 'Draw a freehand shape to erase directly inside the enclosed area',
                     },
                   ] as const
@@ -746,7 +740,7 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
                         : 'text-ui-secondary hover:text-ui-primary hover:bg-ui-control-hover'
                     }`}
                   >
-                    {t(m.label)}
+                    {t(FILL_METHOD_LABELS[m.id])}
                   </button>
                 ))}
               </div>
@@ -755,11 +749,8 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
               <div className="space-y-2.5 pt-1 border-t border-ui-subtle">
                 <CompactSlider
                   label={t('Opacity')}
+                  {...TOOL_SLIDERS.fillOpacity}
                   valueLabel={`${Math.round((fillSettings.opacity ?? 1) * 100)}%`}
-                  min={1}
-                  max={100}
-                  defaultValue={100}
-                  variant="opacity"
                   value={Math.round((fillSettings.opacity ?? 1) * 100)}
                   onChange={(v) => toolStoreActions.updateFillSettings({ opacity: v / 100 })}
                 />
@@ -790,12 +781,8 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
                 {usesFillBrush(currentTool, fillSettings) && (
                   <CompactSlider
                     label={t('Brush Size')}
+                    {...TOOL_SLIDERS.fillBrushSize}
                     valueLabel={`${fillBrushSize}px`}
-                    min={2}
-                    max={300}
-                    defaultValue={24}
-                    variant="size"
-                    logarithmic
                     value={fillBrushSize}
                     onChange={(v) => toolStoreActions.updateFillSettings({ brushSize: v })}
                   />
@@ -833,38 +820,29 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
                 )}
                 <CompactSlider
                   label={t('Opacity')}
+                  {...TOOL_SLIDERS.fillOpacity}
                   valueLabel={`${Math.round((fillSettings.opacity ?? 1) * 100)}%`}
-                  min={1}
-                  max={100}
-                  defaultValue={100}
-                  variant="opacity"
                   value={Math.round((fillSettings.opacity ?? 1) * 100)}
                   onChange={(v) => toolStoreActions.updateFillSettings({ opacity: v / 100 })}
                 />
                 <CompactSlider
                   label={t('Tolerance')}
+                  {...TOOL_SLIDERS.fillTolerance}
                   valueLabel={`${fillSettings.tolerance ?? 32}`}
-                  min={0}
-                  max={100}
-                  defaultValue={32}
                   value={fillSettings.tolerance ?? 32}
                   onChange={(v) => toolStoreActions.updateFillSettings({ tolerance: v })}
                 />
                 <CompactSlider
                   label={tc('fill', 'Close Gap')}
+                  {...TOOL_SLIDERS.smartCloseGap}
                   valueLabel={`${fillSettings.smartCloseGap ?? 10}px`}
-                  min={0}
-                  max={40}
-                  defaultValue={10}
                   value={fillSettings.smartCloseGap ?? 10}
                   onChange={(v) => toolStoreActions.updateFillSettings({ smartCloseGap: v })}
                 />
                 <CompactSlider
                   label={t('Area Scaling')}
+                  {...TOOL_SLIDERS.smartAreaScale}
                   valueLabel={`${(fillSettings.smartAreaScale ?? 1) > 0 ? '+' : ''}${fillSettings.smartAreaScale ?? 1}px`}
-                  min={-20}
-                  max={20}
-                  defaultValue={1}
                   value={fillSettings.smartAreaScale ?? 1}
                   onChange={(v) => toolStoreActions.updateFillSettings({ smartAreaScale: v })}
                 />
@@ -872,10 +850,8 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
                   <div title={t(EASY_FILL_DETAIL_HINT)}>
                     <CompactSlider
                       label={t('Ignore Hatching')}
+                      {...TOOL_SLIDERS.easyFillDetail}
                       valueLabel={`${fillSettings.easyFillDetail ?? 8}px`}
-                      min={0}
-                      max={40}
-                      defaultValue={8}
                       value={fillSettings.easyFillDetail ?? 8}
                       onChange={(v) => toolStoreActions.updateFillSettings({ easyFillDetail: v })}
                     />
@@ -909,38 +885,29 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
               <>
                 <CompactSlider
                   label={t('Opacity')}
+                  {...TOOL_SLIDERS.fillOpacity}
                   valueLabel={`${Math.round((fillSettings.opacity ?? 1) * 100)}%`}
-                  min={1}
-                  max={100}
-                  defaultValue={100}
-                  variant="opacity"
                   value={Math.round((fillSettings.opacity ?? 1) * 100)}
                   onChange={(v) => toolStoreActions.updateFillSettings({ opacity: v / 100 })}
                 />
                 <CompactSlider
                   label={t('Tolerance')}
+                  {...TOOL_SLIDERS.fillTolerance}
                   valueLabel={`${fillSettings.tolerance ?? 32}`}
-                  min={0}
-                  max={100}
-                  defaultValue={32}
                   value={fillSettings.tolerance ?? 32}
                   onChange={(v) => toolStoreActions.updateFillSettings({ tolerance: v })}
                 />
                 <CompactSlider
                   label={tc('fill', 'Close Gap')}
+                  {...TOOL_SLIDERS.closeGap}
                   valueLabel={`${fillSettings.closeGap ?? 0}px`}
-                  min={0}
-                  max={20}
-                  defaultValue={0}
                   value={fillSettings.closeGap ?? 0}
                   onChange={(v) => toolStoreActions.updateFillSettings({ closeGap: v })}
                 />
                 <CompactSlider
                   label={t('Area Scaling')}
+                  {...TOOL_SLIDERS.areaScale}
                   valueLabel={`${(fillSettings.areaScale ?? 0) > 0 ? '+' : ''}${fillSettings.areaScale ?? 0}px`}
-                  min={-20}
-                  max={20}
-                  defaultValue={0}
                   value={fillSettings.areaScale ?? 0}
                   onChange={(v) => toolStoreActions.updateFillSettings({ areaScale: v })}
                 />
@@ -1358,9 +1325,8 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
             <div className="space-y-2 pt-1 border-t border-ui-subtle">
               <CompactSlider
                 label={t('Opacity')}
+                {...TOOL_SLIDERS.gradientOpacity}
                 valueLabel={`${Math.round(gradientSettings.opacity * 100)}%`}
-                min={5}
-                max={100}
                 value={Math.round(gradientSettings.opacity * 100)}
                 onChange={(v) => toolStoreActions.updateGradientSettings({ opacity: v / 100 })}
               />
@@ -1406,30 +1372,17 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
       }
 
       if (currentTool === 'retouch') {
-        const retouchModes: Array<{ id: RetouchMode; label: string }> = [
-          { id: 'smudge', label: 'Smudge' },
-          { id: 'blur', label: 'Blur' },
-          { id: 'dodge', label: 'Dodge' },
-          { id: 'burn', label: 'Burn' },
-          { id: 'clone-stamp', label: 'Clone Stamp' },
-        ];
-        const strengthLabel =
-          retouchSettings.mode === 'dodge' || retouchSettings.mode === 'burn'
-            ? t('Exposure')
-            : retouchSettings.mode === 'clone-stamp'
-              ? t('Opacity')
-              : t('Strength');
         return (
           <div className="p-2 space-y-3 overflow-y-auto flex-1">
             <div className="px-0.5 text-[11px] font-medium text-ui-primary">{t('Retouch')}</div>
             <div className="space-y-0.5">
-              {retouchModes.map((m) => (
+              {RETOUCH_MODE_OPTIONS.map((m) => (
                 <button
-                  key={m.id}
+                  key={m.value}
                   type="button"
-                  onClick={() => toolStoreActions.updateRetouchSettings({ mode: m.id })}
+                  onClick={() => toolStoreActions.updateRetouchSettings({ mode: m.value })}
                   className={`w-full px-2 py-1 rounded-ui-sm text-left text-[11px] transition-colors cursor-pointer ${
-                    retouchSettings.mode === m.id
+                    retouchSettings.mode === m.value
                       ? 'bg-ui-control-active text-ui-primary font-medium'
                       : 'text-ui-secondary hover:text-ui-primary hover:bg-ui-control-hover'
                   }`}
@@ -1441,25 +1394,22 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
 
             <CompactSlider
               label={t('Size')}
+              {...TOOL_SLIDERS.retouchSize}
               valueLabel={`${retouchSettings.size}px`}
-              min={2}
-              max={300}
               value={retouchSettings.size}
               onChange={(v) => toolStoreActions.updateRetouchSettings({ size: v })}
             />
             <CompactSlider
-              label={strengthLabel}
+              label={t(getRetouchStrengthLabel(retouchSettings.mode))}
+              {...TOOL_SLIDERS.retouchStrength}
               valueLabel={`${retouchSettings.strength}%`}
-              min={1}
-              max={100}
               value={retouchSettings.strength}
               onChange={(v) => toolStoreActions.updateRetouchSettings({ strength: v })}
             />
             <CompactSlider
               label={t('Hardness')}
+              {...TOOL_SLIDERS.retouchHardness}
               valueLabel={`${retouchSettings.hardness}%`}
-              min={0}
-              max={100}
               value={retouchSettings.hardness}
               onChange={(v) => toolStoreActions.updateRetouchSettings({ hardness: v })}
             />
@@ -1616,19 +1566,15 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
 
             <CompactSlider
               label={t('Stroke Width')}
+              {...TOOL_SLIDERS.penStrokeWidth}
               valueLabel={`${penSettings.strokeWidth}px`}
-              min={1}
-              max={100}
-              defaultValue={4}
               value={penSettings.strokeWidth}
               onChange={(v) => toolStoreActions.updatePenSettings({ strokeWidth: v })}
             />
             <CompactSlider
               label={t('Opacity')}
+              {...TOOL_SLIDERS.penOpacity}
               valueLabel={`${Math.round(penSettings.opacity * 100)}%`}
-              min={5}
-              max={100}
-              defaultValue={100}
               value={Math.round(penSettings.opacity * 100)}
               onChange={(v) => toolStoreActions.updatePenSettings({ opacity: v / 100 })}
             />
@@ -1754,16 +1700,6 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
 
       if (currentTool === 'shape') {
         const openShape = isOpenShape(shapeSettings.shape);
-        const shapeOptions: Array<{ id: ShapeKind; label: string }> = [
-          { id: 'rectangle', label: 'Rect' },
-          { id: 'rounded-rect', label: 'Rounded' },
-          { id: 'ellipse', label: 'Ellipse' },
-          { id: 'triangle', label: 'Triangle' },
-          { id: 'polygon', label: 'Polygon' },
-          { id: 'star', label: 'Star' },
-          { id: 'line', label: 'Line' },
-          { id: 'arrow', label: 'Arrow' },
-        ];
         return (
           <div className="p-2 space-y-3 overflow-y-auto flex-1">
             <div className="px-0.5 text-[11px] font-medium text-ui-primary">
@@ -1771,13 +1707,13 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
             </div>
 
             <div className="grid grid-cols-2 gap-1">
-              {shapeOptions.map((opt) => (
+              {SHAPE_KIND_OPTIONS.map((opt) => (
                 <button
-                  key={opt.id}
+                  key={opt.value}
                   type="button"
-                  onClick={() => toolStoreActions.updateShapeSettings({ shape: opt.id })}
+                  onClick={() => toolStoreActions.updateShapeSettings({ shape: opt.value })}
                   className={`px-2 py-1 rounded-ui-sm text-[11px] text-left transition-colors cursor-pointer ${
-                    shapeSettings.shape === opt.id
+                    shapeSettings.shape === opt.value
                       ? 'bg-ui-control-active text-ui-primary font-medium'
                       : 'text-ui-secondary hover:text-ui-primary hover:bg-ui-control-hover'
                   }`}
@@ -1808,11 +1744,8 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
             {(openShape || shapeSettings.mode !== 'fill') && (
               <CompactSlider
                 label={tc('shapeDrawMode', 'Stroke')}
-                variant="size"
+                {...TOOL_SLIDERS.shapeStrokeWidth}
                 valueLabel={`${shapeSettings.strokeWidth}px`}
-                min={1}
-                max={120}
-                defaultValue={4}
                 value={shapeSettings.strokeWidth}
                 onChange={(v) => toolStoreActions.updateShapeSettings({ strokeWidth: v })}
               />
@@ -1820,10 +1753,8 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
 
             <CompactSlider
               label={t('Opacity')}
+              {...TOOL_SLIDERS.shapeOpacity}
               valueLabel={`${Math.round(shapeSettings.opacity * 100)}%`}
-              min={5}
-              max={100}
-              defaultValue={100}
               value={Math.round(shapeSettings.opacity * 100)}
               onChange={(v) => toolStoreActions.updateShapeSettings({ opacity: v / 100 })}
             />
@@ -2001,13 +1932,13 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
           <div className="p-2 space-y-3 overflow-y-auto flex-1">
             <div className="px-0.5 text-[11px] font-medium text-ui-primary">{t('Liquify')}</div>
             <div className="space-y-0.5">
-              {LIQUIFY_MODES.map((sub) => (
+              {LIQUIFY_MODE_OPTIONS.map((sub) => (
                 <button
-                  key={sub.id}
+                  key={sub.value}
                   type="button"
-                  onClick={() => toolStoreActions.updateLiquifySettings({ mode: sub.id })}
+                  onClick={() => toolStoreActions.updateLiquifySettings({ mode: sub.value })}
                   className={`w-full px-2 py-1 rounded-ui-sm text-left text-[11px] transition-colors cursor-pointer ${
-                    activeMode === sub.id
+                    activeMode === sub.value
                       ? 'bg-ui-control-active text-ui-primary font-medium'
                       : 'text-ui-secondary hover:text-ui-primary hover:bg-ui-control-hover'
                   }`}
@@ -2018,25 +1949,22 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
             </div>
             <CompactSlider
               label={t('Size')}
+              {...TOOL_SLIDERS.liquifySize}
               valueLabel={`${liquifySettings.size ?? 80}px`}
-              min={4}
-              max={500}
               value={liquifySettings.size ?? 80}
               onChange={(v) => toolStoreActions.updateLiquifySettings({ size: v })}
             />
             <CompactSlider
               label={t('Strength')}
+              {...TOOL_SLIDERS.liquifyStrength}
               valueLabel={`${liquifySettings.strength ?? 50}%`}
-              min={1}
-              max={100}
               value={liquifySettings.strength ?? 50}
               onChange={(v) => toolStoreActions.updateLiquifySettings({ strength: v })}
             />
             <CompactSlider
               label={t('Hardness')}
+              {...TOOL_SLIDERS.liquifyHardness}
               valueLabel={`${liquifySettings.hardness ?? 50}%`}
-              min={0}
-              max={100}
               value={liquifySettings.hardness ?? 50}
               onChange={(v) => toolStoreActions.updateLiquifySettings({ hardness: v })}
             />
@@ -2114,11 +2042,10 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
 
             {(currentTool === 'select-pen' || currentTool === 'select-eraser') && (
               <CompactSlider
-                label={t('Brush Size')}
-                valueLabel={`${brushSettings.size}px`}
-                min={1}
-                max={250}
-                value={Math.round(brushSettings.size)}
+                label={t('Size')}
+                {...TOOL_SLIDERS.brushSize}
+                valueLabel={formatBrushSize(brushSettings.size)}
+                value={brushSettings.size}
                 onChange={(v) => toolStoreActions.updateBrushSettings({ size: v })}
               />
             )}
@@ -2127,9 +2054,8 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
               <div className="space-y-2.5 pt-1">
                 <CompactSlider
                   label={t('Tolerance')}
+                  {...TOOL_SLIDERS.wandTolerance}
                   valueLabel={`${wandSettings.tolerance}`}
-                  min={0}
-                  max={255}
                   value={wandSettings.tolerance}
                   onChange={(v) => toolStoreActions.updateWandSettings({ tolerance: v })}
                 />
@@ -2155,11 +2081,7 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
                   aria-label={t('Wand Refer Mode')}
                   value={wandSettings.referMode}
                   onChange={(mode) => toolStoreActions.updateWandSettings({ referMode: mode })}
-                  options={[
-                    { value: 'active', label: t('Active') },
-                    { value: 'all', label: t('All') },
-                    { value: 'reference', label: t('Ref') },
-                  ]}
+                  options={WAND_REFER_OPTIONS.map((o) => ({ value: o.value, label: t(o.label) }))}
                 />
               </div>
             )}
@@ -2236,7 +2158,7 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
                 className="w-full py-1 px-2 rounded-ui-sm bg-ui-input border border-ui-subtle hover:bg-ui-control-hover text-[11px] text-ui-secondary hover:text-ui-danger flex items-center gap-1.5 cursor-pointer"
               >
                 <Trash2 className="w-3 h-3" />
-                <span>{t('Delete Section')}</span>
+                <span>{t('Delete Selection')}</span>
               </button>
               <button
                 type="button"
@@ -2414,27 +2336,22 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
 
             <CompactSlider
               label={t('Font Size')}
+              {...TOOL_SLIDERS.fontSize}
               valueLabel={`${textSettings.fontSize ?? 36}px`}
-              min={6}
-              max={400}
               value={textSettings.fontSize ?? 36}
               onChange={(v) => toolStoreActions.updateTextSettings({ fontSize: v })}
             />
             <CompactSlider
               label={t('Line Height')}
+              {...TOOL_SLIDERS.lineSpacing}
               valueLabel={`${(textSettings.lineSpacing ?? 1.25).toFixed(2)}×`}
-              min={0.7}
-              max={3.0}
-              step={0.05}
               value={textSettings.lineSpacing ?? 1.25}
               onChange={(v) => toolStoreActions.updateTextSettings({ lineSpacing: v })}
             />
             <CompactSlider
               label={t('Letter Spacing')}
+              {...TOOL_SLIDERS.letterSpacing}
               valueLabel={`${(textSettings.letterSpacing ?? 0).toFixed(1)}px`}
-              min={-10}
-              max={40}
-              step={0.5}
               value={textSettings.letterSpacing ?? 0}
               onChange={(v) => toolStoreActions.updateTextSettings({ letterSpacing: v })}
             />
@@ -2508,9 +2425,8 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
                 <div className="space-y-2">
                   <CompactSlider
                     label={t('Outline Width')}
+                    {...TOOL_SLIDERS.textOutlineWidth}
                     valueLabel={`${textSettings.outlineWidth ?? 3}px`}
-                    min={1}
-                    max={24}
                     value={textSettings.outlineWidth ?? 3}
                     onChange={(v) => toolStoreActions.updateTextSettings({ outlineWidth: v })}
                   />
@@ -2771,9 +2687,8 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
               <>
                 <CompactSlider
                   label={t('Border Width')}
+                  {...TOOL_SLIDERS.frameThickness}
                   valueLabel={`${frameSettings.thickness ?? 4}px`}
-                  min={1}
-                  max={100}
                   value={frameSettings.thickness ?? 4}
                   onChange={(v) => toolStoreActions.updateFrameSettings({ thickness: v })}
                 />
@@ -2917,14 +2832,8 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
           )}
           <ScrubSlider
             label={t('Size')}
-            variant="size"
-            logarithmic
-            min={0.5}
-            max={1000}
-            step={0.5}
-            defaultValue={12}
-            unit="px"
-            formatValue={(v) => `${v < 10 ? v.toFixed(1) : Math.round(v)}px`}
+            {...TOOL_SLIDERS.brushSize}
+            formatValue={formatBrushSize}
             value={brushSettings.size}
             onChange={(v) => handleUpdateBrushSettings({ size: v })}
             title={t('Brush Size ([ / ]): {size}px', {
@@ -2933,23 +2842,15 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
           />
           <ScrubSlider
             label={t('Opacity')}
-            variant="opacity"
-            min={1}
-            max={100}
-            step={1}
-            defaultValue={100}
-            unit="%"
+            {...TOOL_SLIDERS.brushOpacity}
             value={Math.round((brushSettings.opacity ?? 1.0) * 100)}
             onChange={(v) => handleUpdateBrushSettings({ opacity: v / 100 })}
           />
           <ScrubSlider
             data-testid="tool-property-stabilization"
             label={t('Stabilization')}
+            {...TOOL_SLIDERS.stabilization}
             title={t('Steadies the line while you draw. 0 turns it off, except in Pull-String mode (status bar).')}
-            min={0}
-            max={50}
-            step={1}
-            defaultValue={0}
             value={brushSettings.stabilization ?? 0}
             onChange={(v) => handleUpdateBrushSettings({ stabilization: v })}
           />
@@ -3013,12 +2914,7 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
           >
             <ScrubSlider
               label={t('Brush Density')}
-              variant="opacity"
-              min={1}
-              max={100}
-              step={1}
-              defaultValue={85}
-              unit="%"
+              {...TOOL_SLIDERS.brushFlow}
               value={Math.round((brushSettings.flow ?? 0.85) * 100)}
               onChange={(v) =>
                 handleUpdateBrushSettings({ flow: v / 100, brushDensity: v / 100 })
@@ -3095,11 +2991,7 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
             />
             <ScrubSlider
               label={t('Thickness')}
-              min={5}
-              max={100}
-              step={1}
-              defaultValue={100}
-              unit="%"
+              {...TOOL_SLIDERS.frameThickness}
               value={Math.round((brushSettings.thickness ?? 1.0) * 100)}
               onChange={(v) => handleUpdateBrushSettings({ thickness: v / 100 })}
             />

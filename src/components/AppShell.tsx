@@ -1263,6 +1263,7 @@ export const AppShell: React.FC<AppShellProps> = React.memo(
             onTransformSelection={canvasProps.onTransformSelection}
             onInvertSelection={canvasProps.onInvertSelection}
             onExpandSelection={canvasProps.onExpandSelection}
+            onContractSelection={canvasProps.onContractSelection}
             onFeatherSelection={canvasProps.onFeatherSelection}
             onFlipHorizontal={toggleFlipHorizontal}
             onFlipVertical={toggleFlipVertical}
