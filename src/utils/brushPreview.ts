@@ -845,6 +845,18 @@ function renderLightweightScurvePreview(
   }
 }
 
+/** Shrinks spray particles together with the brush, so big ones don't fill the whole preview. */
+export function scaleSprayForPreview(
+  spray: CspSpraySettings | undefined,
+  brushSize: number,
+  previewSize: number
+): CspSpraySettings | undefined {
+  if (!spray?.enabled || spray.particleSize === undefined || previewSize >= brushSize) return spray;
+  const scaled = (spray.particleSize * previewSize) / brushSize;
+  // Fine sprays keep a visible speck.
+  return { ...spray, particleSize: Math.max(scaled, Math.min(spray.particleSize, 1.5)) };
+}
+
 export function renderBrushStrokePreview(
   canvas: HTMLCanvasElement,
   width: number,
@@ -910,6 +922,7 @@ export function renderBrushPreview(
 
   const size = merged.size ?? 12;
   const displayWidth = calculatePreviewWidth(size, targetHeight, dpr);
+  merged.spray = scaleSprayForPreview(merged.spray, size, displayWidth);
   const minSizeFactor = clamp(merged.minSizeFactor ?? 0.15, 0.02, 1.0);
   const usePressure = merged.usePressure !== false;
 
