@@ -695,6 +695,8 @@ describe('DocumentLifecycleManager External Time-lapse Reconnect & Preserve on C
       loadDocument: vi.fn(),
       switchDocumentSession: vi.fn(),
       resizeCanvas: vi.fn(),
+      moveLayerContents: vi.fn(() => []),
+      runAfterHistory: (task) => task(),
       copyLayer: vi.fn(() => null),
       pasteLayer: vi.fn(async () => ({ success: false })),
       deleteLayer: vi.fn(),

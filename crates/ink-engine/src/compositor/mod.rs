@@ -117,6 +117,17 @@ fn default_render_scale() -> f32 {
     1.0
 }
 
+/// Which tones show the area they cover, like View > Show Tone Area in Clip Studio.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ToneAreaDisplay {
+    #[default]
+    Off,
+    /// Only the active layer
+    Selected,
+    All,
+}
+
 /// Complete viewport display configuration pushed from the frontend UI to `ink-engine`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -129,6 +140,8 @@ pub struct CompositorDisplayConfig {
     pub soft_proof: SoftProofConfig,
     #[serde(default)]
     pub value_check_enabled: bool,
+    #[serde(default)]
+    pub tone_area: ToneAreaDisplay,
     #[serde(default = "default_true")]
     pub show_pixel_grid: bool,
     /// Soft drop shadow around the artboard (off by default).
@@ -166,6 +179,7 @@ impl Default for CompositorDisplayConfig {
             matte_color: default_matte_color(),
             soft_proof: SoftProofConfig::default(),
             value_check_enabled: false,
+            tone_area: ToneAreaDisplay::Off,
             show_pixel_grid: true,
             show_canvas_shadow: false,
             onion_skin_frames: Vec::new(),

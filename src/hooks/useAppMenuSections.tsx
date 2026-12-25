@@ -307,6 +307,7 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
   }, [shortcutOverrides]);
   const searchCommandsShortcut = sc('app.searchCommands');
   const valueCheckEnabled = useDocumentStore((s) => s.valueCheckEnabled);
+  const toneArea = useUiStore((s) => s.toneArea);
   const [canvasGrid, setCanvasGrid] = useState(readCanvasGrid);
   const hasProject = useProjectStore((s) => s.project !== null);
   const showPrintGuides = useProjectStore((s) => s.showPrintGuides);
@@ -381,6 +382,15 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
               input.click();
             },
           },
+          ...(isTauriEnvironment()
+            ? [
+                {
+                  id: 'file-import-clip-studio',
+                  label: t('Import from Clip Studio...'),
+                  onClick: () => uiStoreActions.setClipStudioImportOpen(true),
+                },
+              ]
+            : []),
           {
             id: 'file-export-brush',
             label: t('Export Active Brush (.inkb)...'),
@@ -1652,6 +1662,31 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
             },
           },
           {
+            id: 'view-tone-area',
+            label: t('Show Tone Area'),
+            disabled: !hasOpenDocument,
+            submenu: [
+              {
+                id: 'view-tone-area-off',
+                label: t('Off'),
+                checked: toneArea === 'off',
+                onClick: () => uiStoreActions.setToneArea('off'),
+              },
+              {
+                id: 'view-tone-area-selected',
+                label: t('Selected Tone'),
+                checked: toneArea === 'selected',
+                onClick: () => uiStoreActions.setToneArea('selected'),
+              },
+              {
+                id: 'view-tone-area-all',
+                label: t('All Tones'),
+                checked: toneArea === 'all',
+                onClick: () => uiStoreActions.setToneArea('all'),
+              },
+            ],
+          },
+          {
             id: 'view-navigator-preview-mode',
             label: t('Navigator Preview Mode'),
             disabled: !hasOpenDocument,
@@ -1725,6 +1760,12 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
             checked: showPrintGuides && hasProject,
             disabled: !hasProject,
             onClick: () => projectStoreActions.togglePrintGuides(),
+          },
+          {
+            id: 'view-project-settings',
+            label: t('Project Settings...'),
+            disabled: !hasProject,
+            onClick: () => uiStoreActions.setProjectSettingsModalOpen(true),
           },
           {
             id: 'view-page-previous',
@@ -2293,6 +2334,7 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
       toggleMaskLinked,
       toggleTone,
       valueCheckEnabled,
+      toneArea,
       visiblePanels,
       workspaceLocks,
       zoomIn,

@@ -393,6 +393,7 @@ pub fn hydrate_assembled_document(
                 });
                 meta.tone_density = tone.density;
                 meta.tone_white = Some(tone.white);
+                meta.tone_reflect_opacity = Some(tone.reflect_opacity);
             }
 
             let mut grid = SparseLayerGrid::new(tile_fmt);
@@ -1272,6 +1273,7 @@ pub fn resize_canvas(
     bg_hex: &str,
     record_history: bool,
     document_state_delta: Option<serde_json::Value>,
+    contents: Vec<ink_engine::history::ResizedContent>,
 ) -> Result<DocumentMetaSnapshot, String> {
     native_engine::barrier_flush_active_stroke(true);
     let docs = documents_handle();
@@ -1289,6 +1291,7 @@ pub fn resize_canvas(
             bg_hex,
             record_history,
             document_state_delta,
+            contents,
             Some(scratch.as_ref()),
         )?;
         let _ = mgr.enforce_memory_budget();

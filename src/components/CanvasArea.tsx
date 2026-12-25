@@ -1,6 +1,7 @@
 import React, { useState, useRef } from 'react';
 import { t } from '../i18n';
-import { useDocumentStore, useUiStore, useWorkspaceStore, uiStoreActions } from '../stores';
+import { useDocumentStore, useToolStore, useUiStore, useWorkspaceStore, uiStoreActions } from '../stores';
+import { resolveSelectionCombineMode } from '../utils/toolParams';
 import { isActiveLayerHiddenOnEmptyFrame } from '../utils/animationEngine';
 import { isInSymbol } from '../utils/layerSymbols';
 import { usesFillBrush } from '../types/editor';
@@ -8,6 +9,7 @@ import { FloatingBrushPill } from './FloatingBrushPill';
 import { CanvasResizeMarqueeBackdrop } from './CanvasResizeOverlay';
 import { CameraFrameBackdrop } from './CameraFrameOverlay';
 import { LayerMotionBackdrop } from './LayerMotionOverlay';
+import { ToneMoveBackdrop } from './tone/ToneMoveBackdrop';
 import {
   CanvasAreaProps,
   SelectionCombineCursorMode,
@@ -130,18 +132,16 @@ export const CanvasArea: React.FC<CanvasAreaProps> = React.memo((props) => {
   const effectiveIsRotateModifier = hasRawModifierFlags
     ? effectiveHeldModifierAction === 'rotate'
     : isRotateModifier;
+  const selectionMode = useToolStore((s) => s.selectionMode);
   const selectionCombineMode: SelectionCombineCursorMode =
     !isResizeCanvasOpen &&
     isSelectionCombineTool(effectiveTool) &&
     !isSpaceDown &&
     !props.isCtrlDown
-      ? props.isShiftDown && props.isAltDown
-        ? 'intersect'
-        : props.isShiftDown
-          ? 'add'
-          : props.isAltDown
-            ? 'subtract'
-            : 'replace'
+      ? resolveSelectionCombineMode(selectionMode, {
+          shiftKey: props.isShiftDown,
+          altKey: props.isAltDown,
+        })
       : 'replace';
 
   const isNativeBrushOrEraser =
@@ -457,6 +457,7 @@ export const CanvasArea: React.FC<CanvasAreaProps> = React.memo((props) => {
 
       <CameraFrameBackdrop {...frameBackdropProps} />
       <LayerMotionBackdrop {...frameBackdropProps} layers={layers} />
+      <ToneMoveBackdrop {...frameBackdropProps} layers={layers} activeLayerId={activeLayerId ?? null} />
 
       {/* Artboard Container with 2D Affine Transformation (Pan, Zoom, Rotation, and Non-Destructive View Flip) */}
       <CanvasArtboardOverlays

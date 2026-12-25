@@ -730,7 +730,7 @@ export const NavigatorPanel: React.FC<NavigatorPanelProps> = React.memo(
               `:${l.toneDotShape ?? ''}:${l.toneDensity ?? ''}:${l.toneDensityType ?? ''}` +
               `:${l.toneNoiseSize ?? ''}:${l.toneNoiseFactor ?? ''}:${l.toneOffsetX ?? ''}:${l.toneOffsetY ?? ''}` +
               `:${l.toneTextureId ?? ''}:${l.toneTextureScale ?? ''}:${l.toneTextureMix ?? ''}` +
-              `:${l.toneTextureInvert ? 1 : 0}:${l.toneReflectOpacity === false ? 0 : 1}:${l.toneWhite ? 1 : 0}` +
+              `:${l.toneTextureInvert ? 1 : 0}:${l.toneReflectOpacity === false ? 0 : 1}:${l.toneWhite ? 1 : 0}:${l.tonePosterize ?? ''}` +
               `:${l.layerColorEnabled ? 1 : 0}:${l.layerColor ?? ''}:${l.layerSubColor ?? ''}` +
               `:${l.expressionColor ?? ''}:${l.monoThreshold ?? ''}` +
               `:${l.monoExpressBlack === false ? 0 : 1}:${l.monoExpressWhite === false ? 0 : 1}` +

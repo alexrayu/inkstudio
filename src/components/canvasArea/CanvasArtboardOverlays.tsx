@@ -8,6 +8,7 @@ import { QuickShapeOverlay } from '../QuickShapeOverlay';
 import { CanvasResizeOverlay } from '../CanvasResizeOverlay';
 import { CameraFrameOverlay } from '../CameraFrameOverlay';
 import { LayerMotionOverlay } from '../LayerMotionOverlay';
+import { FillAreaOverlay } from './FillAreaOverlay';
 import { RemotePeerCursorsOverlay } from './RemotePeerCursorsOverlay';
 import { CanvasAreaProps, formatArtboardTransform } from './types';
 
@@ -76,6 +77,7 @@ export const CanvasArtboardOverlays: React.FC<CanvasArtboardOverlaysProps> = ({
     shapeDragPreview = null,
     quickShapePreview = null,
     lassoFillPreview = null,
+    fillAreaPreview = null,
     gradientDragPreview = null,
     gradientMesh = null,
     gradientMeshMarqueeRect = null,
@@ -396,6 +398,9 @@ export const CanvasArtboardOverlays: React.FC<CanvasArtboardOverlaysProps> = ({
         />
       )}
 
+      {/* The areas the Easy Fill Brush is going to fill */}
+      {fillAreaPreview && <FillAreaOverlay area={fillAreaPreview} />}
+
       {/* Real-Time Lasso Fill / Enclose & Fill / Paint Unfilled Area Visual Preview */}
       {lassoFillPreview && lassoFillPreview.points.length > 0 && (() => {
         const pts = lassoFillPreview.points;
@@ -421,7 +426,7 @@ export const CanvasArtboardOverlays: React.FC<CanvasArtboardOverlaysProps> = ({
         const halfPat = patSize / 2;
 
         if (previewMode === 'paint-unfilled' || previewMode === 'easy-fill') {
-          // Easy Fill shows the trail in the color it will fill with, erasing is red
+          // Easy Fill shows the filled areas themselves, so its trail stays faint
           const isEasyFill = previewMode === 'easy-fill';
           const trailColor = !isEasyFill
             ? '#22c55e'
@@ -455,7 +460,7 @@ export const CanvasArtboardOverlays: React.FC<CanvasArtboardOverlaysProps> = ({
               </defs>
               {/* Uniform translucent mask stroke (green for Paint Unfilled Area, like CSP) */}
               <g
-                opacity={isEasyFill ? 0.5 : 0.38}
+                opacity={isEasyFill ? 0.22 : 0.38}
                 clipPath={hasSelClip ? 'url(#lasso-fill-preview-sel-clip)' : undefined}
               >
                 {pts.length === 1 ? (

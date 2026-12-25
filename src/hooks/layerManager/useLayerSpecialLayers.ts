@@ -8,7 +8,7 @@ import {
   TextLayerData,
   TileDelta,
 } from '../../types/editor';
-import { documentStoreActions, uiStoreActions, useDocumentStore } from '../../stores';
+import { documentStoreActions, uiStoreActions } from '../../stores';
 import { CutGutters, divideFramesInFolder, Point2D } from '../../utils/frameEngine';
 import {
   rasterizeNativeLayer,
@@ -25,6 +25,7 @@ import {
   getFolderDescendantIds,
 } from './layerTreeOps';
 import { LayerManagerContext } from './types';
+import { useLiveLayers } from './useLiveLayers';
 import { t } from '../../i18n';
 
 export interface CreateFrameFolderResult {
@@ -73,12 +74,10 @@ export function useLayerSpecialLayers(
     recordLayerHistory,
   } = ctx;
 
+  const { liveDocument } = useLiveLayers(ctx);
   const layersOf = useCallback(
-    (docId: string | null) =>
-      (docId === activeSessionIdRef.current
-        ? layersRef.current
-        : useDocumentStore.getState().documents.find((d) => d.id === docId)?.layers) ?? [],
-    [activeSessionIdRef, layersRef]
+    (docId: string | null) => liveDocument(docId)?.layers ?? [],
+    [liveDocument]
   );
   /**
    * Takes back an edit that the engine refused, also in a tab that is no longer the active one.

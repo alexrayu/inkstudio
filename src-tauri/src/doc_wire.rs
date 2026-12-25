@@ -116,6 +116,8 @@ pub struct LayerTone {
     pub density: Option<f32>,
     /// White between the dots.
     pub white: bool,
+    /// The opacity of the layer changes the size of the dots instead of fading them.
+    pub reflect_opacity: bool,
 }
 
 pub struct AssembledLayer {

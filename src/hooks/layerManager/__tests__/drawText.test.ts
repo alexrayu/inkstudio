@@ -7,6 +7,7 @@ vi.mock('react', async (importOriginal) =>
 const native = vi.hoisted(() => ({
   calls: [] as string[],
   loadFont: () => {},
+  failFont: () => {},
   /** Holds the pixels of a drawing back until it resolves. */
   pixels: Promise.resolve(),
 }));
@@ -21,7 +22,8 @@ vi.mock('@tauri-apps/api/core', () => ({
       }));
     }
     if (cmd === 'private_fonts_read') {
-      return new Promise((resolve) => {
+      return new Promise((resolve, reject) => {
+        native.failFont = () => reject(new Error('unreadable'));
         native.loadFont = () => resolve(new ArrayBuffer(4));
       });
     }
@@ -49,6 +51,7 @@ import {
 } from '../../../utils/nativeEngineBridge';
 import { loadPrivateFontList } from '../../../utils/privateFonts';
 import { renderHook, resetHooks } from '../../../utils/__tests__/hookRunner';
+import * as vectorLayerRenderer from '../../../utils/vectorLayerRenderer';
 import { useLayerCollabSync } from '../useLayerCollabSync';
 import { useLayerResize } from '../useLayerResize';
 
@@ -98,6 +101,7 @@ beforeEach(async () => {
   ink = 0;
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   useDocumentStore.reset();
 });
@@ -124,9 +128,9 @@ it('draws the text of a peer at once and again when its font is loaded', async (
   }
 });
 
-it('leaves a text alone that is another one by the time its font is loaded', async () => {
+it('leaves a layer alone that does not use the font any more once it is loaded', async () => {
   const changed: Array<[string, (api: ReturnType<typeof mount>) => void]> = [
-    ['edited', (api) => (api.layersRef.current = [textLayer(textData('newer'))])],
+    ['set in another font', (api) => (api.layersRef.current = [textLayer(textData('new', 'serif'))])],
     ['rasterized', (api) => (api.layersRef.current = [{ ...textLayer(textData('new')), type: 'raster' }])],
     ['deleted', (api) => (api.layersRef.current = [])],
     ['closed', (api) => (api.activeSessionIdRef.current = null)],
@@ -152,7 +156,8 @@ it('also draws a text again in a tab that is not the active one', async () => {
   await settle();
   api.activeSessionIdRef.current = 'other';
   api.layersRef.current = [];
-  useDocumentStore.setState({ documents: [{ id: 'doc', layers: [layer] } as unknown as DocumentTab] });
+  const dimensions = api.dimensionsRef.current;
+  useDocumentStore.setState({ documents: [{ id: 'doc', layers: [layer], dimensions } as unknown as DocumentTab] });
   native.loadFont();
   await settle();
   expect(native.calls).toEqual(['draw', 'draw']);
@@ -165,9 +170,10 @@ it('keeps the pixels of a text on resize when its font is not here', async () =>
   expect(native.calls).toEqual(['resize']);
   mount([textLayer(textData('added'))]).resizeCanvas(size);
   await settle();
+  expect(native.calls).toEqual(['resize', 'resize']);
   native.loadFont();
   await settle();
-  expect([native.calls, drawn]).toEqual([['resize', 'resize', 'draw', 'draw'], ['added', 'added']]);
+  expect([native.calls, drawn]).toEqual([['resize', 'resize', 'draw'], ['added']]);
 });
 
 it('draws a text again only after the first drawing is complete', async () => {
@@ -184,4 +190,75 @@ it('draws a text again only after the first drawing is complete', async () => {
   release();
   await settle();
   expect(native.calls).toEqual(['draw', 'pixels', 'draw', 'pixels']);
+});
+
+it('keeps the pixels of a text on resize when its added font cannot be read', async () => {
+  mount([textLayer(textData('added'))]).resizeCanvas({ width: 800, height: 800, dpi: 72 });
+  await settle();
+  native.failFont();
+  await settle();
+  expect(native.calls).toEqual(['resize']);
+});
+
+it('draws a newer text only after the late drawing of the one before it', async () => {
+  ink = 255;
+  const api = mount([]);
+  api.addRemoteLayer(textLayer(textData('new')));
+  await settle();
+  let release = () => {};
+  native.pixels = new Promise((resolve) => {
+    release = resolve;
+  });
+  native.loadFont();
+  await settle();
+  api.applyRemoteLayerUpdate('t', { textData: textData('newer') });
+  await settle();
+  expect(native.calls).toEqual(['draw', 'pixels', 'draw']);
+  release();
+  await settle();
+  // Each drawing is complete before the next one starts
+  expect(native.calls.join()).toMatch(/^(draw,pixels,?)+$/);
+  expect(drawn.slice(0, 3)).toEqual(['new', 'new', 'newer']);
+  expect(drawn[drawn.length - 1]).toBe('newer');
+});
+
+it('draws a text again in the size the canvas has by then', async () => {
+  const api = mount([]);
+  api.addRemoteLayer(textLayer(textData('new')));
+  await settle();
+  api.dimensionsRef.current = { width: 900, height: 700, dpi: 72 };
+  const sizes = vi.spyOn(vectorLayerRenderer, 'syncVectorObjectLayerToGrid');
+  native.loadFont();
+  await settle();
+  expect(sizes.mock.calls.map(([, size]) => size)).toEqual([api.dimensionsRef.current]);
+});
+
+it('draws a text at the place it has when its font is loaded', async () => {
+  const api = mount([]);
+  api.addRemoteLayer(textLayer(textData('new')));
+  await settle();
+  // Moved by a resize of the canvas, for which the engine moved the pixels of the substitute
+  const moved = textLayer({ ...textData('new'), x: 100 });
+  api.layersRef.current = [moved];
+  const layers = vi.spyOn(vectorLayerRenderer, 'syncVectorObjectLayerToGrid');
+  native.loadFont();
+  await settle();
+  expect(layers.mock.calls.map(([layer]) => layer)).toEqual([moved]);
+});
+
+it('draws again when the canvas grows during the late drawing', async () => {
+  ink = 255;
+  const api = mount([]);
+  api.addRemoteLayer(textLayer(textData('new')));
+  await settle();
+  let release = () => {};
+  native.pixels = new Promise((resolve) => {
+    release = resolve;
+  });
+  native.loadFont();
+  await settle();
+  api.dimensionsRef.current = { width: 900, height: 700, dpi: 72 };
+  release();
+  await settle();
+  expect(drawn).toEqual(['new', 'new', 'new']);
 });

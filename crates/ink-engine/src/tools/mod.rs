@@ -91,7 +91,10 @@ pub(crate) fn fit_preview_rgba8<'a>(
     (tw, th, Cow::Owned(v))
 }
 
-pub use easy_fill::{easy_fill_document, EasyFillParams};
+pub use easy_fill::{
+    easy_fill_document, easy_fill_preview, EasyFillCache, EasyFillParams, EasyFillPreview,
+    EasyFillPreviewOptions,
+};
 pub use fill::{
     enclose_and_fill_document, flood_fill_document, lasso_fill_document, paint_unfilled_document,
     pick_color_document, pick_color_document_for_layer, pick_color_document_for_layer_with_radius,

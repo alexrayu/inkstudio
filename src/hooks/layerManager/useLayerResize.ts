@@ -10,17 +10,17 @@ import {
 } from '../../types/editor';
 import { PerspectiveRuler, StraightRuler } from '../../types/perspective';
 import { ResizeCanvasOptions } from '../../types/settings';
+import { recoveryService } from '../../services/recoveryService';
+import { flushLayerTreeDiffNow } from '../../utils/collabLayerTreeFlush';
 import {
-  nativeRasterizeVectorLayer,
   requestNativeThumbnails,
   resizeNativeCanvas,
-  syncNativeLayers,
 } from '../../utils/nativeEngineBridge';
+import { ensureTextFont, isTextFontReady } from '../../utils/privateFonts';
 import { isFontFamilyMissing } from '../../utils/textSettings';
-import { toNativeVectorStrokes } from '../drawing/useVectorDrawing';
-import { drawText } from './drawText';
 import { createLayerTreeSnapshotDelta } from './layerTreeOps';
 import { LayerManagerContext } from './types';
+import { useLiveLayers } from './useLiveLayers';
 
 export interface CanvasResizeResult {
   beforeDimensions: CanvasDimensions;
@@ -209,6 +209,36 @@ function transformTextDataForResize(
   };
 }
 
+export interface CanvasResizeGeometry {
+  scaleContent: boolean;
+  offsetX: number;
+  offsetY: number;
+  scaleX: number;
+  scaleY: number;
+}
+
+/** Moves and scales text, strokes and frames like the pixels. Other layers stay the same object. */
+function resizeLayerContents(layers: LayerItem[], geometry: CanvasResizeGeometry): LayerItem[] {
+  const { scaleContent, offsetX, offsetY, scaleX, scaleY } = geometry;
+  const geometryChanged = scaleContent
+    ? Math.abs(scaleX - 1) > 1e-6 || Math.abs(scaleY - 1) > 1e-6
+    : offsetX !== 0 || offsetY !== 0;
+  if (!geometryChanged) return layers;
+  const place = [scaleContent, offsetX, offsetY, scaleX, scaleY] as const;
+  return layers.map((l) => {
+    if (!l.comicFrames?.length && !l.vectorStrokes?.length && !l.textData) return l;
+    const moved = { ...l };
+    if (l.comicFrames?.length) {
+      moved.comicFrames = transformComicFramesForResize(l.comicFrames, ...place);
+    }
+    if (l.vectorStrokes?.length) {
+      moved.vectorStrokes = transformVectorStrokesForResize(l.vectorStrokes, ...place);
+    }
+    if (l.textData) moved.textData = transformTextDataForResize(l.textData, ...place);
+    return moved;
+  });
+}
+
 export function useLayerResize(ctx: LayerManagerContext) {
   const {
     dimensions,
@@ -220,6 +250,7 @@ export function useLayerResize(ctx: LayerManagerContext) {
     activeLayerIdRef,
     setLayers,
   } = ctx;
+  const { syncLiveLayers, drawLiveLayer } = useLiveLayers(ctx);
 
   // Native Rust tile-by-tile canvas resize (zero full-doc HTMLCanvasElement in WebView2)
   const resizeCanvas = useCallback(
@@ -269,58 +300,12 @@ export function useLayerResize(ctx: LayerManagerContext) {
         }
       }
 
-      const geometryChanged = scaleContent
-        ? Math.abs(scaleX - 1) > 1e-6 || Math.abs(scaleY - 1) > 1e-6
-        : offsetX !== 0 || offsetY !== 0;
-
-      const nextLayers: LayerItem[] = beforeLayers.map((l) => {
-        const hasCoordMeta =
-          geometryChanged &&
-          Boolean(
-            l.comicFrames?.length ||
-              l.vectorStrokes?.length ||
-              l.textData
-          );
-        if (!hasCoordMeta) return l;
-        return {
-          ...l,
-          ...(l.comicFrames?.length
-            ? {
-                comicFrames: transformComicFramesForResize(
-                  l.comicFrames,
-                  scaleContent,
-                  offsetX,
-                  offsetY,
-                  scaleX,
-                  scaleY
-                ),
-              }
-            : {}),
-          ...(l.vectorStrokes?.length
-            ? {
-                vectorStrokes: transformVectorStrokesForResize(
-                  l.vectorStrokes,
-                  scaleContent,
-                  offsetX,
-                  offsetY,
-                  scaleX,
-                  scaleY
-                ),
-              }
-            : {}),
-          ...(l.textData
-            ? {
-                textData: transformTextDataForResize(
-                  l.textData,
-                  scaleContent,
-                  offsetX,
-                  offsetY,
-                  scaleX,
-                  scaleY
-                ),
-              }
-            : {}),
-        };
+      const nextLayers = resizeLayerContents(beforeLayers, {
+        scaleContent,
+        offsetX,
+        offsetY,
+        scaleX,
+        scaleY,
       });
 
       const layerTreeDelta = createLayerTreeSnapshotDelta(
@@ -340,7 +325,7 @@ export function useLayerResize(ctx: LayerManagerContext) {
 
       const docId = activeSessionIdRef.current;
       if (docId) {
-        void resizeNativeCanvas({
+        const resized = resizeNativeCanvas({
           docId,
           dimensions: newDims,
           offsetX,
@@ -351,20 +336,17 @@ export function useLayerResize(ctx: LayerManagerContext) {
         })
           .then(async () => {
             if (activeSessionIdRef.current !== docId) return;
-            await syncNativeLayers(docId, nextLayers, curActiveLayerId);
+            await syncLiveLayers(docId);
             for (const layer of nextLayers) {
-              if (layer.type === 'text' && layer.textData) {
-                // The engine has moved the pixels: they still show a font that is not here
-                if (!isFontFamilyMissing(layer.textData.fontFamily)) {
-                  await drawText(ctx, layer, newDims, docId);
-                }
-              } else if (layer.type === 'vector' && layer.vectorStrokes && layer.vectorStrokes.length > 0) {
-                await nativeRasterizeVectorLayer(
-                  layer.id,
-                  toNativeVectorStrokes(layer.vectorStrokes),
-                  false,
-                  docId
+              const font = layer.textData?.fontFamily;
+              // The engine has moved the pixels: they still show a font that is not here
+              if (font && isFontFamilyMissing(font)) continue;
+              if (font && !isTextFontReady(font)) {
+                void ensureTextFont(font)?.then(() =>
+                  isTextFontReady(font) ? drawLiveLayer(docId, layer.id) : undefined
                 );
+              } else if (layer.textData || layer.vectorStrokes?.length) {
+                await drawLiveLayer(docId, layer.id);
               }
             }
             if (activeSessionIdRef.current === docId) {
@@ -372,6 +354,7 @@ export function useLayerResize(ctx: LayerManagerContext) {
             }
           })
           .catch((err) => console.warn('[LayerResize] Native canvas resize failed:', err));
+        recoveryService.notifyCanvasResized(docId, resized);
       }
 
       return {
@@ -392,13 +375,39 @@ export function useLayerResize(ctx: LayerManagerContext) {
       activeSessionIdRef,
       dimensions,
       dimensionsRef,
+      drawLiveLayer,
       layers,
       layersRef,
       setLayers,
+      syncLiveLayers,
     ]
+  );
+
+  /**
+   * Moves the content of the layers for a resize that the engine does itself, and returns the
+   * layers that changed. The engine stores them in the same undo step as the pixels.
+   */
+  const moveLayerContents = useCallback(
+    (geometry: CanvasResizeGeometry): LayerItem[] => {
+      const before = layersRef.current;
+      const next = resizeLayerContents(before, geometry);
+      const moved = next.filter((l, i) => l !== before[i]);
+      if (moved.length > 0) {
+        // Peers move their own copies when they get the resize. The whole list could bring back a
+        // text that one of them has just changed. An undo changes stroke lists in place, and only
+        // a new array is compared with what they have.
+        flushLayerTreeDiffNow([...before]);
+        flushLayerTreeDiffNow(next, { isMadeByPeers: true });
+        layersRef.current = next;
+        setLayers(next);
+      }
+      return moved;
+    },
+    [layersRef, setLayers]
   );
 
   return {
     resizeCanvas,
+    moveLayerContents,
   };
 }

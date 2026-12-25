@@ -73,6 +73,7 @@ import {
   useWorkspaceStore,
   workspaceStoreActions,
 } from '../stores';
+import { useTabStripTouchAction } from '../hooks/useTabStripTouchAction';
 import { ToolStrip } from './ToolStrip';
 import { SubToolList } from './SubToolList';
 import { ToolPropertyInspector } from './ToolPropertyInspector';
@@ -316,7 +317,7 @@ interface DockCellPanelProps {
   onStartDragPanel: (panelId: DockPanelId) => void;
   onEndDragPanel: () => void;
   onStartPointerTabDrag?: (
-    e: React.PointerEvent<HTMLButtonElement>,
+    e: React.PointerEvent<HTMLElement>,
     panelId: DockPanelId,
     colId: string,
     groupId: string,
@@ -487,6 +488,8 @@ const DockCellPanel: React.FC<DockCellPanelProps> = React.memo(({
     activeBtn?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
   }, [activePanelId, tabDensity, safePanelIds.length]);
 
+  useTabStripTouchAction(tabStripRef, 'x', safePanelIds.join('|'));
+
   const handleDetachActivePanel = useCallback(() => {
     if (lockMove || !activePanelId) return;
     const rect = cellRootRef.current?.getBoundingClientRect();
@@ -560,6 +563,15 @@ const DockCellPanel: React.FC<DockCellPanelProps> = React.memo(({
       <div
         data-dock-group-header="true"
         data-drop-tab-bar={`${side}|${colId}|${rowId}|${cell.id}`}
+        onPointerDown={(e) => {
+          // The empty part of the header moves the shown panel, but palms land there too.
+          // The open menu is a child in React only.
+          const target = e.target as HTMLElement;
+          if (e.button !== 0 || e.ctrlKey || lockMove || e.pointerType === 'touch') return;
+          if (!e.currentTarget.contains(target)) return;
+          if (target.closest?.('button')) return;
+          onStartPointerTabDrag?.(e, activePanelId, colId, rowId, safePanelIds.length, cell.id);
+        }}
         onDragOver={(e) => {
           if (lockMove) return;
           e.preventDefault();
@@ -578,7 +590,9 @@ const DockCellPanel: React.FC<DockCellPanelProps> = React.memo(({
           if ((e.target as HTMLElement)?.closest?.('button')) return;
           onCollapseRowOrDock();
         }}
-        className={`h-7 flex items-center justify-between gap-1 px-1.5 shrink-0 select-none relative transition-colors ${
+        className={`h-7 flex items-center justify-between gap-1 px-1.5 shrink-0 select-none touch-none relative transition-colors ${
+          lockMove ? '' : 'cursor-grab active:cursor-grabbing'
+        } ${
           isDragOverTab
             ? 'bg-ui-accent-subtle ring-1 ring-inset ring-ui-accent'
             : 'bg-ui-header border-b border-ui-subtle'
@@ -978,7 +992,7 @@ interface DockGroupViewProps {
   onStartDragPanel: (panelId: DockPanelId) => void;
   onEndDragPanel: () => void;
   onStartPointerTabDrag?: (
-    e: React.PointerEvent<HTMLButtonElement>,
+    e: React.PointerEvent<HTMLElement>,
     panelId: DockPanelId,
     colId: string,
     groupId: string,
@@ -1215,7 +1229,7 @@ interface DockColumnViewProps {
   onStartDragPanel: (panelId: DockPanelId) => void;
   onEndDragPanel: () => void;
   onStartPointerTabDrag: (
-    e: React.PointerEvent<HTMLButtonElement>,
+    e: React.PointerEvent<HTMLElement>,
     panelId: DockPanelId,
     colId: string,
     groupId: string,
@@ -1248,6 +1262,9 @@ const DockColumnView: React.FC<DockColumnViewProps> = React.memo(({
   const [dragOverSplitIdx, setDragOverSplitIdx] = useState<number | null>(null);
   const [isResizingColumn, setIsResizingColumn] = useState(false);
   const [resizingSplitIdx, setResizingSplitIdx] = useState<number | null>(null);
+  const iconStripRef = useRef<HTMLDivElement>(null);
+  const iconKey = (col.groups ?? []).flatMap((g) => getGroupCells(g).flatMap((c) => c.panelIds));
+  useTabStripTouchAction(iconStripRef, 'y', `${col.collapsed}|${iconKey.join('|')}`);
 
   const activePopoverPanelId =
     col.collapsed && openPopover?.colId === col.id ? openPopover.panelId : null;
@@ -1440,7 +1457,10 @@ const DockColumnView: React.FC<DockColumnViewProps> = React.memo(({
         <div className="w-4 border-t border-ui-subtle shrink-0" />
 
         {/* Vertical Icon Tab Strip */}
-        <div className="flex flex-col items-center gap-1 flex-1 overflow-y-auto no-scrollbar w-full px-0.5">
+        <div
+          ref={iconStripRef}
+          className="flex flex-col items-center gap-1 flex-1 overflow-y-auto no-scrollbar w-full px-0.5"
+        >
           {panelOwners.map(({ panelId: pid, groupId, cellId, cellPanelCount }) => {
             const meta = DOCK_PANEL_META[pid];
             const isOpen = activePopoverPanelId === pid;
@@ -1685,7 +1705,7 @@ export interface BottomDockViewProps {
   onStartDragPanel: (panelId: DockPanelId) => void;
   onEndDragPanel: () => void;
   onStartPointerTabDrag?: (
-    e: React.PointerEvent<HTMLButtonElement>,
+    e: React.PointerEvent<HTMLElement>,
     panelId: DockPanelId,
     colId: string,
     groupId: string,
@@ -1715,6 +1735,9 @@ export const BottomDockView: React.FC<BottomDockViewProps> = React.memo(({
   const [isResizingHeight, setIsResizingHeight] = useState(false);
   const [resizingCellSplitIdx, setResizingCellSplitIdx] = useState<number | null>(null);
   const [isDragOverCollapsed, setIsDragOverCollapsed] = useState(false);
+  const collapsedStripRef = useRef<HTMLDivElement>(null);
+  const collapsedKey = bottomDock.cells.flatMap((cell) => cell.panelIds).join('|');
+  useTabStripTouchAction(collapsedStripRef, 'x', `${bottomDock.collapsed}|${collapsedKey}`);
 
   useEffect(() => {
     const el = rowRef.current;
@@ -1913,7 +1936,10 @@ export const BottomDockView: React.FC<BottomDockViewProps> = React.memo(({
           isDragOverCollapsed ? 'bg-ui-accent-subtle border-ui-accent' : 'bg-ui-header'
         }`}
       >
-        <div className="flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar">
+        <div
+          ref={collapsedStripRef}
+          className="flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar"
+        >
           {bottomDock.cells.flatMap((cell) =>
             cell.panelIds.map((pid) => {
               const meta = DOCK_PANEL_META[pid];
@@ -2155,6 +2181,13 @@ interface ActivePointerDragUi {
   pointerY: number;
   dropTarget: DockDropTarget | null;
 }
+
+/**
+ * Width of the strip beside the docks that makes a new column. It exists only while dragging, and
+ * is narrow for floating windows, which are often put right beside a dock.
+ */
+const newColumnStripWidth = (source: PointerDragSource) =>
+  source.kind === 'floating-window' ? 26 : 48;
 
 export function detectDockDropTarget(
   clientX: number,
@@ -2606,9 +2639,10 @@ export function detectDockDropTarget(
     }
   }
 
+  const stripWidth = newColumnStripWidth(source);
   if (leftDockEl && layout.leftDocks.length > 0) {
     const ldRect = leftDockEl.getBoundingClientRect();
-    if (clientX > ldRect.right && clientX <= ldRect.right + 26) {
+    if (clientX > ldRect.right && clientX <= ldRect.right + stripWidth) {
       return {
         kind: 'dock-column',
         side: 'left',
@@ -2616,7 +2650,7 @@ export function detectDockDropTarget(
         previewRect: {
           left: ldRect.right + 2,
           top: wsRect.top + 4,
-          width: 24,
+          width: stripWidth - 2,
           height: Math.max(40, wsRect.height - 8),
         },
         label: translate('New Left Column'),
@@ -2625,15 +2659,15 @@ export function detectDockDropTarget(
   }
   if (rightDockEl && layout.rightDocks.length > 0) {
     const rdRect = rightDockEl.getBoundingClientRect();
-    if (clientX < rdRect.left && clientX >= rdRect.left - 26) {
+    if (clientX < rdRect.left && clientX >= rdRect.left - stripWidth) {
       return {
         kind: 'dock-column',
         side: 'right',
         insertColumnIndex: 0,
         previewRect: {
-          left: rdRect.left - 26,
+          left: rdRect.left - stripWidth,
           top: wsRect.top + 4,
-          width: 24,
+          width: stripWidth - 2,
           height: Math.max(40, wsRect.height - 8),
         },
         label: translate('New Right Column'),
@@ -2687,6 +2721,7 @@ export const DockWorkspace: React.FC<DockWorkspaceProps> = React.memo(({
   const rightDockRef = useRef<HTMLDivElement>(null);
   const canvasStageRef = useRef<HTMLDivElement>(null);
   const html5DragReleaseRef = useRef<(() => void) | null>(null);
+  const tabDragRunningRef = useRef(false);
 
   const floatingPanels = layout.floatingPanels ?? [];
 
@@ -2758,24 +2793,30 @@ export const DockWorkspace: React.FC<DockWorkspaceProps> = React.memo(({
   // to another dock location, side-by-side split, bottom dock, floating panel, or detach!
   const startTabPointerDrag = useCallback(
     (
-      e: React.PointerEvent<HTMLButtonElement>,
+      e: React.PointerEvent<HTMLElement>,
       panelId: DockPanelId,
       source: PointerDragSource
     ) => {
-      if (e.button !== 0 || useWorkspaceStore.getState().workspaceLocks.lockMove) return;
-      e.stopPropagation();
+      if (e.button !== 0 || tabDragRunningRef.current) return;
+      if (useWorkspaceStore.getState().workspaceLocks.lockMove) return;
 
-      const releaseGuard = acquireWorkspaceInteractionLock('pointer-tab-drag');
+      const { pointerId, pointerType } = e;
+      tabDragRunningRef.current = true;
+      let releaseGuard: (() => void) | null = null;
       const startX = e.clientX;
       const startY = e.clientY;
       let active = false;
       let latestTarget: DockDropTarget | null = null;
 
       const cleanup = () => {
-        releaseGuard();
+        tabDragRunningRef.current = false;
+        releaseGuard?.();
         window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onUp);
-        window.removeEventListener('pointercancel', onCancel);
+        window.removeEventListener('pointerdown', onOtherDown, true);
+        window.removeEventListener('pointerup', onUp, true);
+        window.removeEventListener('pointercancel', onCancel, true);
+        window.removeEventListener('contextmenu', onContextMenu, true);
+        window.removeEventListener('blur', cleanup);
         window.removeEventListener('keydown', onKeyDown);
         setPointerDragUi(null);
       };
@@ -2789,10 +2830,12 @@ export const DockWorkspace: React.FC<DockWorkspaceProps> = React.memo(({
       };
 
       const onMove = (ev: PointerEvent) => {
+        if (ev.pointerId !== pointerId) return;
         const dist = Math.hypot(ev.clientX - startX, ev.clientY - startY);
         if (!active) {
           if (dist < 6) return;
           active = true;
+          releaseGuard = acquireWorkspaceInteractionLock('pointer-tab-drag');
         }
         const state = useWorkspaceStore.getState();
         latestTarget = detectDockDropTarget(
@@ -2814,11 +2857,23 @@ export const DockWorkspace: React.FC<DockWorkspaceProps> = React.memo(({
         });
       };
 
-      const onCancel = () => {
-        cleanup();
+      // Two fingers are a gesture, and a second press of mouse or pen means that its release got lost.
+      // A palm next to the pen is neither.
+      const onOtherDown = (ev: PointerEvent) => {
+        if (ev.pointerType === pointerType) cleanup();
+      };
+
+      // A long press opens the menu
+      const onContextMenu = () => {
+        if (!active) cleanup();
+      };
+
+      const onCancel = (ev: PointerEvent) => {
+        if (ev.pointerId === pointerId) cleanup();
       };
 
       const onUp = (ev: PointerEvent) => {
+        if (ev.pointerId !== pointerId) return;
         const wasActive = active;
         const finalTarget = latestTarget;
         cleanup();
@@ -2871,8 +2926,12 @@ export const DockWorkspace: React.FC<DockWorkspaceProps> = React.memo(({
       };
 
       window.addEventListener('pointermove', onMove);
-      window.addEventListener('pointerup', onUp);
-      window.addEventListener('pointercancel', onCancel);
+      // Two-finger taps stop these events after the window's capture phase
+      window.addEventListener('pointerdown', onOtherDown, true);
+      window.addEventListener('pointerup', onUp, true);
+      window.addEventListener('pointercancel', onCancel, true);
+      window.addEventListener('contextmenu', onContextMenu, true);
+      window.addEventListener('blur', cleanup);
       window.addEventListener('keydown', onKeyDown);
     },
     []
@@ -2880,7 +2939,7 @@ export const DockWorkspace: React.FC<DockWorkspaceProps> = React.memo(({
 
   const handleStartDockedTabDrag = useCallback(
     (
-      e: React.PointerEvent<HTMLButtonElement>,
+      e: React.PointerEvent<HTMLElement>,
       panelId: DockPanelId,
       colId: string,
       groupId: string,
@@ -2901,7 +2960,7 @@ export const DockWorkspace: React.FC<DockWorkspaceProps> = React.memo(({
 
   const handleStartFloatingTabDrag = useCallback(
     (
-      e: React.PointerEvent<HTMLButtonElement>,
+      e: React.PointerEvent<HTMLElement>,
       panelId: DockPanelId,
       floatingId: string
     ) => {

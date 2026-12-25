@@ -25,6 +25,7 @@ import { AdjustmentType, CanvasDimensions, FilterType } from '../types/editor';
 import { CrashedSessionInfo } from '../services/recoveryService';
 import { TonalCorrectionType, ProcessingBounds, TileHistogramMap } from '../utils/toolConfigs';
 import type { TileSnapshotEntry } from '../utils/tauriEnv';
+import type { ToneAreaDisplay } from '../utils/nativeEngineBridge';
 import { performanceManager } from '../utils/performanceManager';
 import { applyInterfaceScale, clampInterfaceScale } from '../utils/interfaceScale';
 import { applyAppearanceToDocument } from '../utils/themeEngine';
@@ -165,7 +166,9 @@ export interface UiStoreState {
   // Modals & Live Drawers
   isNewCanvasModalOpen: boolean;
   isNewProjectModalOpen: boolean;
+  isProjectSettingsModalOpen: boolean;
   isCanvasTextureModalOpen: boolean;
+  isClipStudioImportOpen: boolean;
   isResizeCanvasModalOpen: boolean;
   canvasResizeDraft: CanvasResizeDraft | null;
   isResizeInspectorCollapsed: boolean;
@@ -177,6 +180,8 @@ export interface UiStoreState {
   isAboutModalOpen: boolean;
   isFontsModalOpen: boolean;
   isToneModalOpen: boolean;
+  /** View > Show Tone Area */
+  toneArea: ToneAreaDisplay;
   isTimelapseExportModalOpen: boolean;
   isBrushStudioModalOpen: boolean;
   brushStudioInitialTab: string | null;
@@ -242,7 +247,9 @@ const createInitialUiState = (): UiStoreState => {
 
     isNewCanvasModalOpen: false,
     isNewProjectModalOpen: false,
+    isProjectSettingsModalOpen: false,
     isCanvasTextureModalOpen: false,
+    isClipStudioImportOpen: false,
     isResizeCanvasModalOpen: false,
     canvasResizeDraft: null,
     isResizeInspectorCollapsed: false,
@@ -254,6 +261,7 @@ const createInitialUiState = (): UiStoreState => {
     isAboutModalOpen: false,
     isFontsModalOpen: false,
     isToneModalOpen: false,
+    toneArea: 'off',
     isTimelapseExportModalOpen: false,
     isBrushStudioModalOpen: false,
     brushStudioInitialTab: null,
@@ -526,12 +534,20 @@ export const uiStoreActions = {
     useUiStore.setState({ isNewProjectModalOpen: open });
   },
 
+  setProjectSettingsModalOpen(open: boolean): void {
+    useUiStore.setState({ isProjectSettingsModalOpen: open });
+  },
+
   setNewCanvasModalOpen(open: boolean): void {
     useUiStore.setState({ isNewCanvasModalOpen: open });
   },
 
   setCanvasTextureModalOpen(open: boolean): void {
     useUiStore.setState({ isCanvasTextureModalOpen: open });
+  },
+
+  setClipStudioImportOpen(open: boolean): void {
+    useUiStore.setState({ isClipStudioImportOpen: open });
   },
 
   setResizeCanvasModalOpen(open: boolean, initialDimensions?: CanvasDimensions): void {
@@ -610,6 +626,10 @@ export const uiStoreActions = {
 
   setFontsModalOpen(open: boolean): void {
     useUiStore.setState({ isFontsModalOpen: open });
+  },
+
+  setToneArea(toneArea: ToneAreaDisplay): void {
+    useUiStore.setState({ toneArea });
   },
 
   setToneModalOpen(open: boolean): void {
@@ -806,7 +826,9 @@ export function selectIsAnyModalOpen(
   return (
     state.isNewCanvasModalOpen ||
     state.isNewProjectModalOpen ||
+    state.isProjectSettingsModalOpen ||
     state.isCanvasTextureModalOpen ||
+    state.isClipStudioImportOpen ||
     state.isResizeCanvasModalOpen ||
     state.isSettingsModalOpen ||
     state.isSearchCommandsOpen ||

@@ -1248,6 +1248,108 @@ fn test_gpu_screentone_all_shapes_and_textures_match_cpu_reference() {
     }
 }
 
+/// Dots that follow the paint: the darkness of the paint, its posterization, and round holes
+/// instead of dots above 50 %.
+#[test]
+fn test_gpu_tones_follow_the_paint_like_the_cpu_reference() {
+    use crate::compositor::tone_maps::{ToneEvaluator, ToneParams};
+    let _dx12_guard = crate::lock_dx12_test();
+    let Some(mut renderer) = try_headless_renderer(128, 128) else {
+        return;
+    };
+    // Bands of paint, 32 px each, and how dark they are
+    let paint = [([204u8, 204, 204, 255], 0.2f32), ([102, 102, 102, 255], 0.6), ([26, 26, 26, 255], 0.898), ([0, 0, 255, 255], 0.413)];
+    for shape in [ToneDotShape::Circle, ToneDotShape::Square, ToneDotShape::Line, ToneDotShape::Heart] {
+        for steps in [None, Some(vec![[77.0f32, 50.0], [54.0, 30.0]])] {
+            let mut meta = LayerNodeMeta::new_raster("tone", "Tone");
+            meta.tone_enabled = Some(true);
+            meta.tone_frequency = Some(25.0);
+            meta.tone_angle = Some(30.0);
+            meta.tone_dot_shape = Some(shape);
+            meta.tone_density_type = Some(ToneDensityType::Image);
+            meta.tone_white = Some(false);
+            meta.tone_posterize = steps.clone();
+            let cpu = ToneEvaluator::new(&ToneParams::from_meta(&meta), 300.0);
+            let mut doc = make_empty_doc(&format!("doc-tone-paint-{shape:?}-{}", steps.is_some()), 128, 128);
+            let grid = SparseLayerGrid::new(TileFormat::Color32Bit);
+            doc.layers.push(LayerNode { meta, grid });
+            for (i, (color, _)) in paint.iter().enumerate() {
+                fill_layer_rect(&mut doc, "tone", RectI32::new(i as i32 * 32, 0, 32, 128), *color);
+            }
+            let (w, _, rgba) = renderer
+                .render_document_flattened(&doc, None, &FlattenOptions::default())
+                .unwrap();
+            for (i, (_, dark)) in paint.iter().enumerate() {
+                let drawn = match (&steps, dark) {
+                    (None, dark) => *dark,
+                    (Some(_), dark) if *dark >= 0.77 => 0.5,
+                    (Some(_), dark) if *dark >= 0.54 => 0.3,
+                    _ => 0.0,
+                };
+                let differ = (0..32 * 128u32)
+                    .map(|n| (i as u32 * 32 + n % 32, n / 32))
+                    .filter(|&(x, y)| {
+                        (pixel_at(&rgba, w, x, y)[3] > 127) != cpu.ink(i64::from(x), i64::from(y), drawn)
+                    })
+                    .count();
+                assert!(differ < 41, "{shape:?} {steps:?} band {i}: {differ} of 4096 pixels differ");
+            }
+        }
+    }
+}
+
+/// The view shows the area of a tone between its dots, the export does not.
+#[test]
+fn test_tone_area_is_shown_in_the_view_only() {
+    use crate::compositor::ToneAreaDisplay::{All, Off, Selected};
+    let _dx12_guard = crate::lock_dx12_test();
+    let Some(mut renderer) = try_headless_renderer(128, 128) else {
+        return;
+    };
+    let mut doc = make_empty_doc("doc-tone-area", 128, 128);
+    for id in ["left", "right", "bg"] {
+        let mut meta = LayerNodeMeta::new_raster(id, id);
+        meta.tone_enabled = Some(id != "bg");
+        meta.tone_density_type = Some(ToneDensityType::Specified);
+        let grid = SparseLayerGrid::new(TileFormat::Color32Bit);
+        doc.layers.push(LayerNode { meta, grid });
+    }
+    doc.active_layer_id = Some("left".into());
+    fill_layer_rect(&mut doc, "bg", RectI32::new(0, 0, 128, 128), [255, 255, 255, 255]);
+    fill_layer_rect(&mut doc, "left", RectI32::new(0, 0, 50, 128), [0, 0, 0, 255]);
+    fill_layer_rect(&mut doc, "right", RectI32::new(78, 0, 50, 128), [0, 0, 0, 255]);
+
+    let vp = ViewportRect { x_px: 0, y_px: 0, width_px: 128, height_px: 128, dpr: 1.0 };
+    let cam = CameraState { pan_x: 64.0, pan_y: 64.0, zoom: 1.0, ..Default::default() };
+    // The same renderer throughout, so the cached layers have to follow the setting
+    for (tone_area, active, expected) in [
+        (Off, "left", [false, false]),
+        (All, "left", [true, true]),
+        (Selected, "left", [true, false]),
+        (Selected, "right", [false, true]),
+        (Selected, "bg", [false, false]),
+        (Off, "bg", [false, false]),
+    ] {
+        doc.active_layer_id = Some(active.into());
+        let display = CompositorDisplayConfig { tone_area, show_pixel_grid: false, ..Default::default() };
+        renderer.render_document_frame(&doc, None, &display, &vp, &cam, &[], false, false, &CursorConfig::default(), None, true);
+        let (w, _, rgba) = renderer.readback_headless_rgba8().unwrap();
+        let count = |x0: u32, wanted: [u8; 3]| {
+            (0..40 * 100u32)
+                .filter(|n| pixel_at(&rgba, w, x0 + n % 40, 10 + n / 40)[..3] == wanted)
+                .count()
+        };
+        for (x0, is_shown) in [5, 83].into_iter().zip(expected) {
+            let (blue, white, black) =
+                (count(x0, [160, 208, 255]), count(x0, [255; 3]), count(x0, [0; 3]));
+            assert!((1400..1800).contains(&black), "{tone_area:?} {active} {x0}: {black} black");
+            let (gaps, none) = if is_shown { (blue, white) } else { (white, blue) };
+            assert_eq!((gaps + black, none), (4000, 0), "{tone_area:?} {active} {x0}");
+        }
+        assert_eq!(count(54, [255; 3]).min(1), 1);
+    }
+}
+
 /// White between the dots hides the layers below as far as the paint of the layer is opaque.
 #[test]
 fn test_tone_white_covers_the_layers_below() {

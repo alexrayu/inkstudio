@@ -9,8 +9,11 @@
 //! 4. Areas crossed by the trail are selected. Small cells cut out by hatching join them.
 //! 5. The fill also goes under hatching and texture lines inside the selected areas, but stops
 //!    `area_scale` px into the outline. Ink that the fill would hide is kept.
+//!
+//! Steps 1 to 3 do not depend on the trail. `EasyFillCache` keeps their result, so the areas can be
+//! shown while the brush is down and the release only has to write the pixels.
 
-use crate::document::{BlendMode, Document, LayerNode};
+use crate::document::{BlendMode, Document, LayerNode, LayerNodeMeta, LayerType};
 use crate::memory::ScratchBackend;
 use crate::tiles::{parse_hex_rgba8, RectI32};
 use crate::tools::fill::{
@@ -21,7 +24,9 @@ use crate::tools::fill::{
 };
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::hash::{Hash, Hasher};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1065,9 +1070,8 @@ fn absorb_hatching(
     }
 }
 
-/// Areas that are already painted on the target layer, but in none of the colors of the selected
-/// areas.
-fn painted_in_other_colors(target: &[u8], areas: &Areas, selected: &[bool]) -> Vec<bool> {
+/// Color sums (premultiplied RGB, alpha) of every area on the target layer.
+fn area_color_sums(target: &[u8], areas: &Areas) -> Vec<[u64; 4]> {
     let mut sum = vec![[0u64; 4]; areas.count + 1];
     for (&id, p) in areas.ids.iter().zip(target.chunks_exact(4)) {
         let s = &mut sum[id as usize];
@@ -1076,6 +1080,12 @@ fn painted_in_other_colors(target: &[u8], areas: &Areas, selected: &[bool]) -> V
         }
         s[3] += u64::from(p[3]);
     }
+    sum
+}
+
+/// Areas that are already painted on the target layer, but in none of the colors of the selected
+/// areas.
+fn painted_in_other_colors(sum: &[[u64; 4]], areas: &Areas, selected: &[bool]) -> Vec<bool> {
     // None = empty or mostly empty
     let color = |id: usize| {
         let [r, g, b, a] = sum[id];
@@ -1097,252 +1107,516 @@ fn painted_in_other_colors(target: &[u8], areas: &Areas, selected: &[bool]) -> V
         .collect()
 }
 
-enum Analysis {
-    Nothing,
-    /// A crossed area leaves the window.
-    NeedsLargerWindow,
-    Coverage(Vec<u8>),
+/// How far (px) the analyzed window reaches around the trail. The last level is the whole canvas.
+const WINDOW_PADS: [i32; 2] = [256, 1024];
+const WHOLE_CANVAS: usize = WINDOW_PADS.len();
+
+/// Everything known about a window of the drawing before looking at the trail. This is nearly all
+/// of the work, so it is kept between the previews of a stroke, its commit and the next strokes.
+struct Scene {
+    key: u64,
+    rect: RectI32,
+    level: usize,
+    pm: Vec<[u8; 4]>,
+    barrier: Vec<u8>,
+    areas: Areas,
+    /// Nearest area of every pixel, lines included, and the distance to it
+    owner: Vec<u32>,
+    dist: Vec<u8>,
+    /// Mean brightness of every area
+    keys: Vec<i32>,
+    /// The lines between neighboring areas
+    borders: HashMap<(u32, u32), Border>,
+    /// Colors of the target layer, and the state of the layer they were read from
+    target_colors: Option<(u64, Vec<[u64; 4]>)>,
+    fill: Option<SceneFill>,
 }
 
-fn analyze_window(
+/// The last fill computed for a scene. Most moves of the brush do not cross a new area.
+struct SceneFill {
+    selected: Vec<bool>,
+    options: (u32, i32, bool),
+    coverage: Vec<u8>,
+    serial: u32,
+}
+
+/// Keeps the analyzed drawing between Easy Fill calls. It is checked against the document every
+/// time, so it never has to be cleared for correctness, only to free its memory.
+#[derive(Default)]
+pub struct EasyFillCache {
+    scene: Option<Scene>,
+    serial: u32,
+}
+
+impl EasyFillCache {
+    pub fn clear(&mut self) {
+        self.scene = None;
+    }
+}
+
+fn hash_layer(layer: &LayerNode, pixels: bool, hasher: &mut DefaultHasher) {
+    let meta = LayerNodeMeta {
+        thumbnail_url: None,
+        mask_thumbnail_url: None,
+        vector_strokes: None,
+        ..layer.meta.clone()
+    };
+    serde_json::to_string(&meta).ok().hash(hasher);
+    layer.grid.mask_version.hash(hasher);
+    if pixels {
+        layer.grid.layer_version.hash(hasher);
+    }
+}
+
+/// Changes with everything a scene depends on.
+fn scene_key(doc: &Document, params: &EasyFillParams, layer_id: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    (&doc.id, doc.dimensions.width, doc.dimensions.height).hash(&mut hasher);
+    (params.tolerance, params.close_gap, params.detail > 0).hash(&mut hasher);
+    std::mem::discriminant(&params.refer_mode).hash(&mut hasher);
+    // Without visible reference layers all layers are used
+    let only_reference = params.refer_mode == FillReferMode::ReferReference
+        && doc.layers.iter().any(|l| {
+            (l.meta.layer_type.has_tiles() || l.meta.layer_type == LayerType::Adjustment)
+                && doc.is_layer_effectively_visible(&l.meta.id)
+                && is_layer_or_ancestor_reference(doc, l)
+        });
+    for layer in &doc.layers {
+        let pixels = match params.refer_mode {
+            FillReferMode::ReferActive => layer.meta.id == layer_id,
+            _ => !only_reference || is_layer_or_ancestor_reference(doc, layer),
+        };
+        pixels.hash(&mut hasher);
+        hash_layer(layer, pixels, &mut hasher);
+    }
+    hasher.finish()
+}
+
+/// Bounding box of the trail without the brush size.
+fn trail_bounds(points: &[[f32; 2]]) -> RectI32 {
+    let mut min = [f32::INFINITY; 2];
+    let mut max = [f32::NEG_INFINITY; 2];
+    for p in points {
+        for k in 0..2 {
+            min[k] = min[k].min(p[k]);
+            max[k] = max[k].max(p[k]);
+        }
+    }
+    RectI32::new(
+        min[0].floor() as i32,
+        min[1].floor() as i32,
+        (max[0] - min[0]).ceil() as u32 + 1,
+        (max[1] - min[1]).ceil() as u32 + 1,
+    )
+}
+
+fn grow(r: RectI32, pad: i32) -> RectI32 {
+    RectI32::new(
+        r.x - pad,
+        r.y - pad,
+        r.width + pad as u32 * 2,
+        r.height + pad as u32 * 2,
+    )
+}
+
+impl Scene {
+    fn build(
+        doc: &Document,
+        params: &EasyFillParams,
+        layer_id: &str,
+        (key, level, rect): (u64, usize, RectI32),
+        scratch: Option<&dyn ScratchBackend>,
+    ) -> Result<Self, String> {
+        let doc_rect = RectI32::new(0, 0, doc.dimensions.width, doc.dimensions.height);
+        let (w, h) = (rect.width as usize, rect.height as usize);
+        let total = w * h;
+        let tol = i32::from(params.tolerance).max(2);
+        let pm = to_premul(&build_reference_rgba(
+            doc,
+            layer_id,
+            params.refer_mode,
+            rect,
+            scratch,
+        )?);
+        let (colors, color_count) = segment_flat_colors(&pm, w, h, tol);
+        let barrier = build_barrier(&pm, &colors, color_count, (w, h), tol);
+        let areas = build_areas(
+            &colors,
+            &barrier,
+            params.close_gap.min(40) as usize,
+            params.detail > 0,
+            rect,
+            doc_rect,
+        );
+        drop(colors);
+
+        // Nearest area of every line pixel, and the lines between neighboring areas
+        let mut owner = areas.ids.clone();
+        let dist = spread_into_barrier(&mut owner, &barrier, (w, h), MAX_LINE_DEPTH, |_| true);
+        let mut key_sum = vec![(0i64, 0i64); areas.count + 1];
+        for (&id, &p) in areas.ids.iter().zip(&pm) {
+            let k = &mut key_sum[id as usize];
+            k.0 += i64::from(brightness(p));
+            k.1 += 1;
+        }
+        let keys: Vec<i32> = key_sum.iter().map(|k| (k.0 / k.1.max(1)) as i32).collect();
+        let mut borders: HashMap<(u32, u32), Border> = HashMap::new();
+        for i in 0..total {
+            let a = owner[i];
+            if a == 0 {
+                continue;
+            }
+            let right = (i % w + 1 < w).then_some(i + 1);
+            let down = (i + w < total).then_some(i + w);
+            for n in [right, down].into_iter().flatten() {
+                let b = owner[n];
+                if b == 0 || a == b {
+                    continue;
+                }
+                let border = borders.entry((a.min(b), a.max(b))).or_default();
+                let ink = brightness(pm[i]).min(brightness(pm[n]));
+                let thickness = u32::from(dist[i]) + u32::from(dist[n]);
+                if thickness > 0 && ink < keys[a as usize].min(keys[b as usize]) - 10 {
+                    border.line += 1;
+                    border.thickness[thickness.min(63) as usize] += 1;
+                } else {
+                    border.plain += 1;
+                }
+            }
+        }
+        Ok(Self {
+            key,
+            rect,
+            level,
+            pm,
+            barrier,
+            areas,
+            owner,
+            dist,
+            keys,
+            borders,
+            target_colors: None,
+            fill: None,
+        })
+    }
+
+    /// The areas a trail fills, or None when it crosses none.
+    fn select(
+        &mut self,
+        doc: &Document,
+        params: &EasyFillParams,
+        layer_id: &str,
+        scratch: Option<&dyn ScratchBackend>,
+    ) -> Result<Option<Selected>, String> {
+        let areas = &self.areas;
+        let w = self.rect.width as usize;
+
+        // Crossed areas. The background has to be crossed by the middle of the brush, so a wide
+        // brush that peeks over the outline does not flood it.
+        let radius = params.brush_radius.clamp(0.5, 256.0);
+        let reach = grow(trail_bounds(&params.points), radius.ceil() as i32 + 1);
+        let near = reach.intersect(self.rect);
+        if near.is_empty() {
+            return Ok(None);
+        }
+        let mut trail = rasterize_trail(&params.points, radius, near);
+        let mut middle = rasterize_trail(&params.points, radius.min(1.0), near);
+        if let Some(sel) = doc.selection.as_ref().filter(|s| !s.is_empty()) {
+            for (i, &s) in sel.read_rect(near).iter().enumerate() {
+                if s == 0 {
+                    trail[i] = 0;
+                    middle[i] = 0;
+                }
+            }
+        }
+        let mut hits = vec![0u32; areas.count + 1];
+        let mut middle_hits = vec![0u32; areas.count + 1];
+        let near_w = near.width as usize;
+        for y in 0..near.height as usize {
+            let row = (y + (near.y - self.rect.y) as usize) * w + (near.x - self.rect.x) as usize;
+            for x in 0..near_w {
+                let id = areas.ids[row + x] as usize;
+                hits[id] += u32::from(trail[y * near_w + x]);
+                middle_hits[id] += u32::from(middle[y * near_w + x]);
+            }
+        }
+        // Small spots at the canvas border are cropped corners of the drawing, not the background
+        let largest_corner = pocket_size(params.close_gap.min(40) as usize);
+        let is_background = |id: usize| areas.open[id] && areas.size[id] > largest_corner;
+        let mut selected = vec![false; areas.count + 1];
+        for id in 1..=areas.count {
+            if areas.size[id] == 0 {
+                continue;
+            }
+            let parent = areas.corner_of[id] as usize;
+            let background = is_background(id) || is_background(parent);
+            if areas.band[id] && is_background(parent) {
+                // The brush slipped over the outline by a few px
+                continue;
+            }
+            if middle_hits[id] > 0 || (!background && hits[id] >= areas.size[id].min(3)) {
+                let own = if parent != 0 && !is_background(parent) {
+                    parent
+                } else {
+                    id
+                };
+                selected[own] = true;
+            }
+        }
+        for id in 1..=areas.count {
+            selected[id] |= areas.corner_of[id] != 0 && selected[areas.corner_of[id] as usize];
+        }
+        if !selected.contains(&true) {
+            return Ok(None);
+        }
+        // Small spots the artist already painted in another color stay as they are
+        let layer = doc
+            .layer(layer_id)
+            .ok_or_else(|| format!("Layer not found: {layer_id}"))?;
+        let mut hasher = DefaultHasher::new();
+        hash_layer(layer, true, &mut hasher);
+        let target_key = hasher.finish();
+        if self.target_colors.as_ref().map(|t| t.0) != Some(target_key) {
+            let refer = FillReferMode::ReferActive;
+            let target = build_reference_rgba(doc, layer_id, refer, self.rect, scratch)?;
+            self.target_colors = Some((target_key, area_color_sums(&target, areas)));
+        }
+        let colors = self.target_colors.as_ref().map_or(&[][..], |t| &t.1);
+        let own_color = painted_in_other_colors(colors, areas, &selected);
+        // Pockets that open into nothing but the selected areas and other such pockets
+        loop {
+            let mut changed = false;
+            for (&id, to) in &areas.pockets {
+                let inside = |&o: &u32| selected[o as usize] || areas.pockets.contains_key(&o);
+                if !selected[id as usize]
+                    && !own_color[id as usize]
+                    && to.iter().all(inside)
+                    && to.iter().any(|&o| selected[o as usize])
+                {
+                    selected[id as usize] = true;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        for id in 1..=areas.count {
+            selected[id] |= areas.corner_of[id] != 0 && selected[areas.corner_of[id] as usize];
+        }
+        let cut = (1..=areas.count).any(|id| selected[id] && areas.cut[id]);
+        let detail = params.detail.min(40);
+        if detail > 0 {
+            absorb_hatching(
+                &mut selected,
+                areas,
+                &self.borders,
+                &own_color,
+                largest_corner,
+                detail,
+            );
+        }
+        Ok(Some(Selected {
+            areas: selected,
+            cut,
+        }))
+    }
+
+    /// Computes the fill of the selected areas, unless it is the one from the last call.
+    fn cover(&mut self, selected: Vec<bool>, params: &EasyFillParams, serial: &mut u32) {
+        let detail = params.detail.min(40);
+        let options = (detail, params.area_scale, params.anti_alias);
+        if let Some(fill) = &self.fill {
+            if fill.selected == selected && fill.options == options {
+                return;
+            }
+        }
+        let (w, h) = (self.rect.width as usize, self.rect.height as usize);
+        let (barrier, dist, owner) = (&self.barrier, &self.dist, &self.owner);
+
+        // Thickness of the outline around the selected areas
+        let mut outline = Border::default();
+        for (&(a, b), border) in &self.borders {
+            if selected[a as usize] != selected[b as usize] && border.is_line() {
+                outline.add(border);
+            }
+        }
+        let outline = (outline.line_thickness() * 1.25 + 1.0).clamp(3.0, 60.0) as u8;
+
+        // Lines inside the selected areas are far from any other area. The outline is not: it only
+        // gets `area_scale` px of the fill.
+        let expand = params.area_scale.clamp(0, 20) as u8;
+        let under = if detail > 0 {
+            (detail / 2 + 1) as u8
+        } else {
+            0
+        };
+        let mut other = self.areas.ids.clone();
+        let other_dist = spread_into_barrier(&mut other, barrier, (w, h), under + outline, |id| {
+            !selected[id as usize]
+        });
+        drop(other);
+        let mut mask: Vec<u8> = (0..w * h)
+            .into_par_iter()
+            .map(|i| {
+                if !selected[owner[i] as usize] {
+                    return 0;
+                }
+                let d = dist[i];
+                let inside = d <= under && other_dist[i] >= d.saturating_add(outline);
+                u8::from(barrier[i] == 0 || d <= expand || inside)
+            })
+            .collect();
+        if params.area_scale < 0 {
+            let r = params.area_scale.unsigned_abs().min(20) as usize;
+            mask = erode_1d_vert(&erode_1d_horiz(&mask, w, h, r), w, h, r);
+        }
+        *serial = serial.wrapping_add(1).max(1);
+        self.fill = Some(SceneFill {
+            coverage: binary_mask_to_coverage(&mask, barrier, None, w, h, params.anti_alias),
+            selected,
+            options,
+            serial: *serial,
+        });
+    }
+
+    /// Lines drawn on the target layer or below it would disappear under the fill: keep them.
+    fn keep_own_lines(
+        &self,
+        coverage: &mut [u8],
+        doc: &Document,
+        params: &EasyFillParams,
+        layer_id: &str,
+        scratch: Option<&dyn ScratchBackend>,
+    ) -> Result<(), String> {
+        let (rect, pm) = (self.rect, &self.pm);
+        let (w, h) = (rect.width as usize, rect.height as usize);
+        let top = doc
+            .layer_index(layer_id)
+            .ok_or_else(|| format!("Layer not found: {layer_id}"))?;
+        let is_reference = |l: &LayerNode| is_layer_or_ancestor_reference(doc, l);
+        if params.refer_mode == FillReferMode::ReferReference
+            && doc.layers.iter().any(is_reference)
+            && !doc.layers[top..].iter().any(is_reference)
+        {
+            return Ok(());
+        }
+        let Some((x0, y0, x1, y1)) = used_bounds(coverage, w) else {
+            return Ok(());
+        };
+        let used = RectI32::new(
+            rect.x + x0 as i32,
+            rect.y + y0 as i32,
+            (x1 - x0 + 1) as u32,
+            (y1 - y0 + 1) as u32,
+        );
+        // Lines below a Multiply layer show through it, only its own ones can be painted over
+        let see_through = matches!(
+            doc.layers[top].meta.blend_mode,
+            BlendMode::Multiply | BlendMode::Darken | BlendMode::LinearBurn | BlendMode::ColorBurn
+        );
+        let below = to_premul(&if see_through {
+            build_reference_rgba(doc, layer_id, FillReferMode::ReferActive, used, scratch)?
+        } else {
+            composite_document_rect_rgba(doc, used, CompositeLayerFilter::UpToLayer(top), scratch)?
+        });
+        let used_w = x1 - x0 + 1;
+        coverage
+            .par_iter_mut()
+            .enumerate()
+            .filter(|(i, c)| **c > 0 && self.barrier[*i] != 0)
+            .for_each(|(i, c)| {
+                let base = self.keys[self.owner[i] as usize];
+                let ink = base - brightness(pm[i]);
+                let darkest = neighbors4(i, w, h)
+                    .map(|n| base - brightness(pm[n]))
+                    .fold(ink, i32::max);
+                let under = below[(i / w - y0) * used_w + i % w - x0];
+                // The soft rim of a line may be painted over, its body may not
+                if ink > 10
+                    && ink * 2 > darkest
+                    && diff(over_white(under), over_white(pm[i])) <= (ink / 2).min(48)
+                {
+                    *c = 0;
+                }
+            });
+        Ok(())
+    }
+}
+
+struct Selected {
+    areas: Vec<bool>,
+    /// A selected area leaves the window.
+    cut: bool,
+}
+
+/// Bounds (x0, y0, x1, y1), all inclusive, of the pixels that are not 0.
+fn used_bounds(pixels: &[u8], w: usize) -> Option<(usize, usize, usize, usize)> {
+    pixels
+        .par_chunks(w)
+        .enumerate()
+        .filter_map(|(y, row)| {
+            let x0 = row.iter().position(|&v| v != 0)?;
+            let x1 = row.iter().rposition(|&v| v != 0)?;
+            Some((x0, y, x1, y))
+        })
+        .reduce_with(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
+}
+
+/// The scene around the trail: the kept one if it still fits, or a new one.
+fn scene_for<'a>(
+    slot: &'a mut Option<Scene>,
     doc: &Document,
     params: &EasyFillParams,
     layer_id: &str,
-    rect: RectI32,
+    min_level: usize,
     scratch: Option<&dyn ScratchBackend>,
-) -> Result<Analysis, String> {
+) -> Result<&'a mut Scene, String> {
     let doc_rect = RectI32::new(0, 0, doc.dimensions.width, doc.dimensions.height);
-    let (w, h) = (rect.width as usize, rect.height as usize);
-    let total = w * h;
-    let tol = i32::from(params.tolerance).max(2);
-    let detail = params.detail.min(40);
+    let bounds = trail_bounds(&params.points);
+    let key = scene_key(doc, params, layer_id);
+    let margin = params.brush_radius.clamp(0.5, 256.0).ceil() as i32 + 32;
+    let needed = grow(bounds, margin).intersect(doc_rect);
+    let mut level = min_level.min(WHOLE_CANVAS);
+    let mut fits = false;
+    if let Some(s) = slot.as_ref().filter(|s| s.key == key) {
+        fits = s.level >= level && needed.intersect(s.rect) == needed;
+        level = level.max(s.level);
+    }
+    if !fits {
+        // Free the old one first, they are large
+        *slot = None;
+        let window = WINDOW_PADS
+            .get(level)
+            .map(|&pad| grow(bounds, pad.max(margin)).intersect(doc_rect));
+        let area = |r: RectI32| u64::from(r.width) * u64::from(r.height);
+        // Growing the window once more would cost nearly as much as the whole canvas
+        let rect = window.filter(|&r| !r.is_empty() && area(r) * 5 < area(doc_rect) * 2);
+        let place = match rect {
+            Some(rect) => (key, level, rect),
+            None => (key, WHOLE_CANVAS, doc_rect),
+        };
+        *slot = Some(Scene::build(doc, params, layer_id, place, scratch)?);
+    }
+    slot.as_mut()
+        .ok_or_else(|| "Easy Fill has no scene".to_string())
+}
 
-    let pm = to_premul(&build_reference_rgba(
-        doc,
-        layer_id,
-        params.refer_mode,
-        rect,
-        scratch,
-    )?);
-    let (colors, color_count) = segment_flat_colors(&pm, w, h, tol);
-    let barrier = build_barrier(&pm, &colors, color_count, (w, h), tol);
-    let areas = build_areas(
-        &colors,
-        &barrier,
-        params.close_gap.min(40) as usize,
-        detail > 0,
-        rect,
-        doc_rect,
-    );
-    drop(colors);
-
-    // Crossed areas. The background has to be crossed by the middle of the brush, so a wide
-    // brush that peeks over the outline does not flood it.
-    let radius = params.brush_radius.clamp(0.5, 256.0);
-    let mut trail = rasterize_trail(&params.points, radius, rect);
-    let mut middle = rasterize_trail(&params.points, radius.min(1.0), rect);
-    if let Some(sel) = doc.selection.as_ref().filter(|s| !s.is_empty()) {
-        for (i, &s) in sel.read_rect(rect).iter().enumerate() {
-            if s == 0 {
-                trail[i] = 0;
-                middle[i] = 0;
-            }
-        }
-    }
-    let mut hits = vec![0u32; areas.count + 1];
-    let mut middle_hits = vec![0u32; areas.count + 1];
-    for i in 0..total {
-        hits[areas.ids[i] as usize] += u32::from(trail[i]);
-        middle_hits[areas.ids[i] as usize] += u32::from(middle[i]);
-    }
-    // Small spots at the canvas border are cropped corners of the drawing, not the background
-    let largest_corner = pocket_size(params.close_gap.min(40) as usize);
-    let is_background = |id: usize| areas.open[id] && areas.size[id] > largest_corner;
-    let mut selected = vec![false; areas.count + 1];
-    for id in 1..=areas.count {
-        if areas.size[id] == 0 {
-            continue;
-        }
-        let parent = areas.corner_of[id] as usize;
-        let background = is_background(id) || is_background(parent);
-        if areas.band[id] && is_background(parent) {
-            // The brush slipped over the outline by a few px
-            continue;
-        }
-        if middle_hits[id] > 0 || (!background && hits[id] >= areas.size[id].min(3)) {
-            let own = if parent != 0 && !is_background(parent) {
-                parent
-            } else {
-                id
-            };
-            selected[own] = true;
-        }
-    }
-    for id in 1..=areas.count {
-        selected[id] |= areas.corner_of[id] != 0 && selected[areas.corner_of[id] as usize];
-    }
-    if !selected.contains(&true) {
-        return Ok(Analysis::Nothing);
-    }
-    // Small spots the artist already painted in another color stay as they are
-    let target = build_reference_rgba(doc, layer_id, FillReferMode::ReferActive, rect, scratch)?;
-    let own_color = painted_in_other_colors(&target, &areas, &selected);
-    drop(target);
-    // Pockets that open into nothing but the selected areas and other such pockets
-    loop {
-        let mut changed = false;
-        for (&id, to) in &areas.pockets {
-            let inside = |&o: &u32| selected[o as usize] || areas.pockets.contains_key(&o);
-            if !selected[id as usize]
-                && !own_color[id as usize]
-                && to.iter().all(inside)
-                && to.iter().any(|&o| selected[o as usize])
-            {
-                selected[id as usize] = true;
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-    for id in 1..=areas.count {
-        selected[id] |= areas.corner_of[id] != 0 && selected[areas.corner_of[id] as usize];
-    }
-    if (1..=areas.count).any(|id| selected[id] && areas.cut[id]) {
-        return Ok(Analysis::NeedsLargerWindow);
-    }
-
-    // Nearest area of every line pixel, and the lines between neighboring areas
-    let mut owner = areas.ids.clone();
-    let dist = spread_into_barrier(&mut owner, &barrier, (w, h), MAX_LINE_DEPTH, |_| true);
-    let mut key_sum = vec![(0i64, 0i64); areas.count + 1];
-    for (&id, &p) in areas.ids.iter().zip(&pm) {
-        let k = &mut key_sum[id as usize];
-        k.0 += i64::from(brightness(p));
-        k.1 += 1;
-    }
-    let keys: Vec<i32> = key_sum.iter().map(|k| (k.0 / k.1.max(1)) as i32).collect();
-    let mut borders: HashMap<(u32, u32), Border> = HashMap::new();
-    for i in 0..total {
-        let a = owner[i];
-        if a == 0 {
-            continue;
-        }
-        let right = (i % w + 1 < w).then_some(i + 1);
-        let down = (i + w < total).then_some(i + w);
-        for n in [right, down].into_iter().flatten() {
-            let b = owner[n];
-            if b == 0 || a == b {
-                continue;
-            }
-            let border = borders.entry((a.min(b), a.max(b))).or_default();
-            let ink = brightness(pm[i]).min(brightness(pm[n]));
-            let thickness = u32::from(dist[i]) + u32::from(dist[n]);
-            if thickness > 0 && ink < keys[a as usize].min(keys[b as usize]) - 10 {
-                border.line += 1;
-                border.thickness[thickness.min(63) as usize] += 1;
-            } else {
-                border.plain += 1;
-            }
-        }
-    }
-    if detail > 0 {
-        absorb_hatching(
-            &mut selected,
-            &areas,
-            &borders,
-            &own_color,
-            largest_corner,
-            detail,
-        );
-    }
-
-    // Thickness of the outline around the selected areas
-    let mut outline = Border::default();
-    for (&(a, b), border) in &borders {
-        if selected[a as usize] != selected[b as usize] && border.is_line() {
-            outline.add(border);
-        }
-    }
-    let outline = (outline.line_thickness() * 1.25 + 1.0).clamp(3.0, 60.0) as u8;
-
-    // Lines inside the selected areas are far from any other area. The outline is not: it only
-    // gets `area_scale` px of the fill.
-    let expand = params.area_scale.clamp(0, 20) as u8;
-    let under = if detail > 0 {
-        (detail / 2 + 1) as u8
-    } else {
-        0
-    };
-    let mut other = areas.ids.clone();
-    let other_dist = spread_into_barrier(&mut other, &barrier, (w, h), under + outline, |id| {
-        !selected[id as usize]
-    });
-    drop(other);
-    let mut mask: Vec<u8> = (0..total)
-        .into_par_iter()
-        .map(|i| {
-            if !selected[owner[i] as usize] {
-                return 0;
-            }
-            let d = dist[i];
-            let inside = d <= under && other_dist[i] >= d.saturating_add(outline);
-            u8::from(barrier[i] == 0 || d <= expand || inside)
-        })
-        .collect();
-    if params.area_scale < 0 {
-        let r = params.area_scale.unsigned_abs().min(20) as usize;
-        mask = erode_1d_vert(&erode_1d_horiz(&mask, w, h, r), w, h, r);
-    }
-    let mut coverage = binary_mask_to_coverage(&mask, &barrier, None, w, h, params.anti_alias);
-
-    // Lines drawn on the target layer or below it would disappear under the fill: keep them
-    let top = doc
-        .layer_index(layer_id)
-        .ok_or_else(|| format!("Layer not found: {layer_id}"))?;
-    let is_reference = |l: &LayerNode| is_layer_or_ancestor_reference(doc, l);
-    if params.refer_mode == FillReferMode::ReferReference
-        && doc.layers.iter().any(is_reference)
-        && !doc.layers[top..].iter().any(is_reference)
-    {
-        return Ok(Analysis::Coverage(coverage));
-    }
-    // Lines below a Multiply layer show through it, only its own ones can be painted over
-    let see_through = matches!(
-        doc.layers[top].meta.blend_mode,
-        BlendMode::Multiply | BlendMode::Darken | BlendMode::LinearBurn | BlendMode::ColorBurn
-    );
-    let below = to_premul(&if see_through {
-        build_reference_rgba(doc, layer_id, FillReferMode::ReferActive, rect, scratch)?
-    } else {
-        composite_document_rect_rgba(doc, rect, CompositeLayerFilter::UpToLayer(top), scratch)?
-    });
-    coverage
-        .par_iter_mut()
-        .enumerate()
-        .filter(|(i, c)| **c > 0 && barrier[*i] != 0)
-        .for_each(|(i, c)| {
-            let base = keys[owner[i] as usize];
-            let ink = base - brightness(pm[i]);
-            let darkest = neighbors4(i, w, h)
-                .map(|n| base - brightness(pm[n]))
-                .fold(ink, i32::max);
-            // The soft rim of a line may be painted over, its body may not
-            if ink > 10
-                && ink * 2 > darkest
-                && diff(over_white(below[i]), over_white(pm[i])) <= (ink / 2).min(48)
-            {
-                *c = 0;
-            }
-        });
-    Ok(Analysis::Coverage(coverage))
+fn is_off_canvas(doc: &Document, params: &EasyFillParams) -> bool {
+    let doc_rect = RectI32::new(0, 0, doc.dimensions.width, doc.dimensions.height);
+    params.points.is_empty()
+        || doc_rect.is_empty()
+        || !params.points.iter().flatten().all(|v| v.is_finite())
+        || grow(trail_bounds(&params.points), WINDOW_PADS[0])
+            .intersect(doc_rect)
+            .is_empty()
 }
 
 /// Fills every area crossed by the brush trail `params.points`, whatever is painted there.
 pub fn easy_fill_document(
     doc: &mut Document,
     params: &EasyFillParams,
+    cache: &mut EasyFillCache,
     scratch: Option<&dyn ScratchBackend>,
 ) -> Result<FillOutcome, String> {
     let layer_id = resolve_target_layer_id(doc, params.layer_id.as_deref())?;
@@ -1352,58 +1626,191 @@ pub fn easy_fill_document(
         dirty_rect: RectI32::empty(),
         filled_pixels: 0,
     };
-    let doc_rect = RectI32::new(0, 0, doc.dimensions.width, doc.dimensions.height);
-    if params.points.is_empty() || doc_rect.is_empty() {
+    if is_off_canvas(doc, params) {
         return Ok(nothing);
     }
     let fill_rgba = parse_hex_rgba8(&params.color).unwrap_or([0, 0, 0, 255]);
-    let mut min = [f32::INFINITY; 2];
-    let mut max = [f32::NEG_INFINITY; 2];
-    for p in &params.points {
-        for k in 0..2 {
-            min[k] = min[k].min(p[k]);
-            max[k] = max[k].max(p[k]);
-        }
-    }
 
     // Most strokes stay local, only a filled background needs the whole canvas
-    let mut previous = RectI32::empty();
-    for pad in [256, 1024, i32::MAX / 4] {
-        let window = if pad > 1024 {
-            doc_rect
-        } else {
-            RectI32::new(
-                min[0].floor() as i32 - pad,
-                min[1].floor() as i32 - pad,
-                ((max[0] - min[0]).ceil() as i32 + pad * 2 + 1) as u32,
-                ((max[1] - min[1]).ceil() as i32 + pad * 2 + 1) as u32,
-            )
-            .intersect(doc_rect)
-        };
-        if window.is_empty() {
+    let mut level = 0;
+    loop {
+        let scene = scene_for(&mut cache.scene, doc, params, &layer_id, level, scratch)?;
+        let Some(selected) = scene.select(doc, params, &layer_id, scratch)? else {
             return Ok(nothing);
-        }
-        if window == previous {
+        };
+        if selected.cut && scene.level < WHOLE_CANVAS {
+            level = scene.level + 1;
             continue;
         }
-        previous = window;
-        match analyze_window(doc, params, &layer_id, window, scratch)? {
-            Analysis::Nothing => return Ok(nothing),
-            Analysis::NeedsLargerWindow => {}
-            Analysis::Coverage(coverage) => {
-                return commit_fill_coverage_mask(
-                    doc,
-                    &layer_id,
-                    window,
-                    &coverage,
-                    fill_rgba,
-                    params.opacity,
-                    "fill",
-                    "Easy Fill",
-                    scratch,
-                );
+        scene.cover(selected.areas, params, &mut cache.serial);
+        let Some(fill) = &scene.fill else {
+            return Ok(nothing);
+        };
+        let mut coverage = fill.coverage.clone();
+        scene.keep_own_lines(&mut coverage, doc, params, &layer_id, scratch)?;
+        return commit_fill_coverage_mask(
+            doc,
+            &layer_id,
+            scene.rect,
+            &coverage,
+            fill_rgba,
+            params.opacity,
+            "fill",
+            "Easy Fill",
+            scratch,
+        );
+    }
+}
+
+/// Preview pixels from this value on are the contour of the filled areas.
+pub const PREVIEW_CONTOUR: u8 = 255;
+
+/// What a trail is going to fill, for showing it while the brush is still down.
+#[derive(Debug, Clone, Default)]
+pub struct EasyFillPreview {
+    /// Changes with the filled areas. 0 = nothing is filled.
+    pub serial: u32,
+    /// The areas go on outside of the analyzed window. Ask again with `grow` for the rest.
+    pub partial: bool,
+    /// Where the mask goes on the canvas
+    pub rect: RectI32,
+    pub width: u32,
+    pub height: u32,
+    /// 0 = not filled, up to 254 = how much, 255 = contour. Empty when `known_serial` is current.
+    pub mask: Vec<u8>,
+}
+
+/// How the preview is going to be shown.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EasyFillPreviewOptions {
+    /// Look further than last time, after a partial preview of the same stroke.
+    #[serde(default)]
+    pub grow: bool,
+    /// The preview the caller already has (0 = none).
+    #[serde(default)]
+    pub known_serial: u32,
+    /// Width of the contour in canvas px.
+    pub contour: f32,
+    /// The mask is scaled down to this many px per side.
+    pub max_size: u32,
+}
+
+/// The areas `easy_fill_document` would fill with the same parameters.
+pub fn easy_fill_preview(
+    doc: &Document,
+    params: &EasyFillParams,
+    options: &EasyFillPreviewOptions,
+    cache: &mut EasyFillCache,
+    scratch: Option<&dyn ScratchBackend>,
+) -> Result<EasyFillPreview, String> {
+    let layer_id = resolve_target_layer_id(doc, params.layer_id.as_deref())?;
+    if is_off_canvas(doc, params) {
+        return Ok(EasyFillPreview::default());
+    }
+    let level = match &cache.scene {
+        _ if !options.grow => 0,
+        Some(scene) => scene.level + 1,
+        None => 1,
+    };
+    let scene = scene_for(&mut cache.scene, doc, params, &layer_id, level, scratch)?;
+    let Some(selected) = scene.select(doc, params, &layer_id, scratch)? else {
+        return Ok(EasyFillPreview::default());
+    };
+    let partial = selected.cut && scene.level < WHOLE_CANVAS;
+    scene.cover(selected.areas, params, &mut cache.serial);
+    let Some(fill) = &scene.fill else {
+        return Ok(EasyFillPreview::default());
+    };
+    let mut preview = EasyFillPreview {
+        serial: fill.serial,
+        partial,
+        ..EasyFillPreview::default()
+    };
+    if fill.serial == options.known_serial {
+        return Ok(preview);
+    }
+
+    let (w, rect) = (scene.rect.width as usize, scene.rect);
+    let Some((x0, y0, x1, y1)) = used_bounds(&fill.coverage, w) else {
+        return Ok(EasyFillPreview::default());
+    };
+    let used = RectI32::new(
+        rect.x + x0 as i32,
+        rect.y + y0 as i32,
+        (x1 - x0 + 1) as u32,
+        (y1 - y0 + 1) as u32,
+    );
+    // What the commit is going to leave out
+    let selection = doc.selection.as_ref().filter(|s| !s.is_empty());
+    let selection = selection.map(|s| s.read_rect(used));
+    let layer = doc
+        .layer(&layer_id)
+        .ok_or_else(|| format!("Layer not found: {layer_id}"))?;
+    let locked = layer.meta.alpha_locked.unwrap_or(false);
+    let locked = locked
+        .then(|| layer.grid.read_rgba8_rect(used, false, scratch))
+        .transpose()?;
+
+    let step = used
+        .width
+        .max(used.height)
+        .div_ceil(options.max_size.max(16)) as usize;
+    let (uw, uh) = (used.width as usize, used.height as usize);
+    let (mw, mh) = (uw.div_ceil(step), uh.div_ceil(step));
+    let mut mask = vec![0u8; mw * mh];
+    mask.par_chunks_mut(mw).enumerate().for_each(|(my, row)| {
+        let ys = my * step..((my + 1) * step).min(uh);
+        for (mx, out) in row.iter_mut().enumerate() {
+            let xs = mx * step..((mx + 1) * step).min(uw);
+            let count = (ys.len() * xs.len()) as u32;
+            let mut sum = 0u32;
+            for y in ys.clone() {
+                for x in xs.clone() {
+                    let mut c = u32::from(fill.coverage[(y + y0) * w + x + x0]);
+                    if let Some(s) = &selection {
+                        c = c * u32::from(s[y * uw + x]) / 255;
+                    }
+                    if let Some(l) = &locked {
+                        c = c * u32::from(l[(y * uw + x) * 4 + 3]) / 255;
+                    }
+                    sum += c;
+                }
             }
+            *out = (sum / count).min(254) as u8;
+        }
+    });
+    // The contour lies inside, on the last px that get painted. The mask ends where the areas do,
+    // except at the end of the window: what goes on there has no contour.
+    let r = ((options.contour / step as f32).round() as usize).clamp(1, 24);
+    let (pw, ph) = (mw + 2, mh + 2);
+    let mut solid = vec![0u8; pw * ph];
+    let window_edge = [
+        x0 == 0 && rect.x > 0,
+        y0 == 0 && rect.y > 0,
+        x1 + 1 == w && rect.right() < doc.dimensions.width as i32,
+        y1 + 1 == rect.height as usize && rect.bottom() < doc.dimensions.height as i32,
+    ];
+    for py in 0..ph {
+        for px in 0..pw {
+            let outside = (px == 0 && !window_edge[0])
+                || (py == 0 && !window_edge[1])
+                || (px == pw - 1 && !window_edge[2])
+                || (py == ph - 1 && !window_edge[3]);
+            let (x, y) = (px.clamp(1, mw) - 1, py.clamp(1, mh) - 1);
+            solid[py * pw + px] = u8::from(!outside && mask[y * mw + x] >= 96);
         }
     }
-    Ok(nothing)
+    let inner = erode_1d_vert(&erode_1d_horiz(&solid, pw, ph, r), pw, ph, r);
+    mask.par_chunks_mut(mw).enumerate().for_each(|(y, row)| {
+        for (x, m) in row.iter_mut().enumerate() {
+            let i = (y + 1) * pw + x + 1;
+            if solid[i] != 0 && inner[i] == 0 {
+                *m = PREVIEW_CONTOUR;
+            }
+        }
+    });
+    preview.rect = RectI32::new(used.x, used.y, (mw * step) as u32, (mh * step) as u32);
+    (preview.width, preview.height, preview.mask) = (mw as u32, mh as u32, mask);
+    Ok(preview)
 }

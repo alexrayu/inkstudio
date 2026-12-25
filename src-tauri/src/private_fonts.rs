@@ -364,6 +364,21 @@ pub fn add(
     Ok(font)
 }
 
+/// Whether opening a path can reach a server. On Windows only drive letters are safe: a server has
+/// many spellings, such as `/\server` or `\\?\GLOBALROOT\Device\Mup`.
+pub fn is_network_path(path: &Path) -> bool {
+    #[cfg(windows)]
+    if path.has_root() {
+        use std::path::{Component, Prefix};
+        return !matches!(
+            path.components().next(),
+            Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+        );
+    }
+    let text = path.to_string_lossy().replace('/', r"\").to_ascii_uppercase();
+    text.starts_with(r"\\") && !text.starts_with(r"\\?\") || text.starts_with(r"\\?\UNC\")
+}
+
 /// Adds a font by its path. Network paths are refused: only opening one can hand the user's
 /// login to a server.
 pub fn add_path(
@@ -371,10 +386,7 @@ pub fn add_path(
     path: &Path,
     installed: impl FnOnce() -> Vec<String>,
 ) -> Result<PrivateFont, &'static str> {
-    let text = path.to_string_lossy();
-    let plain = text.strip_prefix(r"\\?\").unwrap_or(&text);
-    let is_network = plain.starts_with(r"\\") || plain.starts_with("//") || plain.starts_with(r"UNC\");
-    if is_network || !path.is_absolute() {
+    if is_network_path(path) || !path.is_absolute() {
         return Err(UNREADABLE);
     }
     let extension = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
@@ -680,7 +692,14 @@ mod tests {
         for path in [&folder, &tmp.0.join("missing.ttf"), Path::new("Some.TTF")] {
             assert_eq!(add_path(&dir, path, none), Err(UNREADABLE));
         }
-        for path in [r"\\server\share\a.ttf", r"\\?\UNC\server\share\a.ttf", "//server/share/a.ttf"] {
+        for path in [
+            r"\\server\share\a.ttf",
+            r"\\?\UNC\server\share\a.ttf",
+            r"\\?\unc\server\share\a.ttf",
+            r"/\server\share\a.ttf",
+            "//server/share/a.ttf",
+        ] {
+            assert!(is_network_path(Path::new(path)));
             assert_eq!(add_path(&dir, Path::new(path), none), Err(UNREADABLE));
         }
         let large = std::fs::File::create(tmp.0.join("large.otf")).unwrap();

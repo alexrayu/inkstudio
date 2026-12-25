@@ -1,4 +1,5 @@
 pub mod clip_parser;
+mod csp_import;
 mod dcomp_host;
 mod deep_link;
 mod doc_wire;
@@ -17,6 +18,7 @@ mod native_docs;
 mod native_engine;
 mod native_tools;
 mod os_hotkeys;
+mod page_canvas;
 mod private_fonts;
 mod project;
 mod prores;
@@ -831,6 +833,34 @@ async fn project_set_layout(
     layout: project::PageLayout,
 ) -> Result<project::ProjectSnapshot, String> {
     run_project_op(&app, &path, move |p| project::set_layout(p, layout)).await
+}
+
+#[tauri::command]
+async fn project_set_settings(
+    app: tauri::AppHandle,
+    path: String,
+    layout: project::PageLayout,
+    page: project::PageSpec,
+) -> Result<project::ProjectSnapshot, String> {
+    run_project_op(&app, &path, move |p| project::set_settings(p, layout, page)).await
+}
+
+#[tauri::command]
+async fn project_combine_pages(
+    app: tauri::AppHandle,
+    path: String,
+    first_id: String,
+) -> Result<project::ProjectSnapshot, String> {
+    run_project_op(&app, &path, move |p| project::combine_pages(p, &first_id)).await
+}
+
+#[tauri::command]
+async fn project_split_spread(
+    app: tauri::AppHandle,
+    path: String,
+    id: String,
+) -> Result<project::ProjectSnapshot, String> {
+    run_project_op(&app, &path, move |p| project::split_spread(p, &id)).await
 }
 
 #[tauri::command]
@@ -2669,6 +2699,7 @@ async fn native_engine_resize_canvas(
     bg_hex: Option<String>,
     record_history: Option<bool>,
     document_state_delta: Option<serde_json::Value>,
+    contents: Option<Vec<ink_engine::history::ResizedContent>>,
 ) -> Result<ink_engine::DocumentMetaSnapshot, String> {
     let rec = record_history.unwrap_or(true);
     let doc_id_emit = doc_id.clone();
@@ -2682,6 +2713,7 @@ async fn native_engine_resize_canvas(
             bg_hex.as_deref().unwrap_or("#ffffff"),
             rec,
             document_state_delta,
+            contents.unwrap_or_default(),
         )
     })
     .await
@@ -3708,6 +3740,9 @@ pub fn run() {
             project_create,
             project_open,
             project_set_layout,
+            project_set_settings,
+            project_combine_pages,
+            project_split_spread,
             project_add_pages,
             project_duplicate_pages,
             project_remove_pages,
@@ -3739,6 +3774,9 @@ pub fn run() {
             native_save_file_with_dialog,
             parse_sut_sqlite,
             parse_sutg_sqlite,
+            csp_import::csp_import_scan,
+            csp_import::csp_import_read_file,
+            csp_import::csp_import_read_group,
             native_flate_compress,
             native_flate_decompress,
             tablet_start_input,
@@ -3859,6 +3897,7 @@ pub fn run() {
             native_tools::native_enclose_fill_doc,
             native_tools::native_paint_unfilled_doc,
             native_tools::native_easy_fill_doc,
+            native_tools::native_easy_fill_preview,
             native_tools::native_pick_color,
             native_tools::native_transform_begin,
             native_tools::native_transform_update,

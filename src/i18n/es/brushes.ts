@@ -960,7 +960,6 @@ export const ES_BRUSHES: TranslationDictionary = {
   'Sub Tool Shortcut': 'Atajo de subherramienta',
   'Sub Tool options for {name} (move group, shortcut, export)':
     'Opciones de subherramienta para {name} (mover de grupo, atajo, exportar)',
-  '+ Group': '+ Grupo',
   '+ Add Sub Tools': '+ Añadir subherramientas',
   '+ Create New Group': '+ Crear grupo nuevo',
   'New Group': 'Grupo nuevo',
@@ -982,6 +981,22 @@ export const ES_BRUSHES: TranslationDictionary = {
     'Su 1 subherramienta volverá sin riesgo a su sección original.',
   'Its {count} sub tools will safely return to their default sections.':
     'Sus {count} subherramientas volverán sin riesgo a sus secciones originales.',
+  'Delete Group and Brushes':
+    'Eliminar grupo y pinceles',
+  'Delete group "{name}" together with its brushes ({count})?':
+    '¿Eliminar el grupo “{name}” junto con sus pinceles ({count})?',
+  'This permanently removes the brushes from your library and cannot be undone. Default brushes return to their sections.':
+    'Los pinceles se quitarán de forma permanente de la biblioteca y no se podrá deshacer. Los pinceles predeterminados vuelven a sus secciones.',
+  'Its brushes are kept, and imported ones move to "Imported". To remove them too, use "Delete Group and Brushes".':
+    'Sus pinceles se conservan y los importados pasan a “Importados”. Para quitarlos también, usa “Eliminar grupo y pinceles”.',
+  'Delete All Imported Brushes':
+    'Eliminar todos los pinceles importados',
+  'Delete all brushes in "Imported" ({count})?':
+    '¿Eliminar todos los pinceles de “Importados” ({count})?',
+  'This permanently removes them from your library and cannot be undone. Brushes in other groups are not affected.':
+    'Se quitarán de forma permanente de la biblioteca y no se podrá deshacer. Los pinceles de otros grupos no se ven afectados.',
+  'Deleted brushes: {count}':
+    'Pinceles eliminados: {count}',
   'Cancel creating group': 'Cancelar la creación del grupo',
   'Group Shortcut': 'Atajo del grupo',
   'Group Tag Color': 'Color de etiqueta del grupo',
@@ -1603,10 +1618,13 @@ export const ES_BRUSHES: TranslationDictionary = {
   Lasso: 'Lazo',
   Wand: 'Varita',
   Erase: 'Borrar',
+  'Selection Mode': 'Modo de selección',
+  'New selection': 'Nueva selección',
+  'Add to selection': 'Añadir a la selección',
+  'Subtract from selection': 'Restar de la selección',
+  'Intersect with selection': 'Intersecar con la selección',
   Contiguous: 'Contiguo',
   'Wand Refer Mode': 'Modo de referencia de la varita',
-  'Refer: All': 'Referir: todo',
-  'Refer: Active': 'Referir: capa activa',
   Ref: 'Ref',
   'Cut Selection (Ctrl+X)': 'Cortar la selección (Ctrl+X)',
   'Copy Selection (Ctrl+C)': 'Copiar la selección (Ctrl+C)',
@@ -1615,7 +1633,6 @@ export const ES_BRUSHES: TranslationDictionary = {
     'Mover la selección a una capa nueva (Ctrl+Shift+J)',
   'Move to New Layer': 'Mover a una capa nueva',
   'Delete Selected Section (Del)': 'Borrar el contenido de la selección (Supr)',
-  'Delete Section': 'Eliminar la selección',
   'Delete Outside Selected Section': 'Borrar fuera de la selección',
   'Delete Outside': 'Eliminar lo de fuera',
   'Invert Selection': 'Invertir la selección',
@@ -1976,6 +1993,7 @@ export const ES_BRUSHES: TranslationDictionary = {
   'Delete tip {name}': 'Eliminar la punta {name}',
   'Rename tip {name}': 'Cambiar el nombre de la punta {name}',
   'selection::Expand': 'Expandir',
+  'selection::Contract': 'Contraer',
   'Import an image as a tip': 'Importar una imagen como punta',
   'Capture from Canvas': 'Capturar del lienzo',
   'Drag a box over your canvas and use it as the tip': 'Arrastra un recuadro sobre el lienzo y úsalo como punta',

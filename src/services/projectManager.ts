@@ -11,7 +11,13 @@ import {
   useProjectStore,
 } from '../stores/useProjectStore';
 import type { DocumentTab } from '../types/editor';
-import type { ComicProject, NewProjectOptions, ProjectLayout } from '../types/project';
+import type {
+  ComicProject,
+  NewProjectOptions,
+  ProjectLayout,
+  ProjectPage,
+  ProjectPageSpec,
+} from '../types/project';
 import { getRememberedSaveDir, rememberSaveDir } from '../utils/fileSaveDialog';
 import { findOpenDocumentBySourcePath, normalizePathForComparison } from '../utils/osFileOpen';
 import { saveRecentDocument } from '../utils/recentDocumentsManager';
@@ -109,6 +115,58 @@ function applySnapshot(project: ComicProject): void {
     project,
     project.pages.filter((p) => !p.missing && !previews[p.id]).map((p) => p.id)
   );
+}
+
+/**
+ * Runs an operation that writes new files for pages. Their tabs are saved before it and opened
+ * again with the new files after it.
+ */
+async function rewritePages(
+  errorTitle: string,
+  affected: (project: ComicProject) => string[],
+  op: (project: ComicProject) => Promise<ComicProject>
+): Promise<boolean> {
+  let isDone = false;
+  let reopen: string[] = [];
+  const ok = await run(errorTitle, async () => {
+    const project = requireProject();
+    const tabs = affected(project).flatMap((id) => {
+      const doc = findPageDocument(project, id);
+      return doc ? [{ id, doc }] : [];
+    });
+    for (const { doc } of tabs) {
+      if (doc.isDirty && (await host?.saveDocument(doc.id)) !== 'saved') return;
+    }
+    uiStoreActions.setLoading(true, t('Updating pages...'));
+    try {
+      const { activeDocumentId } = useDocumentStore.getState();
+      const next = await op(project);
+      const pathOf = new Map(next.pages.map((p) => [p.id, p.path]));
+      const changed = tabs.filter(
+        ({ id }) => pathOf.get(id) !== project.pages.find((p) => p.id === id)?.path
+      );
+      // The files of these tabs have moved. The one being edited is opened last, so it is in front.
+      changed.sort((a, b) => Number(a.doc.id === activeDocumentId) - Number(b.doc.id === activeDocumentId));
+      const known = new Set(project.pages.map((p) => p.id));
+      reopen = changed.flatMap(({ id }) => pathOf.get(id) ?? []);
+      if (changed.some(({ id }) => !pathOf.has(id))) {
+        reopen.push(...next.pages.filter((p) => !known.has(p.id)).slice(0, 1).map((p) => p.path));
+      }
+      changed.forEach(({ doc }) => host?.forceCloseDocument(doc.id));
+      applySnapshot(next);
+      refreshPreviews(
+        next,
+        next.pages
+          .filter((p) => known.has(p.id) && p.path !== project.pages.find((o) => o.id === p.id)?.path)
+          .map((p) => p.id)
+      );
+      isDone = true;
+    } finally {
+      uiStoreActions.setLoading(false, '');
+    }
+  });
+  if (reopen.length > 0) await host?.openFilePaths(reopen);
+  return ok && isDone;
 }
 
 async function showProject(project: ComicProject): Promise<void> {
@@ -301,5 +359,52 @@ export const projectManager = {
       const { path } = requireProject();
       applySnapshot(await call<ComicProject>('project_set_layout', { path, layout }));
     });
+  },
+
+  /** Changes paper size, print guides and layout, also of the pages that exist already. */
+  setSettings(layout: ProjectLayout, page: ProjectPageSpec): Promise<boolean> {
+    return rewritePages(
+      t('Could Not Change Project Settings'),
+      (project) => project.pages.map((p) => p.id),
+      ({ path }) => call<ComicProject>('project_set_settings', { path, layout, page })
+    );
+  },
+
+  /** Joins two facing pages into one canvas. */
+  async combinePages(pair: readonly [ProjectPage, ProjectPage]): Promise<boolean> {
+    const confirmed = await uiStoreActions.confirmDialog({
+      variant: 'confirm',
+      title: t('Combine Pages'),
+      message: t('Combine the two facing pages into one canvas?'),
+      detail: t(
+        'Each page keeps its layers in a folder, and you can split the spread again. The two old files move to the "removed" folder of the project.'
+      ),
+      confirmLabel: t('Combine'),
+    });
+    if (!confirmed) return false;
+    return rewritePages(
+      t('Could Not Combine Pages'),
+      () => pair.map((p) => p.id),
+      ({ path }) => call<ComicProject>('project_combine_pages', { path, firstId: pair[0].id })
+    );
+  },
+
+  /** Cuts a spread into its two pages. */
+  async splitSpread(id: string): Promise<boolean> {
+    const confirmed = await uiStoreActions.confirmDialog({
+      variant: 'confirm',
+      title: t('Split Spread'),
+      message: t('Split the spread into two pages?'),
+      detail: t(
+        'Everything is cut at the fold. The file of the spread moves to the "removed" folder of the project.'
+      ),
+      confirmLabel: t('Split'),
+    });
+    if (!confirmed) return false;
+    return rewritePages(
+      t('Could Not Split Spread'),
+      () => [id],
+      ({ path }) => call<ComicProject>('project_split_spread', { path, id })
+    );
   },
 };

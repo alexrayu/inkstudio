@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ProjectLayout, ProjectPage } from '../../types/project';
-import { arrangePages, movePages } from '../projectLayout';
+import { arrangePages, findFacingPair, movePages, pageNumber } from '../projectLayout';
 import { guidesFitPaper, mmToWholePixels, PROJECT_PRESETS } from '../projectPresets';
 import { findPageIndexOfDocument } from '../../stores/useProjectStore';
 import { MAX_CANVAS_DIM } from '../canvasResizeCrop';
@@ -40,6 +40,41 @@ describe('arrangePages', () => {
   it('lists single pages one per row', () => {
     expect(rows(2, { facing: false, binding: 'right', startSide: 'left' })).toEqual([[1, 0], [2, 0]]);
     expect(rows(0, { facing: true, binding: 'left', startSide: 'right' })).toEqual([]);
+  });
+});
+
+describe('spreads', () => {
+  const manga: ProjectLayout = { facing: true, binding: 'right', startSide: 'left' };
+  const withSpreads = (count: number, ...spreads: number[]) =>
+    pages(count).map((p, i) => (spreads.includes(i + 1) ? { ...p, spread: true } : p));
+  const shape = (list: ProjectPage[]) =>
+    arrangePages(list, manga).map((r) => [r.left?.page.id ?? '', r.right?.page.id ?? '']);
+
+  it('gives a spread a row of its own and goes on with a full pair', () => {
+    expect(shape(withSpreads(4, 2))).toEqual([['p1', ''], ['p2', ''], ['p4', 'p3']]);
+  });
+
+  it('leaves the other side empty when a spread follows half a pair', () => {
+    expect(shape(withSpreads(4, 3))).toEqual([['p1', ''], ['', 'p2'], ['p3', ''], ['', 'p4']]);
+    expect(shape(withSpreads(2, 1))).toEqual([['p1', ''], ['', 'p2']]);
+  });
+
+  it('counts a spread as two pages', () => {
+    const list = withSpreads(4, 2);
+    expect(list.map((_, i) => pageNumber(list, i))).toEqual(['1', '2-3', '4', '5']);
+  });
+
+  it('finds the facing pages of a selection in reading order', () => {
+    const list = withSpreads(5, 4);
+    const pair = (...ids: string[]) => findFacingPair(list, manga, ids)?.map((p) => p.id) ?? null;
+    expect(pair('p2')).toEqual(['p2', 'p3']);
+    expect(pair('p3', 'p2')).toEqual(['p2', 'p3']);
+    expect(pair('p1')).toBeNull();
+    expect(pair('p1', 'p2')).toBeNull();
+    expect(pair('p4')).toBeNull();
+    expect(pair()).toBeNull();
+    list[2].missing = true;
+    expect(pair('p2')).toBeNull();
   });
 });
 

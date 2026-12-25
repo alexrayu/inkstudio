@@ -650,6 +650,7 @@ export interface CspBrush {
   impasto?: ImpastoSettings;
   importWarnings?: string[]; // Non-fatal diagnostics (e.g., missing external CSP CatalogPath materials)
   importedAt: number;
+  importSource?: string; // Which Clip Studio tool this brush was imported from (see `importSourceOf`)
 }
 
 export interface BrushSettings {
@@ -1089,6 +1090,8 @@ export interface FrameSettings {
   gutterVerticalMm?: number;
   gutterHorizontalMm?: number;
 }
+
+export type SelectionCombineMode = 'replace' | 'add' | 'subtract' | 'intersect';
 
 export interface WandSettings {
   tolerance: number; // 0 - 255
@@ -1588,6 +1591,9 @@ export type ToneDotShape =
   | 'spades'
   | 'texture';
 
+/** Where the density of a tone comes from: a fixed number or the paint of the layer. */
+export type ToneDensityType = 'specified' | 'image';
+
 /** Editable screentone parameters of a layer beyond on/off (used by the tone settings UI). */
 export type ToneLayerSettings = Pick<
   LayerItem,
@@ -1606,7 +1612,11 @@ export type ToneLayerSettings = Pick<
   | 'toneTextureInvert'
   | 'toneReflectOpacity'
   | 'toneWhite'
+  | 'tonePosterize'
 >;
+
+/** `[from, drawn]` in percent: paint at least `from` dark is drawn with a density of `drawn`. */
+export type TonePosterizeStep = [from: number, drawn: number];
 
 export type LayerColorLabel =
   | 'none'
@@ -1649,11 +1659,11 @@ export interface LayerItem {
   // Screentone (CSP Tone Effect)
   isToneLayer?: boolean; // True for dedicated screentone fill layers with flat editable density; false/undefined for regular layers whose tone adapts to image tones
   toneEnabled?: boolean;
-  toneFrequency?: number; // Lines / LPI (20 to 85, default: 60)
-  toneAngle?: number; // Angle in degrees (0 to 90, default: 45)
+  toneFrequency?: number; // Lines / LPI (5 to 85 in the panel, default: 60)
+  toneAngle?: number; // Clockwise angle in degrees (0 to 359, default: 45)
   toneDotShape?: ToneDotShape; // Default: circle
   toneDensity?: number; // Density percentage (1 to 100, default: 40; editable on dedicated tone layers)
-  toneDensityType?: 'specified' | 'image'; // 'specified' (dedicated tone layer) or 'image' (existing layer tones)
+  toneDensityType?: ToneDensityType; // 'specified' (dedicated tone layer) or 'image' (existing layer tones)
   /** Noise shape: grain size in document pixels (0.5 to 32, default 2). */
   toneNoiseSize?: number;
   /** Noise shape: clumping factor 0 (fine) to 100 (blotchy), default 30. */
@@ -1675,6 +1685,8 @@ export interface LayerItem {
   toneReflectOpacity?: boolean;
   /** White between the dots where the layer has light paint (default false). */
   toneWhite?: boolean;
+  /** CSP "Posterization", empty or missing for off. Only for the density of the image. */
+  tonePosterize?: TonePosterizeStep[];
   // Clip Studio Paint Style Layer Color (Tint Effect)
   layerColorEnabled?: boolean;
   layerColor?: string; // Primary tint color (default: '#1c73c2')
@@ -1733,7 +1745,7 @@ export function isDedicatedToneLayer(
  */
 export function resolveToneDensityType(
   layer: Pick<LayerItem, 'isToneLayer' | 'toneDensityType'> | null | undefined
-): 'specified' | 'image' {
+): ToneDensityType {
   return isDedicatedToneLayer(layer) ? 'specified' : 'image';
 }
 

@@ -21,6 +21,14 @@ import {
   isBackgroundLayerId,
   resolveLiquifyTargetLayers,
 } from '../layerManager/layerTreeOps';
+import {
+  FILL_CONTOUR_PX,
+  FILL_PREVIEW_FADE_MS,
+  FILL_PREVIEW_MAX_SIZE,
+  startEasyFillPreview,
+  type EasyFillPreviewSession,
+  type FillAreaPreview,
+} from './easyFillPreview';
 import { documentStore } from '../../utils/documentStore';
 import { LASSO_MIN_SPACING_PX } from '../../utils/selectionUtils';
 import { computeShapeGeometry, resolveShapeFillColor } from '../../utils/shapeEngine';
@@ -30,6 +38,8 @@ import {
   dispatchEyedropperLoupe,
   nativeClearToolPreview,
   nativeEasyFillDoc,
+  nativeEasyFillPreview,
+  type NativeEasyFillParams,
   nativeEncloseFillDoc,
   nativeFloodFillDoc,
   nativeLassoFillDoc,
@@ -180,6 +190,9 @@ export interface TextPlacementSession {
   y: number;
   settings: TextSettings;
   editingLayerId?: string | null;
+  documentId: string | null;
+  /** The stored text as it was opened. */
+  original?: { x: number; y: number; settings: TextSettings };
 }
 
 export interface TextDragPreview {
@@ -225,6 +238,26 @@ function resolveDragFillMode(tool: ToolType, fillSettings: FillSettings): DragFi
 const resolveFillBrushSize = (fillSettings: FillSettings): number =>
   Math.max(2, Math.min(300, fillSettings.brushSize ?? 24));
 
+function easyFillParams(
+  points: [number, number][],
+  layerId: string,
+  { fillSettings, primaryColor, isTransparentColor }: ReturnType<typeof useToolStore.getState>
+): NativeEasyFillParams {
+  return {
+    points,
+    brushRadius: resolveFillBrushSize(fillSettings) / 2,
+    color: isTransparentColor ? '#00000000' : primaryColor,
+    tolerance: fillSettings.tolerance ?? 32,
+    closeGap: fillSettings.smartCloseGap ?? 10,
+    areaScale: fillSettings.smartAreaScale ?? 1,
+    detail: fillSettings.easyFillDetail ?? 8,
+    antiAlias: fillSettings.antiAlias ?? true,
+    opacity: Math.max(0, Math.min(1, fillSettings.opacity ?? 1)),
+    referMode: mapFillReferMode(fillSettings.smartReferMode ?? 'refer-reference'),
+    layerId,
+  };
+}
+
 export interface LassoFillPreview {
   points: Point2D[];
   color: string;
@@ -247,6 +280,7 @@ export interface UseShapeAndFillToolsParams {
   isLayerEffectivelyVisible: (layer: LayerItem) => boolean;
   getEffectiveOpacity: (layer: LayerItem) => number;
   getCanvasCoords: (e: React.PointerEvent<HTMLElement> | PointerEvent) => { x: number; y: number };
+  zoomRef?: React.RefObject<number>;
   setActiveLayerId: (id: string) => void;
   upsertTextLayer: (textData: TextLayerData, editingLayerId?: string | null) => LayerItem;
   createFrameFolder: (
@@ -277,6 +311,7 @@ export interface UseShapeAndFillToolsResult {
   frameDragPreview: FrameDragPreview | null;
   shapeDragPreview: ShapeDragPreview | null;
   lassoFillPreview: LassoFillPreview | null;
+  fillAreaPreview: FillAreaPreview | null;
   openLayerForEditing: (layer: LayerItem) => boolean;
   isPipetteSamplingRef: React.MutableRefObject<boolean>;
   handleSampleColor: (
@@ -285,6 +320,7 @@ export interface UseShapeAndFillToolsResult {
     opts?: SampleColorCallOptions
   ) => void;
   handleConfirmText: () => void;
+  finishOpenText: () => LayerItem | undefined;
   handleCancelText: () => void;
   handleDeleteText: () => void;
   handleShapeFillPointerDown: (
@@ -362,6 +398,7 @@ export function useShapeAndFillTools({
   flushPendingHistoryTasks,
   isLayerEffectivelyVisible,
   getCanvasCoords,
+  zoomRef,
   setActiveLayerId,
   upsertTextLayer,
   createFrameFolder,
@@ -376,6 +413,7 @@ export function useShapeAndFillTools({
   const [frameDragPreview, setFrameDragPreview] = useState<FrameDragPreview | null>(null);
   const [shapeDragPreview, setShapeDragPreview] = useState<ShapeDragPreview | null>(null);
   const [lassoFillPreview, setLassoFillPreview] = useState<LassoFillPreview | null>(null);
+  const [fillAreaPreview, setFillAreaPreview] = useState<FillAreaPreview | null>(null);
 
   const textSessionRef = useRef<TextPlacementSession | null>(null);
   textSessionRef.current = textSession;
@@ -400,6 +438,7 @@ export function useShapeAndFillTools({
   const lassoFillPointsRef = useRef<Array<{ x: number; y: number }>>([]);
   const lassoFillLayerOpacityRef = useRef(1);
   const activeSmartFillModeRef = useRef<DragFillMode | null>(null);
+  const easyFillSessionRef = useRef<EasyFillPreviewSession | null>(null);
   const frameStartRef = useRef<{ x: number; y: number } | null>(null);
   // Unconstrained pointer position of the frame drag, so Shift can toggle without a pointer move
   const frameRawEndRef = useRef<{ x: number; y: number } | null>(null);
@@ -499,12 +538,83 @@ export function useShapeAndFillTools({
     };
   }, [isShapeDragging, pushLiveShapePreview]);
 
+  /** Starts showing what the stroke in `lassoFillPointsRef` fills, in place of the last one. */
+  const beginFillAreaPreview = useCallback(
+    (layer: LayerItem) => {
+      easyFillSessionRef.current?.stop();
+      setFillAreaPreview(null);
+      const docId = documentStore.getActiveDocumentId();
+      const ts = useToolStore.getState();
+      const look = {
+        color: ts.primaryColor,
+        opacity: lassoPreviewOpacity(ts.fillSettings.opacity, layer.opacity, ts.isTransparentColor),
+        isErase: ts.isTransparentColor,
+      };
+      const contour = FILL_CONTOUR_PX / Math.max(0.02, zoomRef?.current ?? 1);
+      let points: [number, number][] = [];
+      const session = startEasyFillPreview(
+        (options) => {
+          // Empty once the brush is lifted
+          const latest = lassoFillPointsRef.current;
+          if (latest.length > 0) points = latest.map((p) => [p.x, p.y]);
+          return nativeEasyFillPreview(
+            easyFillParams(points, layer.id, useToolStore.getState()),
+            { ...options, contour, maxSize: FILL_PREVIEW_MAX_SIZE },
+            docId
+          );
+        },
+        (area) =>
+          setFillAreaPreview((last) =>
+            area ? { ...look, ...area, phase: last?.phase ?? 'drag' } : null
+          )
+      );
+      easyFillSessionRef.current = session;
+      session.update();
+    },
+    [zoomRef]
+  );
+
+  const cancelFillAreaPreview = useCallback(() => {
+    easyFillSessionRef.current?.stop();
+    easyFillSessionRef.current = null;
+    setFillAreaPreview(null);
+  }, []);
+
+  /** Keeps the areas on screen until `fill` has painted them, so nothing blinks in between. */
+  const settleFillAreaPreview = useCallback((fill: Promise<{ modified: boolean } | null>) => {
+    const session = easyFillSessionRef.current;
+    if (!session) return;
+    session.finish();
+    setFillAreaPreview((area) => area && { ...area, phase: 'filling' });
+    // A new stroke has its own session and preview
+    const end = (update: (area: FillAreaPreview | null) => FillAreaPreview | null) => {
+      if (easyFillSessionRef.current === session) setFillAreaPreview(update);
+    };
+    void fill
+      .then(
+        (res) => res?.modified ?? false,
+        () => false
+      )
+      .then((modified) => {
+        session.stop();
+        if (!modified) {
+          end(() => null);
+          return;
+        }
+        end((area) => area && { ...area, phase: 'done' });
+        setTimeout(() => end(() => null), FILL_PREVIEW_FADE_MS);
+      });
+  }, []);
+
+  useEffect(() => () => easyFillSessionRef.current?.stop(), []);
+
   useEffect(() => {
     const cancelLassoFill = () => {
       if (lassoFillPointsRef.current.length > 0 || activeSmartFillModeRef.current !== null) {
         lassoFillPointsRef.current = [];
         activeSmartFillModeRef.current = null;
         setLassoFillPreview(null);
+        cancelFillAreaPreview();
       }
     };
     const cancelFrameDrag = () => {
@@ -557,6 +667,38 @@ export function useShapeAndFillTools({
       window.removeEventListener('keyup', onShiftChange);
     };
   }, []);
+
+  const commitTextSession = useCallback((session: TextPlacementSession | null): LayerItem | undefined => {
+    if (!session) return;
+    const persistable = extractPersistableTextStyle(session.settings);
+    toolStoreActions.updateTextSettings(persistable);
+    if (!session.settings.text.trim()) return;
+    const normalized = normalizeTextSettings(session.settings);
+    const textData: TextLayerData = {
+      ...normalized,
+      x: Math.round(session.x),
+      y: Math.round(session.y),
+    };
+    interactiveToolBridge.textsStored += 1;
+    return upsertTextLayerRef.current(textData, session.editingLayerId);
+  }, []);
+
+  /** Ends editing when the user goes on to something else. Returns the layer if a text was stored. */
+  const finishOpenText = useCallback((): LayerItem | undefined => {
+    const session = textSessionRef.current;
+    // The text belongs to the document it was opened in
+    if (!session || session.documentId !== useDocumentStore.getState().activeDocumentId) return;
+    // Now, because storing the text runs the tool listener again
+    textSessionRef.current = null;
+    setTextSession(null);
+    const { editingLayerId, original, x, y, settings } = session;
+    if (!editingLayerId) return commitTextSession(session);
+
+    if (!layersRef.current.some((l) => l.id === editingLayerId && l.type === 'text')) return;
+    // Drawing an unchanged text again could change its look: imported or transformed pixels
+    const isUnchanged = JSON.stringify(original) === JSON.stringify({ x, y, settings });
+    return isUnchanged ? undefined : commitTextSession(session);
+  }, [commitTextSession]);
 
   useEffect(() => {
     if (!textSession) interactiveToolBridge.openText = undefined;
@@ -624,12 +766,22 @@ export function useShapeAndFillTools({
         return false;
       }
       if (layer.type === 'text' && layer.textData) {
+        const open = textSessionRef.current;
+        const documentId = useDocumentStore.getState().activeDocumentId;
+        const isOpen = open?.editingLayerId === layer.id && open.documentId === documentId;
+        if (isOpen) {
+          // The editor may hold newer text than the layer
+          setActiveLayerId(layer.id);
+          return true;
+        }
+        finishOpenText();
         const td = layer.textData;
         const normalized = normalizeTextLayerForEditing(
           td,
           useToolStore.getState().textSettings.tateChuYoko
         );
-        openTextSession({ x: td.x, y: td.y, editingLayerId: layer.id, settings: normalized }, () => {
+        const original = { x: td.x, y: td.y, settings: normalized };
+        openTextSession({ ...original, editingLayerId: layer.id, documentId, original }, () => {
           setActiveLayerId(layer.id);
           toolStoreActions.updateTextSettings(extractPersistableTextStyle(normalized));
         });
@@ -637,23 +789,8 @@ export function useShapeAndFillTools({
       }
       return false;
     },
-    [openTextSession, setActiveLayerId, showToast]
+    [finishOpenText, openTextSession, setActiveLayerId, showToast]
   );
-
-  const commitTextSession = useCallback((session: TextPlacementSession | null) => {
-    if (!session) return;
-    const persistable = extractPersistableTextStyle(session.settings);
-    toolStoreActions.updateTextSettings(persistable);
-    if (!session.settings.text.trim()) return;
-    const normalized = normalizeTextSettings(session.settings);
-    const textData: TextLayerData = {
-      ...normalized,
-      x: Math.round(session.x),
-      y: Math.round(session.y),
-    };
-    upsertTextLayerRef.current(textData, session.editingLayerId);
-    interactiveToolBridge.textsStored += 1;
-  }, []);
 
   useEffect(() => {
     let prevTool = useToolStore.getState().tool;
@@ -691,17 +828,16 @@ export function useShapeAndFillTools({
           .then(() => nativeLiquifyCancel())
           .catch(() => {});
       }
-      if (prevTool !== curTool && curTool !== 'text' && curTool !== 'object') {
+      const isToolChange = prevTool !== curTool;
+      // Before the commit, which changes the store and so runs this listener again
+      prevTool = curTool;
+      if (isToolChange && curTool !== 'text' && curTool !== 'object') {
         if (textDragRef.current) {
           textDragRef.current = null;
           setTextDragPreview(null);
         }
-        if (textSessionRef.current) {
-          commitTextSession(textSessionRef.current);
-          setTextSession(null);
-        }
+        finishOpenText();
       }
-      prevTool = curTool;
 
       if (state.textSettings !== prevTextSettings) {
         prevTextSettings = state.textSettings;
@@ -753,7 +889,7 @@ export function useShapeAndFillTools({
           .catch(() => {});
       }
     };
-  }, [commitTextSession]);
+  }, [finishOpenText]);
 
   // Track live loupe visibility across BOTH pipette tool & modifier/long-press eyedropper (#24.3)
   // so stale in-flight `!commit` nativePickColor IPCs never re-open a dismissed loupe.
@@ -1232,6 +1368,7 @@ export function useShapeAndFillTools({
               ? resolveFillBrushSize(fillSettings)
               : undefined,
           });
+          if (dragMode === 'easy-fill') beginFillAreaPreview(activeLayer);
           return true;
         }
 
@@ -1306,6 +1443,7 @@ export function useShapeAndFillTools({
         if (existingSession) {
           const hadText = Boolean(existingSession.settings.text.trim());
           commitTextSession(existingSession);
+          textSessionRef.current = null;
           setTextSession(null);
           if (hitText && hitText.id !== existingSession.editingLayerId && openLayerForEditing(hitText)) {
             return true;
@@ -1480,6 +1618,7 @@ export function useShapeAndFillTools({
               mode: dragMode,
               brushSize: isBrush ? resolveFillBrushSize(ts.fillSettings) : undefined,
             });
+            if (dragMode === 'easy-fill') easyFillSessionRef.current?.update();
           });
         }
         return true;
@@ -1648,6 +1787,7 @@ export function useShapeAndFillTools({
         activeSmartFillModeRef.current = null;
         setLassoFillPreview(null);
         if (isCancel) {
+          cancelFillAreaPreview();
           return true;
         }
         if (!isBrush && pts.length < 3) {
@@ -1661,6 +1801,7 @@ export function useShapeAndFillTools({
           activeLayer.locked ||
           !isLayerEffectivelyVisible(activeLayer)
         ) {
+          cancelFillAreaPreview();
           return true;
         }
 
@@ -1670,26 +1811,14 @@ export function useShapeAndFillTools({
         const fillColor = isEraseMode ? '#00000000' : primaryColor;
         const fillOpacity = Math.max(0, Math.min(1, fillSettings.opacity ?? 1));
         const targetLayerId = activeLayerId;
-        if (!guardCollabEdit(targetLayerId)) return true;
+        if (!guardCollabEdit(targetLayerId)) {
+          cancelFillAreaPreview();
+          return true;
+        }
 
         const opPromise =
           activeMethod === 'easy-fill'
-            ? nativeEasyFillDoc(
-                {
-                  points: pts,
-                  brushRadius: resolveFillBrushSize(fillSettings) / 2,
-                  color: fillColor,
-                  tolerance: fillSettings.tolerance ?? 32,
-                  closeGap: fillSettings.smartCloseGap ?? 10,
-                  areaScale: fillSettings.smartAreaScale ?? 1,
-                  detail: fillSettings.easyFillDetail ?? 8,
-                  antiAlias: fillSettings.antiAlias ?? true,
-                  opacity: fillOpacity,
-                  referMode: mapFillReferMode(fillSettings.smartReferMode ?? 'refer-reference'),
-                  layerId: targetLayerId,
-                },
-                docId
-              )
+            ? nativeEasyFillDoc(easyFillParams(pts, targetLayerId, useToolStore.getState()), docId)
             : activeMethod === 'enclose-and-fill'
             ? nativeEncloseFillDoc(
                 {
@@ -1732,6 +1861,8 @@ export function useShapeAndFillTools({
                   },
                   docId
                 );
+
+        if (activeMethod === 'easy-fill') settleFillAreaPreview(opPromise);
 
         void opPromise
           .then((res) => {
@@ -1917,6 +2048,7 @@ export function useShapeAndFillTools({
           x: Math.round(originX),
           y: Math.round(originY),
           editingLayerId: null,
+          documentId: useDocumentStore.getState().activeDocumentId,
           settings: normalizeTextSettings({
             ...latestTextSettings,
             text: '',
@@ -1953,10 +2085,12 @@ export function useShapeAndFillTools({
     frameDragPreview,
     shapeDragPreview,
     lassoFillPreview,
+    fillAreaPreview,
     openLayerForEditing,
     isPipetteSamplingRef,
     handleSampleColor,
     handleConfirmText,
+    finishOpenText,
     handleCancelText,
     handleDeleteText,
     handleShapeFillPointerDown,

@@ -317,7 +317,8 @@ const GENERIC_FAMILY = /^(serif|sans-serif|monospace|cursive|fantasy|system-ui|u
  * installed fonts come first. They hold not every name of an installed font, so the width of a
  * text decides about the rest. Presets come with their own substitutes and never count as missing.
  */
-export function isFontFamilyMissing(fontFamily: string): boolean {
+export function isFontFamilyMissing(fontFamily: string | undefined): boolean {
+  if (!fontFamily) return false;
   const name = fontFamily.split(',')[0].trim().replace(/['"]/g, '');
   if (!name || GENERIC_FAMILY.test(name) || TEXT_FONT_PRESETS.some((p) => p.value === fontFamily)) {
     return false;

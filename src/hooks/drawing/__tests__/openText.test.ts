@@ -135,6 +135,8 @@ it('tells other code which text is open', () => {
   expect(render().textSession?.settings.bold).toBe(true);
   expect(open()).toBe(first);
   render().openLayerForEditing(layers[0]);
+  expect(open()).toBe(first);
+  render().openLayerForEditing({ ...layers[0], id: 'u' });
   expect(open()).toBeDefined();
   expect(open()).not.toBe(first);
   const { textsStored } = interactiveToolBridge;

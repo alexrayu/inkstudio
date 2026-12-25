@@ -1,3 +1,4 @@
+import { fnv1a32Bytes } from './collabDiagnostics';
 import { unzlibSync, inflateSync } from 'fflate';
 import {
   BrushDynamics,
@@ -1672,7 +1673,7 @@ export async function parseSutgExtractedData(
   const brushes: CspBrush[] = [];
   let skippedCount = 0;
   for (const entry of extracted.brushes) {
-    if (!hasCoreBrushParams(entry.variantValues)) {
+    if (entry.isBrush === false || !hasCoreBrushParams(entry.variantValues)) {
       skippedCount++;
       continue;
     }
@@ -1681,10 +1682,45 @@ export async function parseSutgExtractedData(
   return { groupName, brushes, skippedCount };
 }
 
-function hasCoreBrushParams(variantValues: Map<string, unknown>): boolean {
+export function hasCoreBrushParams(variantValues: Map<string, unknown>): boolean {
   return ['brushsize', 'brushdensity', 'brushinterval', 'brushhardness'].some((key) =>
     variantValues.has(key)
   );
+}
+
+/**
+ * `importSource` of a Clip Studio tool with a UUID; `null` without a usable one. The name in Clip
+ * Studio belongs to it, as tools made from the same default tool may share the UUID.
+ */
+export function importSourceOfNode(
+  uuid: string | null | undefined,
+  name: string | null | undefined
+): string | null {
+  return uuid && /[1-9a-f]/i.test(uuid) ? `uuid:${uuid.toLowerCase()}:${name ?? ''}` : null;
+}
+
+/**
+ * Identity of a Clip Studio tool: its UUID and name, or else a digest of its settings as stored in the file,
+ * which stays the same when a later version of the app reads more of them.
+ */
+function importSourceOf(extracted: NativeSutExtract, withMaterials: boolean): string {
+  const known = importSourceOfNode(extracted.nodeUuid, extracted.nodeName);
+  if (known) return known;
+  const digest = (bytes: Uint8Array) =>
+    `${bytes.length.toString(16)}-${fnv1a32Bytes(bytes).toString(16)}-${fnv1a32Bytes(bytes, 0x9e3779b9).toString(16)}`;
+  // Row numbers differ from file to file
+  const settings = (values: Map<string, unknown> | undefined) =>
+    [...(values ?? [])]
+      .filter(([key]) => key !== '_pw_id' && !key.endsWith('variantid'))
+      .map(([key, value]) => [key, value instanceof Uint8Array ? digest(value) : value])
+      .sort(([a], [b]) => (String(a) < String(b) ? -1 : 1));
+  const content = JSON.stringify([
+    extracted.nodeName,
+    settings(extracted.variantValues),
+    settings(extracted.dualVariantValues),
+    withMaterials ? extracted.materials.map((m) => digest(m.fileData)) : [],
+  ]);
+  return `content:${digest(new TextEncoder().encode(content))}`;
 }
 
 /**
@@ -2854,7 +2890,8 @@ export async function parseSutExtractedData(
       for (const pid of referencedPatternIds) {
         const entry = resolveMaterialRef(pid);
         if (entry) {
-          if (entry !== paperTextureEntry && !entry.isPaperTexture && !tipPngEntries.includes(entry)) {
+          // Named as a tip, so it is one, also when it is marked as paper
+          if (entry !== paperTextureEntry && !tipPngEntries.includes(entry)) {
             tipPngEntries.push(entry);
           }
         } else {
@@ -2936,7 +2973,7 @@ export async function parseSutExtractedData(
     const missingDualRefs: string[] = [];
     for (const did of dualIds) {
       const entry = resolveMaterialRef(did);
-      if (entry && entry !== paperTextureEntry && !entry.isPaperTexture) {
+      if (entry && entry !== paperTextureEntry) {
         // The list names a material several times (path and UUID): add each one once.
         if (seenDualTips.has(entry)) continue;
         seenDualTips.add(entry);
@@ -3121,6 +3158,7 @@ export async function parseSutExtractedData(
     pressureCurveGamma: 1.0,
     importWarnings: importWarnings.length > 0 ? importWarnings : undefined,
     importedAt: Date.now(),
+    importSource: importSourceOf(extracted, !options.sharedMaterials),
   };
 
   return cspBrush;

@@ -17,6 +17,7 @@ import { TonalCorrectionType } from '../utils/toolConfigs';
 import { isAdjustmentFilter, type AdjustmentFilterType } from '../utils/filterDefinitions';
 import { AnyFilterParams, AnyTonalParams } from '../hooks/useTonalAndFilterActions';
 import { useDocumentStore, useUiStore, uiStoreActions } from '../stores';
+import { useProjectStore } from '../stores/useProjectStore';
 import { useUpdaterStore } from '../stores/useUpdaterStore';
 import type { SettingsTab } from './SettingsModal';
 import type { SimpleToneSettings } from './SimpleToneModal';
@@ -40,6 +41,9 @@ const NewCanvasModal = React.lazy(() =>
 );
 const CanvasTextureModal = React.lazy(() =>
   import('./CanvasTextureModal').then((m) => ({ default: m.CanvasTextureModal }))
+);
+const ClipStudioImportModal = React.lazy(() =>
+  import('./ClipStudioImportModal').then((m) => ({ default: m.ClipStudioImportModal }))
 );
 const ResizeCanvasModal = React.lazy(() =>
   import('./ResizeCanvasModal').then((m) => ({ default: m.ResizeCanvasModal }))
@@ -262,7 +266,10 @@ export const ModalHost: React.FC<ModalHostProps> = React.memo(
     const crashedSessions = useUiStore((s) => s.crashedSessions);
     const isNewCanvasModalOpen = useUiStore((s) => s.isNewCanvasModalOpen);
     const isNewProjectModalOpen = useUiStore((s) => s.isNewProjectModalOpen);
+    const isProjectSettingsModalOpen = useUiStore((s) => s.isProjectSettingsModalOpen);
+    const project = useProjectStore((s) => s.project);
     const isCanvasTextureModalOpen = useUiStore((s) => s.isCanvasTextureModalOpen);
+    const isClipStudioImportOpen = useUiStore((s) => s.isClipStudioImportOpen);
     const isResizeCanvasModalOpen = useUiStore((s) => s.isResizeCanvasModalOpen);
     const isSettingsModalOpen = useUiStore((s) => s.isSettingsModalOpen);
     const settingsModalInitialTab = useUiStore((s) => s.settingsModalInitialTab);
@@ -334,6 +341,15 @@ export const ModalHost: React.FC<ModalHostProps> = React.memo(
           </React.Suspense>
         )}
 
+        {isProjectSettingsModalOpen && project && (
+          <React.Suspense fallback={null}>
+            <NewProjectModal
+              project={project}
+              onClose={() => uiStoreActions.setProjectSettingsModalOpen(false)}
+            />
+          </React.Suspense>
+        )}
+
         {isCanvasTextureModalOpen && (
           <React.Suspense fallback={null}>
             <CanvasTextureModal
@@ -343,6 +359,12 @@ export const ModalHost: React.FC<ModalHostProps> = React.memo(
               onApply={(next, initial) => handleApplyCanvasTexture?.(next, initial)}
               onClose={() => uiStoreActions.setCanvasTextureModalOpen(false)}
             />
+          </React.Suspense>
+        )}
+
+        {isClipStudioImportOpen && (
+          <React.Suspense fallback={null}>
+            <ClipStudioImportModal onClose={() => uiStoreActions.setClipStudioImportOpen(false)} />
           </React.Suspense>
         )}
 
@@ -478,6 +500,7 @@ export const ModalHost: React.FC<ModalHostProps> = React.memo(
               initialFrequency={activeLayer?.toneFrequency || activeDoc?.defaultFrequency || 60}
               initialDensity={activeLayer?.toneDensity || 40}
               dpi={dimensions.dpi ?? 600}
+              hasSelection={Boolean(selectionBounds)}
             />
           </React.Suspense>
         )}

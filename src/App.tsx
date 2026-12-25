@@ -870,6 +870,10 @@ export function App() {
     [layerMgr.layersRef, layerMgr.setLayers, layerMgr.setActiveLayerId]
   );
 
+  // The text tool is set up further down
+  const finishOpenTextRef = useRef<() => LayerItem | undefined>(() => undefined);
+  const finishOpenText = useCallback(() => finishOpenTextRef.current(), []);
+
   // Modular Selection & Transform Tools (mounted before useCanvasDrawing so selection is always synchronous)
   const selectionTools = useSelectionTools({
     dimensions,
@@ -879,6 +883,7 @@ export function App() {
     activeLayerId: layerMgr.activeLayerId,
     selectedLayerIds: layerMgr.selectedLayerIds,
     flushPendingHistoryTasks: stableFlushPendingHistoryTasks,
+    finishOpenText,
     updateLayerThumbnail: layerMgr.updateLayerThumbnail,
     pushHistoryStep: stablePushHistoryStep,
     onSyncNativeLayers: handleSyncNativeLayersFromSelection,
@@ -1208,6 +1213,7 @@ export function App() {
     isLayerEffectivelyVisible: layerMgr.isLayerEffectivelyVisible,
     getEffectiveOpacity: layerMgr.getEffectiveOpacity,
     getCanvasCoords,
+    zoomRef: nav.navigation.zoomRef,
     setActiveLayerId: layerMgr.setActiveLayerId,
     upsertTextLayer: layerMgr.upsertTextLayer,
     createFrameFolder: layerMgr.createFrameFolder,
@@ -1217,6 +1223,8 @@ export function App() {
     pushHistoryStep: drawing.pushHistoryStep,
     showToast,
   });
+
+  finishOpenTextRef.current = shapeFillTools.finishOpenText;
 
   // Frame tool Edit mode: reshape, move, extend, restyle and delete panels
   const frameEditTools = useFrameEditTool({
@@ -1328,12 +1336,13 @@ export function App() {
     loadDocument: layerMgr.loadDocument,
     switchDocumentSession: layerMgr.switchDocumentSession,
     resizeCanvas: layerMgr.resizeCanvas,
+    moveLayerContents: layerMgr.moveLayerContents,
     copyLayer: layerMgr.copyLayer,
     pasteLayer: layerMgr.pasteLayer,
     onDeselectAfterPaste: clearSelectionWithoutHistory,
     getSelection: getCurrentSelection,
     clearSelectionWithoutHistory,
-    flushPendingHistoryTasks: drawing.flushPendingHistoryTasks,
+    runAfterHistory: drawing.runAfterHistory,
     deleteLayer: collab.handleDeleteLayer,
     pasteLayerFromFile: layerMgr.pasteLayerFromFile,
     importImageFileAsLayer: layerMgr.importImageFileAsLayer,
@@ -2186,12 +2195,14 @@ export function App() {
             if (Boolean(existing?.toneEnabled) !== enabled) {
               layerMgr.toggleTone(id);
             }
-            if (opts?.frequency !== undefined) layerMgr.setToneFrequency(id, opts.frequency);
-            if (opts?.density !== undefined) {
-              layerMgr.setToneDensityType(id, 'specified');
-              layerMgr.setToneDensity(id, opts.density);
-            }
-            if (opts?.angle !== undefined) layerMgr.setToneAngle(id, opts.angle);
+            layerMgr.setToneSettings(id, {
+              ...(opts?.frequency !== undefined && { toneFrequency: opts.frequency }),
+              ...(opts?.density !== undefined && {
+                toneDensityType: 'specified' as const,
+                toneDensity: opts.density,
+              }),
+              ...(opts?.angle !== undefined && { toneAngle: opts.angle }),
+            });
           });
         },
         fillLayer: (id, color) => {
@@ -2866,6 +2877,7 @@ export function App() {
       shapeDragPreview: shapeFillTools.shapeDragPreview,
       quickShapePreview: drawing.quickShapePreview,
       lassoFillPreview: shapeFillTools.lassoFillPreview,
+      fillAreaPreview: shapeFillTools.fillAreaPreview,
       gradientDragPreview: gradientTools.gradientDragPreview,
       gradientMesh: gradientTools.gradientMesh,
       gradientMeshMarqueeRect: gradientTools.gradientMeshMarqueeRect,
@@ -2924,6 +2936,7 @@ export function App() {
       frameEditTools.frameEditOverlay,
       shapeFillTools.shapeDragPreview,
       shapeFillTools.lassoFillPreview,
+      shapeFillTools.fillAreaPreview,
       shapeFillTools.handleSampleColor,
       gradientTools.gradientDragPreview,
       gradientTools.gradientMesh,
@@ -3051,12 +3064,7 @@ export function App() {
       reorderLayers={handleGuardedReorderLayers}
       handleToggleReferenceLayer={handleToggleReferenceLayer}
       toggleTone={handleToggleTone}
-      setToneFrequency={layerMgr.setToneFrequency}
-      setToneAngle={layerMgr.setToneAngle}
-      setToneDotShape={layerMgr.setToneDotShape}
       setToneSettings={layerMgr.setToneSettings}
-      setToneDensity={layerMgr.setToneDensity}
-      setToneDensityType={layerMgr.setToneDensityType}
       toggleLayerColor={handleGuardedToggleLayerColor}
       setLayerColor={layerMgr.setLayerColor}
       setLayerSubColor={layerMgr.setLayerSubColor}

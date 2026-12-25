@@ -960,7 +960,6 @@ export const JA_BRUSHES: TranslationDictionary = {
   'Sub Tool Shortcut': 'サブツールショートカット',
   'Sub Tool options for {name} (move group, shortcut, export)':
     '「{name}」のサブツール設定（グループ移動・ショートカット・書き出し）',
-  '+ Group': '+ グループ',
   '+ Add Sub Tools': '+ サブツールを追加',
   '+ Create New Group': '+ 新規グループを作成',
   'New Group': '新規グループ',
@@ -982,6 +981,22 @@ export const JA_BRUSHES: TranslationDictionary = {
     '含まれる1個のサブツールは元のセクションに安全に戻されます。',
   'Its {count} sub tools will safely return to their default sections.':
     '含まれる{count}個のサブツールは元のセクションに安全に戻されます。',
+  'Delete Group and Brushes':
+    'グループとブラシを削除',
+  'Delete group "{name}" together with its brushes ({count})?':
+    'グループ「{name}」をブラシ（{count}個）ごと削除しますか？',
+  'This permanently removes the brushes from your library and cannot be undone. Default brushes return to their sections.':
+    'ブラシはライブラリから完全に削除され、元に戻せません。初期ブラシは元のセクションに戻ります。',
+  'Its brushes are kept, and imported ones move to "Imported". To remove them too, use "Delete Group and Brushes".':
+    'ブラシは削除されず、読み込んだブラシは「読み込み」に移動します。ブラシも削除するには「グループとブラシを削除」を使ってください。',
+  'Delete All Imported Brushes':
+    '読み込んだブラシをすべて削除',
+  'Delete all brushes in "Imported" ({count})?':
+    '「読み込み」のブラシ（{count}個）をすべて削除しますか？',
+  'This permanently removes them from your library and cannot be undone. Brushes in other groups are not affected.':
+    'ライブラリから完全に削除され、元に戻せません。ほかのグループのブラシには影響しません。',
+  'Deleted brushes: {count}':
+    '削除したブラシ: {count}個',
   'Cancel creating group': 'グループ作成をキャンセル',
   'Group Shortcut': 'グループショートカット',
   'Group Tag Color': 'グループタグカラー',
@@ -1602,10 +1617,13 @@ export const JA_BRUSHES: TranslationDictionary = {
   Lasso: '投げなわ',
   Wand: '自動選択',
   Erase: '消去',
+  'Selection Mode': '選択モード',
+  'New selection': '新規選択',
+  'Add to selection': '選択範囲を追加',
+  'Subtract from selection': '選択範囲から削除',
+  'Intersect with selection': '現在の選択範囲との共通部分',
   Contiguous: '隣接ピクセル',
   'Wand Refer Mode': '自動選択の参照元',
-  'Refer: All': '参照: すべて',
-  'Refer: Active': '参照: 編集層',
   Ref: '参照',
   'Cut Selection (Ctrl+X)': '選択範囲を切り取り (Ctrl+X)',
   'Copy Selection (Ctrl+C)': '選択範囲をコピー (Ctrl+C)',
@@ -1614,7 +1632,6 @@ export const JA_BRUSHES: TranslationDictionary = {
     '選択範囲を新規レイヤーへ移動 (Ctrl+Shift+J)',
   'Move to New Layer': '新規レイヤーへ移動',
   'Delete Selected Section (Del)': '選択範囲内を消去 (Del)',
-  'Delete Section': '選択部分を削除',
   'Delete Outside Selected Section': '選択範囲外を消去',
   'Delete Outside': '選択範囲外を削除',
   'Invert Selection': '選択範囲を反転',
@@ -1975,6 +1992,7 @@ export const JA_BRUSHES: TranslationDictionary = {
   'Delete tip {name}': '先端「{name}」を削除',
   'Rename tip {name}': '先端「{name}」の名前を変更',
   'selection::Expand': '拡張',
+  'selection::Contract': '縮小',
   'Import an image as a tip': '画像を先端として読み込む',
   'Capture from Canvas': 'キャンバスから取り込む',
   'Drag a box over your canvas and use it as the tip': 'キャンバス上を矩形で囲み、その部分を先端にします',
