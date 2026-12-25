@@ -20,6 +20,7 @@ import {
 } from '../../utils/nativeEngineBridge';
 import { createLayerTreeSnapshotDelta } from './layerTreeOps';
 import { LayerCanvasRegistryApi, LayerManagerContext } from './types';
+import { useLiveLayers } from './useLiveLayers';
 
 export function useLayerEffects(
   ctx: LayerManagerContext,
@@ -33,6 +34,7 @@ export function useLayerEffects(
     setLayers,
   } = ctx;
   const { updateLayerThumbnail } = canvasRegistry;
+  const { syncLiveLayers } = useLiveLayers(ctx);
 
   const toggleTone = useCallback(
     (id: string, activeSelection?: CanvasSelection | null) => {
@@ -66,17 +68,17 @@ export function useLayerEffects(
           if (shouldFillSelection) {
             await nativeSelectionFillColor({ color: '#000000', layerId: id, docId });
           }
-          await syncNativeLayers(docId, nextLayers, activeLayerIdRef.current);
+          await syncLiveLayers(docId);
           updateLayerThumbnail(id, true);
         })();
       }
     },
     [
-      activeLayerIdRef,
       activeSessionIdRef,
       defaultToneFrequencyRef,
       layersRef,
       setLayers,
+      syncLiveLayers,
       updateLayerThumbnail,
     ]
   );
@@ -169,10 +171,10 @@ export function useLayerEffects(
         if (textureId?.startsWith('user:')) {
           await ensureToneTextureRegistered(textureId);
         }
-        await syncNativeLayers(docId, layersRef.current, activeLayerIdRef.current);
+        await syncLiveLayers(docId);
       })();
     },
-    [activeLayerIdRef, activeSessionIdRef, layersRef, setLayers]
+    [activeSessionIdRef, layersRef, setLayers, syncLiveLayers]
   );
 
   const setToneDensityType = useCallback(
@@ -358,7 +360,7 @@ export function useLayerEffects(
               recordHistory: false,
             })
           )
-          .then(() => syncNativeLayers(docId, next, activeLayerIdRef.current))
+          .then(() => syncLiveLayers(docId))
           .then(() => {
             updateLayerThumbnail(id, true);
           })
@@ -373,7 +375,14 @@ export function useLayerEffects(
       );
       return { tileDeltas: [], layerTreeDelta };
     },
-    [activeLayerIdRef, activeSessionIdRef, layersRef, setLayers, updateLayerThumbnail]
+    [
+      activeLayerIdRef,
+      activeSessionIdRef,
+      layersRef,
+      setLayers,
+      syncLiveLayers,
+      updateLayerThumbnail,
+    ]
   );
 
   const convertLayer = useCallback(
@@ -420,7 +429,7 @@ export function useLayerEffects(
               docId
             );
           }
-          await syncNativeLayers(docId, next, activeLayerIdRef.current);
+          await syncLiveLayers(docId);
           updateLayerThumbnail(id, true);
         })();
       }
@@ -433,7 +442,14 @@ export function useLayerEffects(
       );
       return { tileDeltas: [], layerTreeDelta };
     },
-    [activeLayerIdRef, activeSessionIdRef, layersRef, setLayers, updateLayerThumbnail]
+    [
+      activeLayerIdRef,
+      activeSessionIdRef,
+      layersRef,
+      setLayers,
+      syncLiveLayers,
+      updateLayerThumbnail,
+    ]
   );
 
   return {

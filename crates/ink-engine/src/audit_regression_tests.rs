@@ -655,6 +655,172 @@ fn test_undo_of_a_text_edit_keeps_the_newer_text_and_name_of_others() {
     assert_eq!(text_state(&doc), theirs);
 }
 
+/// Text layer, vector layer with two strokes and a frame folder, all at 50.0 like in an imported file.
+fn doc_with_placed_content() -> Document {
+    let mut doc = doc_with_added_text_layer();
+    commit_text(&mut doc, "first", &[RectI32::new(0, 0, 32, 32)]);
+    let rect = RectI32::new(50, 50, 64, 64);
+    let data = serde_json::json!({ "text": "words", "x": 50.0, "y": 50.0 });
+    doc.commit_text_layer("t", "words".to_string(), data, &[(rect, &ink(rect))], None).unwrap();
+    let mut lines = LayerNodeMeta::new_raster("v", "Lines");
+    lines.layer_type = LayerType::Vector;
+    lines.vector_strokes = Some(serde_json::json!([{ "id": "a", "x": 50.0 }, { "id": "b", "x": 51.0 }]));
+    doc.add_layer(lines, None, false, false);
+    let mut folder = LayerNodeMeta::new_raster("f", "Frames");
+    folder.layer_type = LayerType::FrameFolder;
+    folder.comic_frames = Some(frames_at(50.0));
+    doc.add_layer(folder, None, false, false);
+    doc
+}
+
+fn frames_at(x: f32) -> Vec<crate::document::ComicFrame> {
+    serde_json::from_value(serde_json::json!([{
+        "id": "p", "layerId": "f", "polygon": [{ "x": x, "y": 50.0 }, { "x": 900.0, "y": 50.0 }, { "x": 900.0, "y": 900.0 }],
+        "borderWidth": 3.0, "gutterVertical": 10.0, "gutterHorizontal": 10.0, "clipChildren": true
+    }]))
+    .unwrap()
+}
+
+/// Extends the canvas by 512 px on the left, with the content as the app moves it.
+fn extend_to_the_left(doc: &mut Document) {
+    let contents = serde_json::from_value(serde_json::json!([
+        { "layerId": "t", "textData": { "text": "words", "x": 562, "y": 50 } },
+        { "layerId": "v", "vectorStrokes": [{ "id": "a", "x": 562 }, { "id": "b", "x": 563 }] },
+        { "layerId": "f", "comicFrames": frames_at(562.0) },
+        { "layerId": "gone", "textData": { "text": "?" } }
+    ]))
+    .unwrap();
+    let dims = CanvasDimensions { width: doc.dimensions.width + 512, ..doc.dimensions };
+    doc.resize_canvas(dims, 512, 0, false, "#ffffff", true, None, contents, None).unwrap();
+}
+
+type ContentState = (Vec<(Option<serde_json::Value>, Option<serde_json::Value>, bool)>, Vec<u8>, Vec<u8>);
+
+/// Data of all layers and the text pixels at the old and the new place.
+fn content_state(doc: &Document) -> ContentState {
+    let pixels = |x| doc.layer("t").unwrap().grid.read_rgba8_rect(RectI32::new(x, 50, 8, 8), false, None).unwrap();
+    let data = doc
+        .layers
+        .iter()
+        .map(|l| (l.meta.text_data.clone(), l.meta.vector_strokes.clone(), l.meta.comic_frames == Some(frames_at(562.0))))
+        .collect();
+    (data, pixels(50), pixels(562))
+}
+
+/// What the app does with an undo result: it sends the layers back, 50.0 as 50.
+fn sync_from_app(doc: &mut Document) {
+    fn whole(v: &mut serde_json::Value) {
+        match v {
+            serde_json::Value::Array(a) => a.iter_mut().for_each(whole),
+            serde_json::Value::Object(o) => o.values_mut().for_each(whole),
+            serde_json::Value::Number(n) if n.is_f64() => *v = (n.as_f64().unwrap() as i64).into(),
+            _ => {}
+        }
+    }
+    let mut metas: Vec<LayerNodeMeta> = doc.layers.iter().map(|l| l.meta.clone()).collect();
+    for meta in &mut metas {
+        meta.text_data.iter_mut().chain(&mut meta.vector_strokes).for_each(whole);
+    }
+    doc.sync_layers_metadata(metas, None);
+}
+
+#[test]
+fn test_canvas_resize_moves_text_strokes_and_frames_in_one_step() {
+    let mut doc = doc_with_placed_content();
+    let before = content_state(&doc);
+    let steps = doc.history.entries().len();
+    extend_to_the_left(&mut doc);
+    let after = content_state(&doc);
+    assert_eq!(doc.history.entries().len(), steps + 1);
+    assert_eq!(doc.layer("t").unwrap().meta.text_data.as_ref().unwrap()["x"], 562);
+    assert_eq!(doc.layer("v").unwrap().meta.vector_strokes.as_ref().unwrap()[1]["x"], 563);
+    assert_eq!(doc.layer("f").unwrap().meta.comic_frames, Some(frames_at(562.0)));
+    assert!(after.1.iter().all(|&b| b == 0) && after.2.iter().any(|&b| b != 0), "pixels move once");
+
+    for _ in 0..2 {
+        let change = doc.undo();
+        assert_eq!(content_state(&doc), before);
+        assert!(change.layers_changed && change.dimensions_changed);
+        assert_eq!(change.stroke_changes.len(), 1);
+        sync_from_app(&mut doc);
+        doc.redo();
+        assert_eq!(content_state(&doc), after);
+        sync_from_app(&mut doc);
+    }
+
+    // Edits on both sides of the resize go back and forth with it
+    let rect = RectI32::new(600, 50, 64, 64);
+    let data = serde_json::json!({ "text": "later", "x": 600 });
+    doc.commit_text_layer("t", "later".to_string(), data, &[(rect, &ink(rect))], None).unwrap();
+    let last = content_state(&doc);
+    for _ in 0..3 {
+        doc.undo();
+    }
+    for _ in 0..3 {
+        doc.redo();
+    }
+    assert_eq!(content_state(&doc), last);
+}
+
+#[test]
+fn test_undo_of_a_canvas_resize_ignores_the_last_bit_of_numbers() {
+    let mut doc = doc_with_placed_content();
+    let place = |x: f64| Some(serde_json::json!({ "text": "words", "x": x, "y": 50.0 }));
+    doc.layer_mut("t").unwrap().meta.text_data = place(50.1);
+    extend_to_the_left(&mut doc);
+    // Reading JSON can round to the neighbouring number, in both directions
+    for x in [562f64.next_up(), 562f64.next_down()] {
+        doc.layer_mut("t").unwrap().meta.text_data = place(x);
+        doc.undo();
+        assert_eq!(doc.layer("t").unwrap().meta.text_data, place(50.1));
+        doc.layer_mut("t").unwrap().meta.text_data = place(50.1f64.next_up());
+        doc.redo();
+        assert_eq!(doc.layer("t").unwrap().meta.text_data.as_ref().unwrap()["x"], 562);
+    }
+    // A small move is an edit
+    doc.layer_mut("t").unwrap().meta.text_data = place(562.0001);
+    doc.undo();
+    assert_eq!(doc.layer("t").unwrap().meta.text_data, place(562.0001));
+}
+
+#[test]
+fn test_undo_of_a_canvas_resize_keeps_edits_of_others() {
+    let mut doc = doc_with_placed_content();
+    extend_to_the_left(&mut doc);
+    let mut metas: Vec<LayerNodeMeta> = doc.layers.iter().map(|l| l.meta.clone()).collect();
+    let theirs = serde_json::json!({ "text": "theirs", "x": 600, "y": 50 });
+    metas.iter_mut().find(|m| m.id == "t").unwrap().text_data = Some(theirs.clone());
+    let strokes = metas.iter_mut().find(|m| m.id == "v").unwrap().vector_strokes.as_mut().unwrap();
+    strokes.as_array_mut().unwrap().push(serde_json::json!({ "id": "theirs", "x": 700 }));
+    let mut their_frames = frames_at(562.0);
+    their_frames[0].border_width = 9.0;
+    metas.iter_mut().find(|m| m.id == "f").unwrap().comic_frames = Some(their_frames.clone());
+    doc.sync_layers_metadata(metas, None);
+    let rect = RectI32::new(600, 50, 64, 64);
+    let grid = &mut doc.layer_mut("t").unwrap().grid;
+    grid.clear_raster();
+    grid.write_rgba8_rect(&ink(rect), rect, 128, None).unwrap();
+    let drawing = |doc: &Document| {
+        doc.layer("t").unwrap().grid.read_rgba8_rect(RectI32::new(0, 0, 1024, 128), false, None).unwrap()
+    };
+    let drawn = drawing(&doc);
+
+    for is_undo in [true, false, true] {
+        if is_undo {
+            assert!(doc.selective_undo(Some("local"), None).applied);
+        } else {
+            assert!(doc.selective_redo(Some("local")).applied);
+        }
+        assert_eq!(doc.layer("t").unwrap().meta.text_data, Some(theirs.clone()));
+        assert_eq!(drawing(&doc), drawn);
+        assert_eq!(doc.layer("f").unwrap().meta.comic_frames, Some(their_frames.clone()));
+        let strokes = doc.layer("v").unwrap().meta.vector_strokes.clone().unwrap();
+        let ids: Vec<_> = strokes.as_array().unwrap().iter().map(|s| s["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["a", "b", "theirs"]);
+        assert_eq!(strokes[0]["x"].as_f64(), Some(if is_undo { 50.0 } else { 562.0 }));
+    }
+}
+
 #[test]
 fn test_rasterizing_is_one_undo_step_for_this_layer_only() {
     let strokes = serde_json::json!([{ "id": "s1" }]);

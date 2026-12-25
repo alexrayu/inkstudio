@@ -383,6 +383,7 @@ fn test_cow_arc_sharing_undo_redo_coalescing_and_canvas_resize() {
         "#ffffff",
         true,
         Some(serde_json::json!({ "beforeStraightRuler": null })),
+        Vec::new(),
         None,
     )
     .unwrap();

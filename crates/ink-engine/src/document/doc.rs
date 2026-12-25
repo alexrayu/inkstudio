@@ -9,7 +9,7 @@ use crate::collab::raster_digests;
 use crate::history::{
     format_time_hms, next_history_id, unix_now_ms, AppliedHistoryChange, CanvasResizeDelta,
     HistoryEntry, HistoryItemMeta, HistoryStack, LayerTreeMutation, SelectiveUndoOutcome,
-    ContentDelta, LayerContent, StrokeListDelta,
+    ContentDelta, LayerContent, ResizedContent, ResizedContentDelta, StrokeListDelta,
 };
 use crate::io::compositor_cpu;
 use crate::io::png_codec;
@@ -74,6 +74,23 @@ impl LayerNode {
             meta,
             grid: self.grid.clone_cow(),
         }
+    }
+}
+
+/// Equal JSON, where 50.0 and 50 are the same number: the app turns one into the other. Reading
+/// a number from JSON can also change its last bit, so a tiny difference counts as equal.
+fn same_json(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    use serde_json::Value::{Array, Number, Object};
+    match (a, b) {
+        (Number(a), Number(b)) => match (a.as_f64(), b.as_f64()) {
+            (Some(a), Some(b)) => (a - b).abs() <= 1e-12 * a.abs().max(b.abs()),
+            _ => a == b,
+        },
+        (Array(a), Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_json(a, b)),
+        (Object(a), Object(b)) => {
+            a.len() == b.len() && a.iter().all(|(k, v)| b.get(k).is_some_and(|w| same_json(v, w)))
+        }
+        _ => a == b,
     }
 }
 
@@ -2106,6 +2123,18 @@ impl Document {
         true
     }
 
+    fn apply_stroke_step(
+        &mut self,
+        delta: &StrokeListDelta,
+        is_undo: bool,
+        change: &mut AppliedHistoryChange,
+    ) {
+        if self.apply_stroke_list_delta(delta, is_undo) {
+            change.changed_layer_ids.insert(delta.layer_id.clone());
+            change.stroke_changes.push(if is_undo { delta.inverse() } else { delta.clone() });
+        }
+    }
+
     /// Replaces the stroke list of a vector layer and returns the difference for the history.
     pub(crate) fn set_stroke_list(
         &mut self,
@@ -2132,6 +2161,7 @@ impl Document {
         bg_hex: &str,
         record_history: bool,
         document_state_delta: Option<serde_json::Value>,
+        contents: Vec<ResizedContent>,
         scratch: Option<&dyn ScratchBackend>,
     ) -> Result<(), String> {
         if new_dims.width == 0 || new_dims.height == 0 {
@@ -2174,6 +2204,8 @@ impl Document {
             .map(|l| (l.meta.id.clone(), l.grid.clone_cow()))
             .collect();
 
+        let contents = contents.into_iter().filter_map(|c| self.set_resized_content(c)).collect();
+
         self.dimensions = new_dims;
         self.selection = None;
         self.dirty_for_render = true;
@@ -2203,6 +2235,7 @@ impl Document {
                     after_dimensions: new_dims,
                     before_grids,
                     after_grids,
+                    contents,
                 }),
                 document_state_delta,
                 selection_delta: None,
@@ -2215,6 +2248,33 @@ impl Document {
         }
 
         Ok(())
+    }
+
+    /// Puts content at its new place. `None` when the layer is gone or no longer of that type.
+    fn set_resized_content(&mut self, content: ResizedContent) -> Option<ResizedContentDelta> {
+        let ResizedContent { layer_id, text_data, vector_strokes, comic_frames } = content;
+        let node = self.layer_mut(&layer_id)?;
+        let layer_type = node.meta.layer_type;
+        let text = text_data
+            .filter(|_| layer_type == LayerType::Text && node.meta.text_data.is_some())
+            .and_then(|after| Some((node.meta.text_data.replace(after.clone())?, after)));
+        let frames = comic_frames
+            .filter(|_| node.meta.comic_frames.is_some())
+            .and_then(|after| Some((node.meta.comic_frames.replace(after.clone())?, after)));
+        let strokes = vector_strokes
+            .filter(|_| layer_type == LayerType::Vector)
+            .and_then(|after| self.set_stroke_list(&layer_id, after));
+        (text.is_some() || frames.is_some() || strokes.is_some())
+            .then_some(ResizedContentDelta { layer_id, text, frames, strokes })
+    }
+
+    /// Whether the text layer still has the text that the resize step left, on that side of it.
+    fn has_text_of_resize(&self, delta: &ResizedContentDelta, is_undo: bool) -> bool {
+        let Some((before, after)) = &delta.text else { return false };
+        self.layer(&delta.layer_id)
+            .filter(|n| n.meta.layer_type == LayerType::Text)
+            .and_then(|n| n.meta.text_data.as_ref())
+            .is_some_and(|live| same_json(live, if is_undo { after } else { before }))
     }
 
     /// Performs linear Undo by 1 step.
@@ -2542,9 +2602,19 @@ impl Document {
             } else {
                 &cr.after_grids
             };
+            // A newer text of a collaborator stays as it is, with its drawing
+            let newer_texts: HashSet<&LayerId> = cr
+                .contents
+                .iter()
+                .filter(|c| c.text.is_some() && !self.has_text_of_resize(c, is_undo))
+                .map(|c| &c.layer_id)
+                .collect();
             for (lid, grid_snap) in grids {
                 if let Some(node) = self.layer_mut(lid) {
-                    let restored = grid_snap.clone_cow();
+                    let mut restored = grid_snap.clone_cow();
+                    if node.meta.layer_type == LayerType::Text && newer_texts.contains(lid) {
+                        restored.tiles = node.grid.tiles.clone();
+                    }
                     let coords = Self::diff_raster_coords(&node.grid, &restored);
                     let mask_changed = Self::mask_differs(&node.grid, &restored);
                     node.grid = restored;
@@ -2555,6 +2625,25 @@ impl Document {
                         change.changed_mask_layer_ids.insert(lid.clone());
                     }
                 }
+            }
+            for content in &cr.contents {
+                let is_text = self.has_text_of_resize(content, is_undo);
+                let Some(node) = self.layer_mut(&content.layer_id) else { continue };
+                if let Some((before, after)) = content.text.as_ref().filter(|_| is_text) {
+                    node.meta.text_data = Some(if is_undo { before } else { after }.clone());
+                    change.layers_changed = true;
+                }
+                if let Some((before, after)) = &content.frames {
+                    let (from, to) = if is_undo { (after, before) } else { (before, after) };
+                    if node.meta.comic_frames.as_ref() == Some(from) {
+                        node.meta.comic_frames = Some(to.clone());
+                        change.layers_changed = true;
+                    }
+                }
+                if let Some(delta) = &content.strokes {
+                    self.apply_stroke_step(delta, is_undo, &mut change);
+                }
+                change.changed_layer_ids.insert(content.layer_id.clone());
             }
             change.dimensions_changed = true;
         }
@@ -2735,10 +2824,7 @@ impl Document {
 
         // 4. Vector strokes of the layer, in step with its pixels
         if let Some(ref delta) = entry.stroke_list_delta {
-            if self.apply_stroke_list_delta(delta, is_undo) {
-                change.changed_layer_ids.insert(delta.layer_id.clone());
-                change.stroke_changes.push(if is_undo { delta.inverse() } else { delta.clone() });
-            }
+            self.apply_stroke_step(delta, is_undo, &mut change);
         }
 
         // 5. Content of the layer, in step with its pixels

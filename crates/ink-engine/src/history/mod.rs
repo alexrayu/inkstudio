@@ -6,7 +6,7 @@
 
 pub mod merge;
 
-use crate::document::types::{CanvasDimensions, LayerId, LayerNodeMeta, LayerType};
+use crate::document::types::{CanvasDimensions, ComicFrame, LayerId, LayerNodeMeta, LayerType};
 use crate::selection::SparseSelectionMask;
 use crate::tiles::{CowTileDelta, SparseLayerGrid, TileCoord, TileKind};
 use serde::{Deserialize, Serialize};
@@ -87,6 +87,26 @@ pub struct CanvasResizeDelta {
     pub after_dimensions: CanvasDimensions,
     pub before_grids: Vec<(LayerId, SparseLayerGrid)>,
     pub after_grids: Vec<(LayerId, SparseLayerGrid)>,
+    pub contents: Vec<ResizedContentDelta>,
+}
+
+/// Text, strokes and frames of a layer at their place on the resized canvas, as the app sends them.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResizedContent {
+    pub layer_id: LayerId,
+    pub text_data: Option<serde_json::Value>,
+    pub vector_strokes: Option<Vec<serde_json::Value>>,
+    pub comic_frames: Option<Vec<ComicFrame>>,
+}
+
+/// Content that a canvas resize moved, as (before, after).
+#[derive(Debug, Clone)]
+pub struct ResizedContentDelta {
+    pub layer_id: LayerId,
+    pub text: Option<(serde_json::Value, serde_json::Value)>,
+    pub frames: Option<(Vec<ComicFrame>, Vec<ComicFrame>)>,
+    pub strokes: Option<StrokeListDelta>,
 }
 
 /// Selection mask before and after a step that moves it together with its pixels.
@@ -526,7 +546,11 @@ impl HistoryStack {
             .entries
             .iter_mut()
             .rev()
-            .take_while(|e| e.content_delta.is_none() && e.tile_deltas.iter().all(|d| d.layer_id != meta.id))
+            .take_while(|e| {
+                e.content_delta.is_none()
+                    && e.canvas_resize_delta.is_none()
+                    && e.tile_deltas.iter().all(|d| d.layer_id != meta.id)
+            })
             .find_map(|e| e.layer_tree_delta.as_mut())
         else {
             return false;
@@ -574,6 +598,7 @@ impl HistoryStack {
                 }
                 if let Some(ref mut cr) = base.canvas_resize_delta {
                     cr.before_grids.clear();
+                    cr.contents.clear();
                 }
             }
         }

@@ -119,6 +119,8 @@ describe('Home screen direct file opening', () => {
     loadDocument: vi.fn(),
     switchDocumentSession: vi.fn(),
     resizeCanvas: vi.fn(),
+    moveLayerContents: vi.fn(() => []),
+    runAfterHistory: (task) => task(),
     copyLayer: vi.fn(() => null),
     pasteLayer: vi.fn(async () => ({ success: false })),
     deleteLayer: vi.fn(),
