@@ -7,7 +7,7 @@
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
@@ -364,6 +364,11 @@ pub fn add(
     Ok(font)
 }
 
+pub fn has_font_extension(path: &Path) -> bool {
+    let extension = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+    EXTENSIONS.contains(&extension.as_str())
+}
+
 /// Whether opening a path can reach a server. On Windows only drive letters are safe: a server has
 /// many spellings, such as `/\server` or `\\?\GLOBALROOT\Device\Mup`.
 pub fn is_network_path(path: &Path) -> bool {
@@ -389,8 +394,7 @@ pub fn add_path(
     if is_network_path(path) || !path.is_absolute() {
         return Err(UNREADABLE);
     }
-    let extension = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
-    if !EXTENSIONS.contains(&extension.as_str()) {
+    if !has_font_extension(path) {
         return Err(INVALID);
     }
     let meta = std::fs::symlink_metadata(path).map_err(|_| UNREADABLE)?;
@@ -402,6 +406,39 @@ pub fn add_path(
     }
     let data = std::fs::read(path).map_err(|_| UNREADABLE)?;
     add(dir, &data, installed)
+}
+
+/// What the app and the system have already, to compare the fonts of another program with it.
+pub struct KnownFonts {
+    /// Size of the added files by id.
+    stored: HashMap<String, u64>,
+    installed: HashSet<String>,
+}
+
+impl KnownFonts {
+    pub fn read(dir: &Path, installed: Vec<String>) -> Self {
+        let size = |id: &String| Some(font_path(dir, id)?.metadata().ok()?.len());
+        let stored = stored_ids(dir).into_iter().filter_map(|id| Some((id.clone(), size(&id)?))).collect();
+        Self { stored, installed: lowercase_names(installed) }
+    }
+
+    /// The families of a font file, and the error that adding it would give. `None` when it is not a usable font.
+    pub fn inspect(&self, path: &Path) -> Option<(Vec<String>, Option<&'static str>)> {
+        let mut file = std::fs::File::open(path).ok()?;
+        let size = file.metadata().ok()?.len();
+        let mut font = PrivateFont { id: String::new(), size, faces: read_faces(&mut file)? };
+        mark_installed(&mut font, &self.installed);
+        let is_stored = self.stored.values().any(|s| *s == size)
+            && std::fs::read(path).is_ok_and(|data| self.stored.contains_key(&hex::encode(Sha256::digest(data))));
+        let known = if is_stored {
+            Some(DUPLICATE)
+        } else {
+            font.faces.iter().all(|f| f.installed).then_some(INSTALLED)
+        };
+        let mut seen = HashSet::new();
+        let families = font.faces.into_iter().map(|f| f.family).filter(|f| seen.insert(f.to_lowercase())).collect();
+        Some((families, known))
+    }
 }
 
 /// The bytes of one font for `FontFace`.
@@ -420,13 +457,13 @@ pub fn remove(dir: &Path, id: &str) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    struct TempDir(PathBuf);
+    pub(crate) struct TempDir(pub(crate) PathBuf);
 
     impl TempDir {
-        fn new() -> Self {
+        pub(crate) fn new() -> Self {
             static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
             let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let dir = std::env::temp_dir().join(format!("ink-private-fonts-{}-{n}", std::process::id()));
@@ -502,8 +539,12 @@ mod tests {
         out
     }
 
-    fn simple(family: &str) -> Vec<u8> {
-        file(&[face(&[(1, ENGLISH_US, family)], 400, 0)])
+    pub(crate) fn simple(family: &str) -> Vec<u8> {
+        collection(&[family])
+    }
+
+    pub(crate) fn collection(families: &[&str]) -> Vec<u8> {
+        file(&families.iter().map(|f| face(&[(1, ENGLISH_US, f)], 400, 0)).collect::<Vec<_>>())
     }
 
     fn none() -> Vec<String> {
