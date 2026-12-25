@@ -36,7 +36,7 @@ export interface PageNumbers {
   enabled: boolean;
   /** Number of the first page of the project. */
   start: number;
-  /** First page that shows its number, counted from 1. */
+  /** First page that shows its number, counted from 1. A spread counts as two pages. */
   firstPage: number;
   fontFamily: string;
   /** Height of the digits. */
@@ -58,6 +58,8 @@ export interface NumberStamp extends Pick<PageNumbers, 'edge' | 'marginXMm' | 'm
   /** Bytes of a PNG file. */
   png: number[];
   dpi: number;
+  /** The half of a spread the number belongs to. */
+  half: PageSide | null;
   align: 'left' | 'center' | 'right';
 }
 
@@ -65,6 +67,8 @@ export interface ProjectPage {
   id: string;
   path: string;
   missing: boolean;
+  /** Two pages on one canvas. */
+  spread?: boolean;
 }
 
 export interface ComicProject {

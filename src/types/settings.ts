@@ -286,6 +286,7 @@ export interface AppSettings {
   appearance: AppearanceConfig;
   interfaceScale: number;
   showCheckerboard: boolean;
+  showCanvasShadow: boolean;
   showCursorCoordinates: boolean;
   showPressureInStatusBar: boolean;
   confirmBeforeCloseApp: boolean;
@@ -305,6 +306,10 @@ export interface AppSettings {
   usePressureByDefault: boolean;
   smoothingEnabled: boolean;
   quickShapeEnabled: boolean;
+  /** Drawing on an empty animation frame adds a cel (a new layer) for it. */
+  autoCreateAnimationCels: boolean;
+  /** New cels go into a folder with the others instead of on top of the layer list. */
+  groupAnimationCels: boolean;
   maxHistorySteps: number;
 
   // Shortcuts, Modifier Keys, Touch Gestures & Pen Pressure Calibration
@@ -359,6 +364,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   appearance: { ...DEFAULT_APPEARANCE_CONFIG },
   interfaceScale: DEFAULT_INTERFACE_SCALE,
   showCheckerboard: true,
+  showCanvasShadow: false,
   showCursorCoordinates: true,
   showPressureInStatusBar: true,
   confirmBeforeCloseApp: true,
@@ -376,6 +382,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   usePressureByDefault: true,
   smoothingEnabled: true,
   quickShapeEnabled: false,
+  autoCreateAnimationCels: true,
+  groupAnimationCels: false,
   maxHistorySteps: 50,
 
   shortcuts: {},
@@ -507,7 +515,7 @@ export function sanitizeQuickPaletteConfig(raw: unknown): QuickPaletteConfig {
   };
 }
 
-function sanitizeModifierKeys(raw: unknown): ModifierKeySettings {
+export function sanitizeModifierKeys(raw: unknown): ModifierKeySettings {
   const result: ModifierKeySettings = { ...DEFAULT_MODIFIER_KEY_SETTINGS };
   if (!raw || typeof raw !== 'object') return result;
   const obj = raw as Record<string, unknown>;
@@ -853,6 +861,8 @@ export function loadAppSettings(): AppSettings {
         defaultColorMode: validDefaultColorMode,
         defaultBgColor: validDefaultBgColor,
         quickShapeEnabled: validQuickShapeEnabled,
+        autoCreateAnimationCels: parsed.autoCreateAnimationCels !== false,
+        groupAnimationCels: parsed.groupAnimationCels === true,
         maxHistorySteps: validMaxHistorySteps,
         collabSignalingUrl: validCollabSignalingUrl,
         collabTurnUrl: validCollabTurnUrl,

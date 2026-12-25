@@ -737,6 +737,7 @@ const TOOL_TYPES_LIST: ToolType[] = [
   'select-pen',
   'select-eraser',
   'fill',
+  'easy-fill',
   'text',
   'frame',
   'liquify',
@@ -1058,6 +1059,8 @@ function sanitizeRemoteBrushSettings(raw: unknown): BrushSettings | null {
       tipImage: _dImg,
       subTips: _dSubTips,
       subTipImages: _dSubImgs,
+      paperTexture: _dPaperUrl,
+      paperTextureImage: _dPaperImg,
       ...restDual
     } = rawDualCfg;
     cleanDualCfg = restDual;

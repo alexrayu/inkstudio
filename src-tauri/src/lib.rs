@@ -1,4 +1,5 @@
 pub mod clip_parser;
+mod csp_import;
 mod dcomp_host;
 mod deep_link;
 mod doc_wire;
@@ -17,8 +18,10 @@ mod native_docs;
 mod native_engine;
 mod native_tools;
 mod os_hotkeys;
+mod page_canvas;
 mod project;
 mod project_export;
+mod prores;
 mod psd_parser;
 mod raster_journal;
 mod raster_ops;
@@ -181,8 +184,8 @@ fn legacy_sanitize_id(raw: &str) -> String {
 }
 
 const ALLOWED_DOCUMENT_EXTS: &[&str] = &[
-    "ink", "inkb", "psd", "psb", "clip", "csp", "lip", "sut", "png", "jpg", "jpeg", "webp", "bmp",
-    "gif", "svg", "avif", "ico", "tif", "tiff", "glb", "gltf", "obj", "cls", "json", "inkproj",
+    "ink", "inkb", "psd", "psb", "clip", "csp", "lip", "sut", "sutg", "png", "jpg", "jpeg", "webp",
+    "bmp", "gif", "svg", "avif", "ico", "tif", "tiff", "glb", "gltf", "obj", "cls", "json", "inkproj",
     "sora", // .sora: read-only legacy migrator
 ];
 
@@ -842,6 +845,34 @@ async fn project_set_page_numbers(
 }
 
 #[tauri::command]
+async fn project_set_settings(
+    app: tauri::AppHandle,
+    path: String,
+    layout: project::PageLayout,
+    page: project::PageSpec,
+) -> Result<project::ProjectSnapshot, String> {
+    run_project_op(&app, &path, move |p| project::set_settings(p, layout, page)).await
+}
+
+#[tauri::command]
+async fn project_combine_pages(
+    app: tauri::AppHandle,
+    path: String,
+    first_id: String,
+) -> Result<project::ProjectSnapshot, String> {
+    run_project_op(&app, &path, move |p| project::combine_pages(p, &first_id)).await
+}
+
+#[tauri::command]
+async fn project_split_spread(
+    app: tauri::AppHandle,
+    path: String,
+    id: String,
+) -> Result<project::ProjectSnapshot, String> {
+    run_project_op(&app, &path, move |p| project::split_spread(p, &id)).await
+}
+
+#[tauri::command]
 async fn project_add_pages(
     app: tauri::AppHandle,
     path: String,
@@ -1395,6 +1426,21 @@ async fn parse_sut_sqlite(
 }
 
 #[tauri::command]
+async fn parse_sutg_sqlite(
+    request: tauri::ipc::Request<'_>,
+) -> Result<tauri::ipc::Response, String> {
+    let body = raw_body(&request)?;
+    if body.len() as u64 > MAX_READ_FILE_BYTES {
+        return Err("SUTG file exceeds 512 MB safety limit".to_string());
+    }
+    let owned = body.to_vec();
+    let wire = tokio::task::spawn_blocking(move || clip_parser::extract_sutg_sqlite_binary(&owned))
+        .await
+        .map_err(|e| format!("SUTG parser worker failed: {}", e))??;
+    Ok(tauri::ipc::Response::new(wire))
+}
+
+#[tauri::command]
 async fn native_flate_compress(
     request: tauri::ipc::Request<'_>,
 ) -> Result<tauri::ipc::Response, String> {
@@ -1566,6 +1612,7 @@ async fn native_engine_render_navigator_preview(
     apply_value_check: Option<bool>,
 ) -> Result<tauri::ipc::Response, String> {
     let opts = ink_engine::FlattenOptions {
+        view: None,
         max_dim: Some(max_dim.unwrap_or(512).clamp(64, 1024)),
         region: None,
         fill_white_background: !show_checkerboard.unwrap_or(false),
@@ -1574,6 +1621,8 @@ async fn native_engine_render_navigator_preview(
         soft_proof: soft_proof.unwrap_or_default(),
         apply_value_check: apply_value_check.unwrap_or(false),
         cel_visibility_overrides: std::collections::HashMap::new(),
+        layer_poses: std::collections::HashMap::new(),
+        moments: Vec::new(),
         onion_skin_frames: Vec::new(),
     };
     let (w, h, rgba) = tokio::task::spawn_blocking(move || {
@@ -1826,6 +1875,34 @@ fn percent_decode_header(s: &str) -> String {
 }
 
 /// Lists user tone textures currently known to the engine (e.g. restored from an opened `.ink`).
+/// Stores a sound file for the animation timeline (raw body) and returns its `audio:<sha-256>` id.
+#[tauri::command]
+async fn native_audio_source_put(req: tauri::ipc::Request<'_>) -> Result<String, String> {
+    let data = match req.body() {
+        tauri::ipc::InvokeBody::Raw(bytes) => bytes.clone(),
+        _ => return Err("Expected raw binary body for an audio file".to_string()),
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        use sha2::{Digest, Sha256};
+        let id = format!("audio:{}", hex::encode(Sha256::digest(&data)));
+        ink_engine::io::audio_sources::insert_audio_source(&id, data)?;
+        Ok(id)
+    })
+    .await
+    .map_err(|e| format!("Audio import worker failed: {e}"))?
+}
+
+/// Original bytes of a timeline sound. Empty when this computer doesn't have the file.
+#[tauri::command]
+async fn native_audio_source_get(id: String) -> Result<tauri::ipc::Response, String> {
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        ink_engine::io::audio_sources::audio_source(&id).map(|bytes| bytes.to_vec())
+    })
+    .await
+    .map_err(|e| format!("Audio read worker failed: {e}"))?;
+    Ok(tauri::ipc::Response::new(bytes.unwrap_or_default()))
+}
+
 #[tauri::command]
 fn native_engine_has_tone_texture(id: String) -> bool {
     ink_engine::compositor::tone_maps::user_tone_texture(&id).is_some()
@@ -2450,6 +2527,7 @@ async fn native_engine_update_layer(
     Ok(snap)
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 async fn native_engine_sync_layers(
     app: tauri::AppHandle,
@@ -2459,6 +2537,7 @@ async fn native_engine_sync_layers(
     record_history: Option<bool>,
     history_label: Option<String>,
     duplicates: Option<Vec<(String, String)>>,
+    document_state_delta: Option<serde_json::Value>,
 ) -> Result<ink_engine::DocumentMetaSnapshot, String> {
     native_engine::wait_for_init().await;
     let rec = record_history.unwrap_or(false);
@@ -2471,6 +2550,7 @@ async fn native_engine_sync_layers(
             rec,
             history_label,
             &duplicates.unwrap_or_default(),
+            document_state_delta,
         )
     })
     .await
@@ -2559,6 +2639,24 @@ async fn native_engine_merge_folder(
 }
 
 #[tauri::command]
+async fn native_engine_merge_layers(
+    app: tauri::AppHandle,
+    doc_id: String,
+    layer_ids: Vec<String>,
+    new_layer_id: String,
+) -> Result<ink_engine::DocumentMetaSnapshot, String> {
+    let doc_id_emit = doc_id.clone();
+    let (snap, collab) = tauri::async_runtime::spawn_blocking(move || {
+        native_docs::merge_layers(&doc_id, layer_ids, new_layer_id)
+    })
+    .await
+    .map_err(|e| format!("Merge layers worker failed: {e}"))??;
+    emit_doc_history(&app, &doc_id_emit, &snap.history);
+    native_tools::emit_collab_local_pixels(&app, collab);
+    Ok(snap)
+}
+
+#[tauri::command]
 async fn native_engine_merge_visible_to_new_layer(
     app: tauri::AppHandle,
     doc_id: String,
@@ -2585,17 +2683,27 @@ async fn native_engine_add_mask(
     layer_id: String,
     default_value: Option<u8>,
     record_history: Option<bool>,
+    from_selection: Option<bool>,
+    invert: Option<bool>,
 ) -> Result<ink_engine::DocumentMetaSnapshot, String> {
     let rec = record_history.unwrap_or(true);
     let doc_id_emit = doc_id.clone();
-    let snap = tauri::async_runtime::spawn_blocking(move || {
-        native_docs::add_mask(&doc_id, &layer_id, default_value.unwrap_or(255), rec)
+    let (snap, collab) = tauri::async_runtime::spawn_blocking(move || {
+        native_docs::add_mask(
+            &doc_id,
+            &layer_id,
+            default_value.unwrap_or(255),
+            rec,
+            from_selection.unwrap_or(false),
+            invert.unwrap_or(false),
+        )
     })
     .await
     .map_err(|e| format!("Add mask worker failed: {e}"))??;
     if rec {
         emit_doc_history(&app, &doc_id_emit, &snap.history);
     }
+    native_tools::emit_collab_local_pixels(&app, collab);
     Ok(snap)
 }
 
@@ -2631,6 +2739,8 @@ async fn native_engine_resize_canvas(
     scale_content: Option<bool>,
     bg_hex: Option<String>,
     record_history: Option<bool>,
+    document_state_delta: Option<serde_json::Value>,
+    contents: Option<Vec<ink_engine::history::ResizedContent>>,
 ) -> Result<ink_engine::DocumentMetaSnapshot, String> {
     let rec = record_history.unwrap_or(true);
     let doc_id_emit = doc_id.clone();
@@ -2643,6 +2753,8 @@ async fn native_engine_resize_canvas(
             scale_content.unwrap_or(false),
             bg_hex.as_deref().unwrap_or("#ffffff"),
             rec,
+            document_state_delta,
+            contents.unwrap_or_default(),
         )
     })
     .await
@@ -2698,56 +2810,101 @@ async fn native_engine_ingest_dirty_rect(
 }
 
 #[tauri::command]
+async fn native_engine_commit_text_layer(
+    app: tauri::AppHandle,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ink_engine::DocumentMetaSnapshot, String> {
+    let body = raw_body(&request)?.to_vec();
+    let (snap, collab) =
+        tauri::async_runtime::spawn_blocking(move || native_docs::commit_text_layer(&body))
+            .await
+            .map_err(|e| format!("Text layer commit worker failed: {e}"))??;
+    emit_doc_history(&app, &snap.id, &snap.history);
+    native_tools::emit_collab_local_pixels(&app, collab);
+    Ok(snap)
+}
+
+#[tauri::command]
+async fn native_engine_rasterize_layer(
+    app: tauri::AppHandle,
+    doc_id: String,
+    layer_id: String,
+) -> Result<ink_engine::DocumentMetaSnapshot, String> {
+    let snap = tauri::async_runtime::spawn_blocking(move || {
+        native_docs::rasterize_layer(&doc_id, &layer_id)
+    })
+    .await
+    .map_err(|e| format!("Rasterize layer worker failed: {e}"))??;
+    emit_doc_history(&app, &snap.id, &snap.history);
+    Ok(snap)
+}
+
+#[tauri::command]
 async fn native_engine_undo(
+    app: tauri::AppHandle,
     doc_id: String,
 ) -> Result<native_docs::NativeHistoryMutationResult, String> {
-    tauri::async_runtime::spawn_blocking(move || native_docs::undo(&doc_id))
+    let res = tauri::async_runtime::spawn_blocking(move || native_docs::undo(&doc_id))
         .await
-        .map_err(|e| format!("Undo worker failed: {e}"))?
+        .map_err(|e| format!("Undo worker failed: {e}"))??;
+    native_tools::emit_history_selection(&app, &res);
+    Ok(res)
 }
 
 #[tauri::command]
 async fn native_engine_redo(
+    app: tauri::AppHandle,
     doc_id: String,
 ) -> Result<native_docs::NativeHistoryMutationResult, String> {
-    tauri::async_runtime::spawn_blocking(move || native_docs::redo(&doc_id))
+    let res = tauri::async_runtime::spawn_blocking(move || native_docs::redo(&doc_id))
         .await
-        .map_err(|e| format!("Redo worker failed: {e}"))?
+        .map_err(|e| format!("Redo worker failed: {e}"))??;
+    native_tools::emit_history_selection(&app, &res);
+    Ok(res)
 }
 
 #[tauri::command]
 async fn native_engine_jump_history(
+    app: tauri::AppHandle,
     doc_id: String,
     target_index: usize,
 ) -> Result<native_docs::NativeHistoryMutationResult, String> {
-    tauri::async_runtime::spawn_blocking(move || native_docs::jump_history(&doc_id, target_index))
+    let res = tauri::async_runtime::spawn_blocking(move || native_docs::jump_history(&doc_id, target_index))
         .await
-        .map_err(|e| format!("Jump history worker failed: {e}"))?
+        .map_err(|e| format!("Jump history worker failed: {e}"))??;
+    native_tools::emit_history_selection(&app, &res);
+    Ok(res)
 }
 
 #[tauri::command]
 async fn native_engine_selective_undo(
+    app: tauri::AppHandle,
     doc_id: String,
     peer_id: Option<String>,
     stroke_id: Option<String>,
 ) -> Result<native_docs::NativeHistoryMutationResult, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    let res = tauri::async_runtime::spawn_blocking(move || {
         native_docs::selective_undo(&doc_id, peer_id.as_deref(), stroke_id.as_deref())
     })
     .await
-    .map_err(|e| format!("Selective undo worker failed: {e}"))?
+    .map_err(|e| format!("Selective undo worker failed: {e}"))??;
+    native_tools::emit_history_selection(&app, &res);
+    Ok(res)
 }
 
 #[tauri::command]
 async fn native_engine_selective_redo(
+    app: tauri::AppHandle,
     doc_id: String,
     peer_id: Option<String>,
 ) -> Result<native_docs::NativeHistoryMutationResult, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    let res = tauri::async_runtime::spawn_blocking(move || {
         native_docs::selective_redo(&doc_id, peer_id.as_deref())
     })
     .await
-    .map_err(|e| format!("Selective redo worker failed: {e}"))?
+    .map_err(|e| format!("Selective redo worker failed: {e}"))??;
+    native_tools::emit_history_selection(&app, &res);
+    Ok(res)
 }
 
 #[tauri::command]
@@ -2903,8 +3060,7 @@ async fn get_system_hardware_info() -> Result<system_perf::SystemHardwareInfo, S
         .map_err(|e| format!("Failed to query system hardware info: {}", e))
 }
 
-/// Installed font family names for the Text tool, for WebViews without `queryLocalFonts`
-/// (WebKitGTK). Empty on platforms whose WebView has that API.
+/// Installed font family names for the Text tool.
 #[tauri::command]
 async fn list_system_fonts() -> Result<Vec<String>, String> {
     tokio::task::spawn_blocking(system_fonts::list_system_font_families)
@@ -3209,63 +3365,6 @@ fn install_crash_panic_hook() {
     });
 }
 
-/// The macOS menu bar. Its "Quit" closes the main window, so Cmd+Q goes through the same
-/// unsaved-work prompt as the close button: AppKit's own `terminate:` would skip it.
-#[cfg(target_os = "macos")]
-fn install_macos_menu(app: &tauri::AppHandle) -> tauri::Result<()> {
-    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem as Item, Submenu};
-    const QUIT_ID: &str = "quit-ink-studio";
-
-    let quit = MenuItem::with_id(app, QUIT_ID, "Quit Ink Studio", true, Some("CmdOrCtrl+Q"))?;
-    let app_menu = Submenu::with_items(
-        app,
-        "Ink Studio",
-        true,
-        &[
-            &Item::about(app, None, None)?,
-            &Item::separator(app)?,
-            &Item::hide(app, None)?,
-            &Item::hide_others(app, None)?,
-            &Item::show_all(app, None)?,
-            &Item::separator(app)?,
-            &quit,
-        ],
-    )?;
-    // Without an Edit menu, Cmd+C / V / X / A do nothing in text fields.
-    let edit_menu = Submenu::with_items(
-        app,
-        "Edit",
-        true,
-        &[
-            &Item::undo(app, None)?,
-            &Item::redo(app, None)?,
-            &Item::separator(app)?,
-            &Item::cut(app, None)?,
-            &Item::copy(app, None)?,
-            &Item::paste(app, None)?,
-            &Item::select_all(app, None)?,
-        ],
-    )?;
-    let window_menu = Submenu::with_items(
-        app,
-        "Window",
-        true,
-        &[&Item::minimize(app, None)?, &Item::maximize(app, None)?, &Item::fullscreen(app, None)?],
-    )?;
-    app.set_menu(Menu::with_items(app, &[&app_menu, &edit_menu, &window_menu])?)?;
-    app.on_menu_event(|app, event| {
-        if event.id().as_ref() == QUIT_ID {
-            match app.get_webview_window(MAIN_WINDOW_LABEL) {
-                Some(window) => {
-                    let _ = window.close();
-                }
-                None => app.exit(0),
-            }
-        }
-    });
-    Ok(())
-}
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     install_crash_panic_hook();
@@ -3353,9 +3452,7 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .setup(move |app| {
             #[cfg(target_os = "macos")]
-            if let Err(err) = install_macos_menu(app.handle()) {
-                eprintln!("[macos_menu] Failed to install the application menu: {}", err);
-            }
+            macos_menu::install_initial_macos_menu(app.handle());
             // Register the `inkstudio://` custom URL protocol for the current user on Windows
             // so Cloudflare Tunnel / LAN invite links can launch or focus Ink Studio directly.
             #[cfg(target_os = "windows")]
@@ -3373,6 +3470,15 @@ pub fn run() {
             // Hydrate persisted authorized file paths from previous sessions so Recent Projects
             // saved outside Documents/InkStudio can be reopened directly after app restarts.
             init_persisted_allowed_paths(app.handle());
+
+            // Sounds of unsaved animations, for crash recovery
+            if let Ok(dir) = app.path().app_local_data_dir() {
+                if let Err(err) =
+                    ink_engine::io::audio_sources::set_audio_cache_dir(dir.join("audio-cache"))
+                {
+                    eprintln!("[audio] Failed to prepare the audio cache: {}", err);
+                }
+            }
 
             // Register and queue any files or `inkstudio://` deep links passed on cold launch.
             let launch_args: Vec<String> = std::env::args_os()
@@ -3512,7 +3618,6 @@ pub fn run() {
                     }
                     #[cfg(target_os = "macos")]
                     {
-                        macos_menu::install_initial_macos_menu(app.handle());
                         let on_engine_done_app = app.handle().clone();
                         if let Err(err) = native_engine::init_for_main_window(
                             app.handle().clone(),
@@ -3556,10 +3661,7 @@ pub fn run() {
         })
         .on_menu_event(|app, event| {
             #[cfg(target_os = "macos")]
-            {
-                let id = event.id().as_ref();
-                let _ = app.emit_to(MAIN_WINDOW_LABEL, macos_menu::EVENT_MACOS_MENU_ACTION, id);
-            }
+            macos_menu::handle_macos_menu_event(app, event.id().as_ref());
             #[cfg(not(target_os = "macos"))]
             {
                 let _ = (app, event);
@@ -3619,6 +3721,9 @@ pub fn run() {
             project_open,
             project_set_layout,
             project_set_page_numbers,
+            project_set_settings,
+            project_combine_pages,
+            project_split_spread,
             project_add_pages,
             project_duplicate_pages,
             project_remove_pages,
@@ -3651,6 +3756,10 @@ pub fn run() {
             native_pick_save_path,
             native_save_file_with_dialog,
             parse_sut_sqlite,
+            parse_sutg_sqlite,
+            csp_import::csp_import_scan,
+            csp_import::csp_import_read_file,
+            csp_import::csp_import_read_group,
             native_flate_compress,
             native_flate_decompress,
             tablet_start_input,
@@ -3689,6 +3798,8 @@ pub fn run() {
             native_engine_upload_brush_texture,
             native_engine_register_tone_texture,
             native_engine_has_tone_texture,
+            native_audio_source_put,
+            native_audio_source_get,
             native_engine_render_tone_swatch,
             native_engine_set_policy,
             native_engine_set_collab_points_enabled,
@@ -3717,11 +3828,14 @@ pub fn run() {
             native_engine_set_background_color,
             native_engine_merge_down,
             native_engine_merge_folder,
+            native_engine_merge_layers,
             native_engine_merge_visible_to_new_layer,
             native_engine_add_mask,
             native_engine_remove_mask,
             native_engine_resize_canvas,
             native_engine_ingest_dirty_rect,
+            native_engine_commit_text_layer,
+            native_engine_rasterize_layer,
             native_engine_undo,
             native_engine_redo,
             native_engine_jump_history,
@@ -3765,6 +3879,8 @@ pub fn run() {
             native_tools::native_lasso_fill_doc,
             native_tools::native_enclose_fill_doc,
             native_tools::native_paint_unfilled_doc,
+            native_tools::native_easy_fill_doc,
+            native_tools::native_easy_fill_preview,
             native_tools::native_pick_color,
             native_tools::native_transform_begin,
             native_tools::native_transform_update,
@@ -3803,6 +3919,9 @@ pub fn run() {
             native_engine_export_image_to_path,
             native_tools::native_engine_import_image_layer,
             native_tools::native_engine_read_layer_rgba,
+            native_tools::native_engine_layer_content_bounds,
+            native_tools::native_engine_painted_layers,
+            native_tools::native_engine_render_prores_frame,
             native_tools::native_engine_read_layer_mask_rgba,
             os_hotkeys_sync,
             os_hotkeys_stop,

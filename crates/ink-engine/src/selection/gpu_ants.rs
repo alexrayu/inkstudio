@@ -10,6 +10,7 @@
 //!    heavy DOM SVG marching ants!
 
 use super::mask::SparseSelectionMask;
+use crate::gpu_texture::EngineTextures;
 use crate::tiles::{TileCoord, TILE_SIZE};
 use crate::types::CameraState;
 use bytemuck::{Pod, Zeroable};
@@ -886,7 +887,7 @@ impl GpuSelectionOverlay {
 
     fn alloc_atlas(device: &wgpu::Device, capacity: u32) -> (wgpu::Texture, wgpu::TextureView, u32) {
         let cap = capacity.clamp(4, device.limits().max_texture_array_layers.max(4));
-        let tex = device.create_texture(&wgpu::TextureDescriptor {
+        let tex = device.create_engine_texture(&wgpu::TextureDescriptor {
             label: Some("ink-sel-mask-atlas-r8"),
             size: wgpu::Extent3d {
                 width: TILE_SIZE as u32,
@@ -911,7 +912,7 @@ impl GpuSelectionOverlay {
     }
 
     fn alloc_vp_mask(device: &wgpu::Device, w: u32, h: u32) -> (wgpu::Texture, wgpu::TextureView) {
-        let tex = device.create_texture(&wgpu::TextureDescriptor {
+        let tex = device.create_engine_texture(&wgpu::TextureDescriptor {
             label: Some("ink-sel-vp-mask-r8"),
             size: wgpu::Extent3d {
                 width: w.max(1),
@@ -1137,7 +1138,7 @@ impl GpuSelectionOverlay {
                 } else {
                     (fl.width, fl.height, std::borrow::Cow::Borrowed(&fl.rgba[..]))
                 };
-                let tex = device.create_texture(&wgpu::TextureDescriptor {
+                let tex = device.create_engine_texture(&wgpu::TextureDescriptor {
                     label: Some("ink-sel-floating-rgba8"),
                     size: wgpu::Extent3d {
                         width: tex_w,
@@ -2046,7 +2047,7 @@ mod tests {
              mask_opt: Option<&SparseSelectionMask>,
              live_opt: Option<&LiveSelectionStroke<'_>>|
              -> Vec<u8> {
-                let target_tex = device.create_texture(&wgpu::TextureDescriptor {
+                let target_tex = device.create_engine_texture(&wgpu::TextureDescriptor {
                     label: Some("test-sel-ants-target"),
                     size: wgpu::Extent3d {
                         width: 256,

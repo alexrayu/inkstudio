@@ -12,7 +12,7 @@
 use crate::document::{Document, LayerId};
 use crate::memory::ScratchBackend;
 use crate::tiles::{
-    TileCoord, TileData, TileFormat, TileKind, TileStorage, TILE_SIZE,
+    SparseLayerGrid, TileCoord, TileData, TileFormat, TileKind, TileStorage, TILE_SIZE,
 };
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -606,6 +606,20 @@ fn tile_digest(
     digest
 }
 
+/// Sorted full-content digests of the non-empty raster tiles.
+pub(crate) fn raster_digests(
+    grid: &SparseLayerGrid,
+    scratch: Option<&dyn ScratchBackend>,
+) -> Vec<(TileCoord, u32)> {
+    let mut coords: Vec<(TileCoord, Arc<TileData>)> =
+        grid.tiles.iter().map(|(c, t)| (*c, Arc::clone(t))).collect();
+    coords.sort_by_key(|(c, _)| (c.ty, c.tx));
+    coords
+        .par_iter()
+        .filter_map(|(c, t)| tile_digest(t, grid.format, scratch).map(|d| (*c, d)))
+        .collect()
+}
+
 /// Exact per-layer checksum of every effectively visible layer: layer hash over metadata and
 /// the sorted full-content digests of its non-empty tiles, plus `"tx:ty" -> digest` maps for
 /// targeted tile-level self-healing (both host and guest compute this, so equal pixels always
@@ -621,17 +635,7 @@ pub fn compute_document_state_checksum(
         if !doc.is_layer_effectively_visible(&layer.meta.id) {
             continue;
         }
-        let mut coords: Vec<(TileCoord, Arc<TileData>)> = layer
-            .grid
-            .tiles
-            .iter()
-            .map(|(c, t)| (*c, Arc::clone(t)))
-            .collect();
-        coords.sort_by_key(|(c, _)| (c.ty, c.tx));
-        let digests: Vec<(TileCoord, u32)> = coords
-            .par_iter()
-            .filter_map(|(c, t)| tile_digest(t, layer.grid.format, scratch).map(|d| (*c, d)))
-            .collect();
+        let digests = raster_digests(&layer.grid, scratch);
 
         let mut h = fnv32(FNV32_OFFSET, layer.meta.id.as_bytes());
         let opacity_milli = (layer.meta.opacity.clamp(0.0, 1.0) * 1000.0).round() as u32;

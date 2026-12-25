@@ -11,8 +11,10 @@ import {
   buildMacMenuSyncPayload,
   buildMenuItemLookup,
   dispatchMacMenuAction,
+  resolveMacWindowCommand,
 } from '../../components/MacNativeMenuSync';
 import type { MenuSection } from '../../types/editor';
+import { useUiStore } from '../../stores';
 
 describe('macOS Cmd display labels', () => {
   it('formats Ctrl shortcuts as Cmd on macOS and preserves Ctrl on Windows/Linux', () => {
@@ -164,5 +166,46 @@ describe('macOS native menu synchronization & dispatch', () => {
     expect(onSettings).toHaveBeenCalledTimes(1);
     expect(dispatchMacMenuAction(MAC_APP_QUIT_ID, lookup, { onQuit })).toBe(true);
     expect(onQuit).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('macOS Cmd+Q / Cmd+M', () => {
+  const press = (init: Partial<KeyboardEvent>) =>
+    ({
+      ctrlKey: false,
+      metaKey: true,
+      shiftKey: false,
+      altKey: false,
+      defaultPrevented: false,
+      ...init,
+    }) as KeyboardEvent;
+
+  it('recognizes both keys on Latin and Cyrillic layouts', () => {
+    expect(resolveMacWindowCommand(press({ key: 'q', code: 'KeyQ' }))).toBe('quit');
+    expect(resolveMacWindowCommand(press({ key: 'й', code: 'KeyQ' }))).toBe('quit');
+    expect(resolveMacWindowCommand(press({ key: 'm', code: 'KeyM' }))).toBe('minimize');
+    expect(resolveMacWindowCommand(press({ key: 'ь', code: 'KeyM' }))).toBe('minimize');
+  });
+
+  it('leaves other keys, handled presses and user-bound shortcuts alone', () => {
+    expect(resolveMacWindowCommand(press({ key: 'm', code: 'KeyM', metaKey: false }))).toBeNull();
+    expect(resolveMacWindowCommand(press({ key: 'm', code: 'KeyM', altKey: true }))).toBeNull();
+    expect(resolveMacWindowCommand(press({ key: 's', code: 'KeyS' }))).toBeNull();
+    expect(
+      resolveMacWindowCommand(press({ key: 'q', code: 'KeyQ', defaultPrevented: true }))
+    ).toBeNull();
+
+    const settings = useUiStore.getState().appSettings;
+    useUiStore.setState({
+      appSettings: {
+        ...settings,
+        shortcuts: { ...settings.shortcuts, 'edit.undo': 'OS+M' },
+      },
+    });
+    try {
+      expect(resolveMacWindowCommand(press({ key: 'm', code: 'KeyM' }))).toBeNull();
+    } finally {
+      useUiStore.setState({ appSettings: settings });
+    }
   });
 });

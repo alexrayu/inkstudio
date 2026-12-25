@@ -11,7 +11,9 @@ import {
   useDocumentStore,
   useUiStore,
 } from '../../stores';
+import { projectStoreActions } from '../../stores/useProjectStore';
 import { DocumentTab, LayerItem } from '../../types/editor';
+import type { ComicProject } from '../../types/project';
 import { RecentDocument } from '../recentDocumentsManager';
 
 const mockOpenFile = vi.fn();
@@ -117,6 +119,8 @@ describe('Home screen direct file opening', () => {
     loadDocument: vi.fn(),
     switchDocumentSession: vi.fn(),
     resizeCanvas: vi.fn(),
+    moveLayerContents: vi.fn(() => []),
+    runAfterHistory: (task) => task(),
     copyLayer: vi.fn(() => null),
     pasteLayer: vi.fn(async () => ({ success: false })),
     deleteLayer: vi.fn(),
@@ -195,6 +199,54 @@ describe('Home screen direct file opening', () => {
     expect(useDocumentStore.getState().activeDocumentId).toBe(
       useDocumentStore.getState().documents[0].id
     );
+  });
+
+  it('saves no incremental copy of a project page', async () => {
+    const params = makeParams();
+    mountLifecycle(params);
+    const tab = { id: 'd', name: 'page_001', sourcePath: '/art/M/pages/page_001.ink', layers: [baseLayer] };
+    documentStoreActions.commitDocumentState({
+      documents: [tab as unknown as DocumentTab],
+      activeDocumentId: 'd',
+    });
+    const page = { id: 'a', path: '/art/M/pages/page_001.ink', missing: false };
+    projectStoreActions.setProject({ path: '/art/M/M.inkproj', pages: [page] } as unknown as ComicProject);
+    await act(async () => hookApi!.handleSaveIncremental());
+    projectStoreActions.setProject(null);
+    expect(params.showToast).toHaveBeenCalledWith(expect.stringContaining('no incremental copies'));
+    expect(mockTauriInvoke).not.toHaveBeenCalledWith(expect.stringContaining('incremental'), expect.anything());
+    expect(useDocumentStore.getState().documents[0].sourcePath).toBe(tab.sourcePath);
+  });
+
+  it('says when correction layers were left out, and only then', async () => {
+    mountLifecycle(makeParams());
+    const open = async (name: string, skippedCorrectionLayers: number) => {
+      mockOpenFile.mockResolvedValue({
+        name,
+        dimensions: { width: 1600, height: 2400, dpi: 600 },
+        colorMode: 'color',
+        layers: [baseLayer],
+        skippedCorrectionLayers,
+      });
+      await act(async () => {
+        await hookApi!.handleProcessFile(new File([new Uint8Array([1])], name));
+      });
+    };
+    const dialog = () => useUiStore.getState().appDialog;
+    const close = () => act(async () => uiStoreActions.resolveAppDialog(true));
+
+    await open('plain.clip', 0);
+    expect(dialog().isOpen).toBe(false);
+    // Files opened together: each message waits for the one before
+    await open('cover.clip', 3);
+    await open('back.clip', 1);
+    expect(dialog().message).toContain('3 correction layer(s) of "cover.clip"');
+    await close();
+    await vi.waitFor(() =>
+      expect(dialog().message).toContain('1 correction layer(s) of "back.clip"')
+    );
+    await close();
+    expect(dialog().isOpen).toBe(false);
   });
 
   it('opens a recent document directly in workspace using its persisted FileSystemFileHandle', async () => {

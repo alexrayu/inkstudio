@@ -15,6 +15,7 @@ use super::shaders::{
 };
 use super::stroke_pages;
 use super::tip_cache::{BrushTextureKind, TipTextureCache};
+use crate::gpu_texture::EngineTextures;
 use crate::document::{Document, ImpastoLayerLight, LayerNode};
 use crate::memory::{GpuTileKey, GpuTilePool, ScratchBackend};
 use crate::natural_paint::{
@@ -120,6 +121,9 @@ struct StrokePostUniforms {
     _pad0: f32,
     _pad1: f32,
     _pad2: f32,
+    dual_paper0: [f32; 4],
+    dual_paper1: [f32; 4],
+    dual_paper_flags: [u32; 4],
     slots: [i32; 4],
     paper_flags: [u32; 4],
     extra_flags: [u32; 4],
@@ -205,7 +209,7 @@ impl SparseStrokePool {
     }
 
     fn alloc_page(device: &wgpu::Device, label: &'static str, capacity: u32) -> StrokePage {
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
+        let texture = device.create_engine_texture(&wgpu::TextureDescriptor {
             label: Some(label),
             size: wgpu::Extent3d {
                 width: TILE_SIZE as u32,
@@ -456,7 +460,7 @@ pub struct GpuBrushEngine {
     post_scratch_view: wgpu::TextureView,
     post_scratch_is_1024: bool,
     post_scratch_gen: u64,
-    cached_post_bg: Option<((u64, u64, u64, u64, u64), wgpu::BindGroup)>,
+    cached_post_bg: Option<((u64, u64, u64, u64, u64, u64), wgpu::BindGroup)>,
 
     // 2-pass seamless watercolor wet-edge compute pipelines (lazily compiled)
     wet_bgl: wgpu::BindGroupLayout,
@@ -723,6 +727,16 @@ impl GpuBrushEngine {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ], &[(1, 16), (2, 32)]),
         });
         let wet_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -859,7 +873,7 @@ impl GpuBrushEngine {
         });
 
         // 2. Tiny 1×1 dummy view bound to `padded_in` during wet-edge Pass 1
-        let wet_dummy_tex = device.create_texture(&wgpu::TextureDescriptor {
+        let wet_dummy_tex = device.create_engine_texture(&wgpu::TextureDescriptor {
             label: Some("ink-brush-wet-dummy-1x1"),
             size: wgpu::Extent3d {
                 width: 1,
@@ -906,7 +920,7 @@ impl GpuBrushEngine {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let commit_dummy_sel_tex = device.create_texture(&wgpu::TextureDescriptor {
+        let commit_dummy_sel_tex = device.create_engine_texture(&wgpu::TextureDescriptor {
             label: Some("ink-tile-commit-dummy-sel"),
             size: wgpu::Extent3d {
                 width: 1,
@@ -1931,7 +1945,7 @@ impl GpuBrushEngine {
                     false,
                     &sec_brush,
                     secondary_dabs,
-                    false,
+                    true,
                 );
             }
         }
@@ -1939,8 +1953,8 @@ impl GpuBrushEngine {
             let mode = brush
                 .dual_brush_config
                 .as_ref()
-                .map(|d| d.combine_mode)
-                .unwrap_or(DualBrushCompositeMode::Multiply);
+                .map(|d| (d.combine_mode, d.blend_color))
+                .unwrap_or_default();
             Some((
                 self.secondary_pool.page_views(&self.pool_dummy_page_view),
                 self.secondary_pool.gen,
@@ -2175,7 +2189,7 @@ impl GpuBrushEngine {
         self.dirty_post_tiles.clear();
         self.doc_width = doc_width.max(1);
         self.doc_height = doc_height.max(1);
-        self.mono_1bit = mono_1bit || brush.anti_alias == 0;
+        self.mono_1bit = mono_1bit || brush.raster_anti_alias() == 0;
         self.pin_active_brush_tips(&brush);
         self.active_brush = brush;
         self.stroke_rand_offset = stroke_rand_offset;
@@ -2481,8 +2495,12 @@ impl GpuBrushEngine {
             && (primary_brush.blend_tips_mode != CspBlendTipsMode::Normal
                 || primary_dabs.iter().any(|d| d.extra[0].abs() < 0.999)
                 || self.compute_stamp_is_cheaper(primary_dabs, primary_jobs.len()));
+        let secondary_blend = secondary_brush
+            .as_ref()
+            .map_or(CspBlendTipsMode::Normal, |b| b.blend_tips_mode);
         let secondary_use_compute = !secondary_jobs.is_empty()
-            && (secondary_dabs.iter().any(|d| d.extra[0].abs() < 0.999)
+            && (secondary_blend != CspBlendTipsMode::Normal
+                || secondary_dabs.iter().any(|d| d.extra[0].abs() < 0.999)
                 || self.compute_stamp_is_cheaper(secondary_dabs, secondary_jobs.len()));
 
         let mut prim_bg_slot: Option<usize> = None;
@@ -2553,7 +2571,7 @@ impl GpuBrushEngine {
                                 tip_mode,
                                 tip_layers,
                                 paper_size,
-                                false,
+                                true,
                             );
                             let off = (base_idx + j) * UNIFORM_STRIDE as usize;
                             let src = bytemuck::bytes_of(&u);
@@ -2575,7 +2593,7 @@ impl GpuBrushEngine {
         // Programmable compute rasterizer streams (Opacity ceiling / Darken / Compare):
         // ONE dispatch per stream covering every dirty tile, with per-workgroup dab culling.
         {
-            let primary_blend_code = match primary_brush.blend_tips_mode {
+            let blend_code = |mode: CspBlendTipsMode| match mode {
                 CspBlendTipsMode::Normal => 0u32,
                 CspBlendTipsMode::Darken => 1u32,
                 CspBlendTipsMode::Compare => 2u32,
@@ -2586,7 +2604,7 @@ impl GpuBrushEngine {
                     is_primary: true,
                     brush: &primary_brush,
                     jobs: &primary_jobs,
-                    blend_code: primary_blend_code,
+                    blend_code: blend_code(primary_brush.blend_tips_mode),
                     allow_per_dab_paper: true,
                 });
             }
@@ -2596,8 +2614,8 @@ impl GpuBrushEngine {
                         is_primary: false,
                         brush: sec_brush,
                         jobs: &secondary_jobs,
-                        blend_code: 0,
-                        allow_per_dab_paper: false,
+                        blend_code: blend_code(sec_brush.blend_tips_mode),
+                        allow_per_dab_paper: true,
                     });
                 }
             }
@@ -2926,7 +2944,7 @@ impl GpuBrushEngine {
         } else {
             TILE_SIZE as u32
         };
-        device.create_texture(&wgpu::TextureDescriptor {
+        device.create_engine_texture(&wgpu::TextureDescriptor {
             label: Some(if multi_tile_1024 {
                 "ink-brush-post-scratch-1024"
             } else {
@@ -2952,7 +2970,7 @@ impl GpuBrushEngine {
         } else {
             (1u32, 1u32)
         };
-        device.create_texture(&wgpu::TextureDescriptor {
+        device.create_engine_texture(&wgpu::TextureDescriptor {
             label: Some(if active {
                 "ink-brush-wet-padded-1024x320"
             } else {
@@ -3201,7 +3219,7 @@ impl GpuBrushEngine {
                 tip_mode,
                 u32::from(brush.is_color_tip),
                 u32::from(brush.is_dual_tone_tip),
-                brush.anti_alias.min(3) as u32,
+                brush.raster_anti_alias() as u32,
             ],
             flags1: [
                 u32::from(apply_per_dab),
@@ -3368,7 +3386,7 @@ impl GpuBrushEngine {
                 tip_mode,
                 u32::from(brush.is_color_tip),
                 u32::from(brush.is_dual_tone_tip),
-                brush.anti_alias.min(3) as u32,
+                brush.raster_anti_alias() as u32,
             ],
             flags1: [
                 u32::from(apply_per_dab),
@@ -3423,7 +3441,7 @@ impl GpuBrushEngine {
         self.ensure_instance_buf(device, flat_instances.len());
         queue.write_buffer(&self.dab_instance_buf, 0, bytemuck::cast_slice(&flat_instances));
 
-        let use_compute = (is_primary && brush.blend_tips_mode != CspBlendTipsMode::Normal)
+        let use_compute = brush.blend_tips_mode != CspBlendTipsMode::Normal
             || dabs.iter().any(|d| d.extra[0].abs() < 0.999);
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -3431,14 +3449,10 @@ impl GpuBrushEngine {
         });
 
         if use_compute {
-            let blend_code = if is_primary {
-                match brush.blend_tips_mode {
-                    CspBlendTipsMode::Normal => 0u32,
-                    CspBlendTipsMode::Darken => 1u32,
-                    CspBlendTipsMode::Compare => 2u32,
-                }
-            } else {
-                0u32
+            let blend_code = match brush.blend_tips_mode {
+                CspBlendTipsMode::Normal => 0u32,
+                CspBlendTipsMode::Darken => 1u32,
+                CspBlendTipsMode::Compare => 2u32,
             };
             let streams = [ComputeStreamReq {
                 is_primary,
@@ -3568,6 +3582,18 @@ impl GpuBrushEngine {
             .as_ref()
             .map(|d| d.combine_mode.as_u32() as i32)
             .unwrap_or(0);
+        let dual_blends_color = self
+            .active_brush
+            .dual_brush_config
+            .as_ref()
+            .is_some_and(|d| d.blend_color);
+        let dual_paper = if dual_enabled {
+            self.active_brush
+                .build_secondary_brush_config()
+                .filter(|b| b.effective_grain_strength() > 0.001 && !b.paper_texture_apply_each_plot)
+        } else {
+            None
+        };
         let apply_stroke_paper = self.active_brush.effective_grain_strength() > 0.001
             && !self.active_brush.paper_texture_apply_each_plot;
         let wet_active = self.active_brush.wet_edge > 0.01;
@@ -3636,6 +3662,11 @@ impl GpuBrushEngine {
                 );
                 ([p.width as f32, p.height as f32], p.id)
             };
+            let (dual_paper_size, dual_paper_id) = {
+                let key = dual_paper.as_ref().and_then(|b| b.paper_texture_key.as_deref());
+                let p = self.tip_cache.resolve_paper_texture(device, queue, key, None);
+                ([p.width as f32, p.height as f32], p.id)
+            };
 
             let elem_sz = std::mem::size_of::<StrokePostUniforms>();
             let mut inactive = StrokePostUniforms::zeroed();
@@ -3675,9 +3706,38 @@ impl GpuBrushEngine {
                         _pad0: 0.0,
                         _pad1: 0.0,
                         _pad2: 0.0,
+                        dual_paper0: dual_paper.as_ref().map_or([1.0; 4], |b| {
+                            [
+                                dual_paper_size[0],
+                                dual_paper_size[1],
+                                b.paper_texture_scale.clamp(0.05, 10.0),
+                                b.paper_texture_rotate.to_radians(),
+                            ]
+                        }),
+                        dual_paper1: dual_paper.as_ref().map_or([0.0; 4], |b| {
+                            [
+                                b.paper_texture_brightness,
+                                b.paper_texture_contrast,
+                                b.effective_grain_strength(),
+                                0.0,
+                            ]
+                        }),
+                        dual_paper_flags: dual_paper.as_ref().map_or([0; 4], |b| {
+                            [
+                                1,
+                                b.paper_texture_mode.as_u32(),
+                                b.grain_mapping_mode.as_u32(),
+                                u32::from(b.paper_texture_invert)
+                                    | u32::from(b.emphasize_density) << 1,
+                            ]
+                        }),
                         slots: [p_slot, s_slot, i32::from(dual_enabled), dual_mode],
                         paper_flags: [
-                            u32::from(apply_stroke_paper),
+                            if apply_stroke_paper && self.active_brush.csp_rules {
+                                2
+                            } else {
+                                u32::from(apply_stroke_paper)
+                            },
                             self.active_brush.paper_texture_mode.as_u32(),
                             self.active_brush.grain_mapping_mode.as_u32(),
                             u32::from(self.active_brush.paper_texture_invert),
@@ -3685,7 +3745,7 @@ impl GpuBrushEngine {
                         extra_flags: [
                             u32::from(self.active_brush.emphasize_density),
                             u32::from(self.mono_1bit),
-                            0,
+                            u32::from(dual_blends_color),
                             0,
                         ],
                     };
@@ -3705,9 +3765,20 @@ impl GpuBrushEngine {
                 self.primary_pool.gen,
                 self.secondary_pool.gen,
                 paper_id,
+                dual_paper_id,
                 self.post_scratch_gen,
             );
             if !matches!(&self.cached_post_bg, Some((k, _)) if *k == bg_key) {
+                let dual_paper_view = self
+                    .tip_cache
+                    .resolve_paper_texture(
+                        device,
+                        queue,
+                        dual_paper.as_ref().and_then(|b| b.paper_texture_key.as_deref()),
+                        None,
+                    )
+                    .view
+                    .clone();
                 let paper = self.tip_cache.resolve_paper_texture(
                     device,
                     queue,
@@ -3747,6 +3818,10 @@ impl GpuBrushEngine {
                         wgpu::BindGroupEntry {
                             binding: 5,
                             resource: wgpu::BindingResource::TextureView(&self.post_scratch_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 6,
+                            resource: wgpu::BindingResource::TextureView(&dual_paper_view),
                         },
                     ], 1, 16, &primary_views), 2, 32, &secondary_views),
                 });
@@ -4280,6 +4355,7 @@ impl GpuBrushEngine {
         let mono_flag = u32::from(mono_layer);
         let brush_opacity = self.active_brush.opacity.clamp(0.0, 1.0);
         let bg_color = self.active_brush.bg_color;
+        let pigment = if mono_layer { 0.0 } else { self.active_brush.stroke_pigment_strength() };
 
         let active_sel = selection.filter(|s| s.is_active());
         let sel_default_u8 = active_sel
@@ -4465,7 +4541,7 @@ impl GpuBrushEngine {
                     let u = TileCommitUniforms {
                         slots: [base_slot, stroke_slot as i32, sel_slot, tile_i as i32],
                         flags: [combine_code, is_eraser, u32::from(alpha_locked), mono_flag],
-                        extra: [is_bg_eraser, sel_default_u8, 0, 0],
+                        extra: [is_bg_eraser, sel_default_u8, pigment.to_bits(), 0],
                         params: [brush_opacity, bg_color[0], bg_color[1], bg_color[2]],
                     };
                     let off = batch_base + k * elem_sz;

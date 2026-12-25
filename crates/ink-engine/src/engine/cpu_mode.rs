@@ -558,10 +558,12 @@ impl EngineThreadState {
                         Some(id) => mgr.get_document(id),
                         None => mgr.active_document(),
                     };
-                    doc.map(|d| (d.clone_cow_snapshot(), scratch))
+                    doc.map(|d| (d.clone_cow_snapshot_for_tool(), scratch))
                 };
                 let res = match snap {
-                    Some((doc, scratch)) => cpu_flatten_document(&doc, Some(scratch.as_ref()), &options),
+                    Some((mut doc, scratch)) => doc
+                        .settle_snapshot_for_saving(Some(scratch.as_ref()))
+                        .and_then(|()| cpu_flatten_document(&doc, Some(scratch.as_ref()), &options)),
                     None => Err("No active document available for flatten".to_string()),
                 };
                 let _ = reply.send(res);

@@ -3,6 +3,7 @@ import {
   BookOpen,
   ChevronLeft,
   ChevronRight,
+  Combine,
   Copy,
   Download,
   FileWarning,
@@ -10,6 +11,8 @@ import {
   Hash,
   Plus,
   Ruler,
+  Settings2,
+  SquareSplitHorizontal,
   Trash2,
   X,
 } from 'lucide-react';
@@ -23,7 +26,7 @@ import {
 } from '../stores/useProjectStore';
 import type { ProjectLayout } from '../types/project';
 import { isTauriDesktop } from '../utils/osFileOpen';
-import { arrangePages, movePages, PageSlot } from '../utils/projectLayout';
+import { arrangePages, findFacingPair, movePages, pageNumber, PageSlot } from '../utils/projectLayout';
 
 export interface PagesPanelProps {
   onOpenFile: () => void;
@@ -106,6 +109,9 @@ export const PagesPanel: React.FC<PagesPanelProps> = React.memo(({ onOpenFile })
   // Actions apply to the selection, else to the page being edited.
   const targetIds = selectedPageIds.length > 0 ? selectedPageIds : activePageId ? [activePageId] : [];
   const lastTarget = Math.max(-1, ...targetIds.map((id) => pageIds.indexOf(id)));
+  const facingPair = findFacingPair(pages, layout, targetIds);
+  const targetSpread =
+    targetIds.length === 1 ? pages.find((p) => p.id === targetIds[0] && p.spread && !p.missing) : undefined;
   const readsRightToLeft = layout.facing && layout.binding === 'right';
 
   const changeLayout = (patch: Partial<ProjectLayout>) =>
@@ -199,16 +205,23 @@ export const PagesPanel: React.FC<PagesPanelProps> = React.memo(({ onOpenFile })
         ref={isActive ? activeCellRef : undefined}
         role="option"
         aria-selected={selected.has(page.id)}
-        aria-label={t('Page {n}', { n: index + 1 })}
+        aria-label={t('Page {n}', { n: pageNumber(pages, index) })}
         tabIndex={0}
         data-page-index={index}
         title={page.missing ? t('The file of this page is missing.') : page.path}
         onClick={(e) => handleSelect(e, slot)}
         onDoubleClick={() => void projectManager.openPage(page.id)}
         onKeyDown={(e) => {
-          if (e.key !== 'Enter') return;
-          e.stopPropagation();
-          void projectManager.openPage(page.id);
+          if (e.key === 'Enter') {
+            e.stopPropagation();
+            void projectManager.openPage(page.id);
+          } else if (
+            (e.key === 'Delete' || e.key === 'Backspace') &&
+            !(e.altKey || e.ctrlKey || e.metaKey || e.shiftKey)
+          ) {
+            // Would clear the active layer. Pages are removed with the button only.
+            e.stopPropagation();
+          }
         }}
         onPointerDown={(e) => handlePointerDown(e, slot)}
         className={`relative flex-1 min-w-0 p-1 rounded-ui-xs cursor-pointer touch-none ${
@@ -219,7 +232,7 @@ export const PagesPanel: React.FC<PagesPanelProps> = React.memo(({ onOpenFile })
           className={`w-full flex items-center justify-center overflow-hidden bg-white border ${
             isActive ? 'border-ui-accent ring-1 ring-ui-accent' : 'border-ui-default'
           }`}
-          style={{ aspectRatio: `${project.page.width} / ${project.page.height}` }}
+          style={{ aspectRatio: `${project.page.width * (page.spread ? 2 : 1)} / ${project.page.height}` }}
         >
           {page.missing ? (
             <FileWarning className="w-4 h-4 text-ui-danger" />
@@ -235,7 +248,7 @@ export const PagesPanel: React.FC<PagesPanelProps> = React.memo(({ onOpenFile })
           )}
         </div>
         <div className="mt-0.5 text-center text-[10px] font-ui-mono tabular-nums text-ui-muted">
-          {index + 1}
+          {pageNumber(pages, index)}
           {dirty.has(index) && (
             <span className="text-ui-accent" title={t('Unsaved changes')}>
               {' *'}
@@ -288,6 +301,15 @@ export const PagesPanel: React.FC<PagesPanelProps> = React.memo(({ onOpenFile })
           </button>
           <button
             type="button"
+            disabled={isBusy}
+            onClick={() => uiStoreActions.setProjectSettingsModalOpen(true)}
+            title={t('Project Settings...')}
+            className={ICON_BUTTON}
+          >
+            <Settings2 className="w-3 h-3" />
+          </button>
+          <button
+            type="button"
             onClick={() => projectManager.close()}
             title={t('Close Project')}
             className={ICON_BUTTON}
@@ -295,13 +317,13 @@ export const PagesPanel: React.FC<PagesPanelProps> = React.memo(({ onOpenFile })
             <X className="w-3 h-3" />
           </button>
         </div>
-        <div className="grid grid-cols-2 gap-1">
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(70px,1fr))] gap-1">
           <select
             aria-label={t('Page View')}
             value={layout.facing ? 'facing' : 'single'}
             disabled={isBusy}
             onChange={(e) => changeLayout({ facing: e.target.value === 'facing' })}
-            className={`${SELECT} col-span-2`}
+            className={`${SELECT} col-span-full`}
           >
             <option value="facing">{t('Facing Pages')}</option>
             <option value="single">{t('Single Pages')}</option>
@@ -337,12 +359,12 @@ export const PagesPanel: React.FC<PagesPanelProps> = React.memo(({ onOpenFile })
         {rows.map((row, i) => (
           <div key={i} className={`flex ${layout.facing ? '' : 'max-w-[180px] mx-auto'}`}>
             {renderPage(row.left, 'left')}
-            {layout.facing && renderPage(row.right, 'right')}
+            {layout.facing && !row.left?.page.spread && renderPage(row.right, 'right')}
           </div>
         ))}
       </div>
 
-      <div className="px-1.5 py-1 flex items-center justify-between border-t border-ui-subtle bg-ui-header shrink-0">
+      <div className="px-1.5 py-1 flex flex-wrap items-center justify-between border-t border-ui-subtle bg-ui-header shrink-0">
         <button type="button" disabled={activeIndex === 0} onClick={() => void projectManager.stepPage(-1)} title={t('Previous Page')} className={ICON_BUTTON}>
           <ChevronLeft className="w-3.5 h-3.5" />
         </button>
@@ -364,6 +386,27 @@ export const PagesPanel: React.FC<PagesPanelProps> = React.memo(({ onOpenFile })
         >
           <Copy className="w-3.5 h-3.5" />
         </button>
+        {targetSpread ? (
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={() => void projectManager.splitSpread(targetSpread.id)}
+            title={t('Split Spread')}
+            className={ICON_BUTTON}
+          >
+            <SquareSplitHorizontal className="w-3.5 h-3.5" />
+          </button>
+        ) : (
+          <button
+            type="button"
+            disabled={isBusy || !facingPair}
+            onClick={() => facingPair && void projectManager.combinePages(facingPair)}
+            title={t('Combine Facing Pages')}
+            className={ICON_BUTTON}
+          >
+            <Combine className="w-3.5 h-3.5" />
+          </button>
+        )}
         <button
           type="button"
           disabled={isBusy || targetIds.length === 0}

@@ -34,6 +34,7 @@ export const JA_BRUSHES: TranslationDictionary = {
   'grainMap::Flow': 'ストローク追従',
   'textureMode::Compare': '濃度比較',
   'textureMode::Height': '高さ',
+  'textureMode::Height (Linear)': '高さ（リニア）',
   'textureMode::Outline': '輪郭',
   'dualBlend::Lin Burn': 'リニア焼込',
   'dualBlend::Col Burn': '焼込カラー',
@@ -84,6 +85,7 @@ export const JA_BRUSHES: TranslationDictionary = {
   'tool::eraser': '消しゴム',
   'tool::decoration': 'デコレーション',
   'tool::eyedropper': 'スポイト',
+  'tool::pipette': 'スポイト',
   'tool::hand': '手のひら',
   'tool::zoom': 'ズーム',
   'tool::rotate': '回転',
@@ -128,7 +130,6 @@ export const JA_BRUSHES: TranslationDictionary = {
   'Imported / Custom': '読み込み・カスタム',
   Favorites: 'お気に入り',
   Eraser: '消しゴム',
-  'Standard Eraser Tool': '標準の消しゴムツール',
 
   // Badges
   'brushBadge::Sketch': 'スケッチ',
@@ -314,6 +315,53 @@ export const JA_BRUSHES: TranslationDictionary = {
   'Soft Oil Pastel': 'ソフトオイルパステル',
   'Creamy Oil Pastel with Broad Stylus Tilt Shading & Crisp Coverage Across Rough Paper Peaks':
     'クリーミーなオイルパステル。傾きによる広い面塗りと粗い紙の凹凸への鮮やかな乗りが特徴です。',
+
+  // ===========================================================================
+  // 3a. Everyday Brushes & Erasers (11 Presets)
+  // ===========================================================================
+  'Maru Pen': '丸ペン',
+  'Extra-Fine Round Nib — Hairline Strokes for Hair, Eyelashes & Hatching':
+    '極細の丸ペン。髪の毛、まつ毛、カケアミなどの繊細な線に向いています。',
+
+  'Monoline Fineliner': '均一線ミリペン',
+  'Constant-Width Technical Liner — Panel Frames, Backgrounds & Mechanical Drawing':
+    '太さが変わらない製図用ペン。コマ枠、背景、メカの作画に向いています。',
+
+  'Fude Brush Pen': '筆ペン',
+  'Flexible Japanese Brush Pen — Dramatic Thick-to-Thin Lines With a Dry, Streaky Tail':
+    'しなやかな筆ペン。大きな太細の強弱と、かすれた払いを表現できます。',
+
+  'Soft Airbrush': 'ソフトエアブラシ',
+  'Smooth Airbrush — Gradual Buildup for Shadows, Glow & Gradients':
+    'なめらかなエアブラシ。影、発光、グラデーションを少しずつ重ねられます。',
+
+  'Hard Round': 'ハード円ブラシ',
+  'Crisp Round Brush — Pressure Controls Size':
+    '輪郭のはっきりした丸ブラシ。筆圧で太さが変わります。',
+
+  'Soft Round': 'ソフト円ブラシ',
+  'Soft-Edged Round Brush — Pressure Controls Opacity':
+    '輪郭の柔らかい丸ブラシ。筆圧で不透明度が変わります。',
+
+  'Flat Color / Cel Shading': 'ベタ塗り・アニメ塗り',
+  'Even, Fully Opaque Color — Base Fills & Crisp Anime Shadows':
+    'ムラのない完全不透明の塗り。下塗りやくっきりしたアニメ影に向いています。',
+
+  'Simple Blender': 'シンプルブレンダー',
+  'Clean Round Blender — Smooths Colors Together With No Texture & No Added Paint':
+    'クセのない丸いぼかしブラシ。質感も絵の具も加えずに色をなじませます。',
+
+  'Hard Eraser': 'ハード消しゴム',
+  'Crisp-Edged Eraser — Clean, Complete Removal':
+    '輪郭のはっきりした消しゴム。きれいに完全に消せます。',
+
+  'Soft Eraser': 'ソフト消しゴム',
+  'Feathered Eraser — Fades Edges & Shading, Pressure Controls Strength':
+    '輪郭の柔らかい消しゴム。端や陰影をぼかすように消し、筆圧で強さが変わります。',
+
+  'Kneaded Eraser': '練り消しゴム',
+  'Putty Eraser — Lifts Pencil Little by Little, Lighter With Every Pass':
+    '練り消し。なぞるたびに鉛筆の線を少しずつ薄くします。',
 
   // ===========================================================================
   // 3b. Pro & Blender Expanded Built-in Preset Brushes (28 New Presets)
@@ -912,7 +960,6 @@ export const JA_BRUSHES: TranslationDictionary = {
   'Sub Tool Shortcut': 'サブツールショートカット',
   'Sub Tool options for {name} (move group, shortcut, export)':
     '「{name}」のサブツール設定（グループ移動・ショートカット・書き出し）',
-  '+ Group': '+ グループ',
   '+ Add Sub Tools': '+ サブツールを追加',
   '+ Create New Group': '+ 新規グループを作成',
   'New Group': '新規グループ',
@@ -934,6 +981,22 @@ export const JA_BRUSHES: TranslationDictionary = {
     '含まれる1個のサブツールは元のセクションに安全に戻されます。',
   'Its {count} sub tools will safely return to their default sections.':
     '含まれる{count}個のサブツールは元のセクションに安全に戻されます。',
+  'Delete Group and Brushes':
+    'グループとブラシを削除',
+  'Delete group "{name}" together with its brushes ({count})?':
+    'グループ「{name}」をブラシ（{count}個）ごと削除しますか？',
+  'This permanently removes the brushes from your library and cannot be undone. Default brushes return to their sections.':
+    'ブラシはライブラリから完全に削除され、元に戻せません。初期ブラシは元のセクションに戻ります。',
+  'Its brushes are kept, and imported ones move to "Imported". To remove them too, use "Delete Group and Brushes".':
+    'ブラシは削除されず、読み込んだブラシは「読み込み」に移動します。ブラシも削除するには「グループとブラシを削除」を使ってください。',
+  'Delete All Imported Brushes':
+    '読み込んだブラシをすべて削除',
+  'Delete all brushes in "Imported" ({count})?':
+    '「読み込み」のブラシ（{count}個）をすべて削除しますか？',
+  'This permanently removes them from your library and cannot be undone. Brushes in other groups are not affected.':
+    'ライブラリから完全に削除され、元に戻せません。ほかのグループのブラシには影響しません。',
+  'Deleted brushes: {count}':
+    '削除したブラシ: {count}個',
   'Cancel creating group': 'グループ作成をキャンセル',
   'Group Shortcut': 'グループショートカット',
   'Group Tag Color': 'グループタグカラー',
@@ -990,14 +1053,13 @@ export const JA_BRUSHES: TranslationDictionary = {
   'Reset brush to default': 'ブラシを初期設定に戻す',
   'Brush reset to default': 'ブラシを初期設定に戻しました',
   'Delete Brush': 'ブラシを削除',
-  'Delete brush': 'ブラシを削除',
   'Are you sure you want to delete this brush?': 'このブラシを削除してもよろしいですか？',
   'This permanently removes the brush from your library and cannot be undone.':
     'ライブラリから完全に削除されます。この操作は元に戻せません。',
   'Import Brush': 'ブラシを読み込み',
   'Import Brush...': 'ブラシを読み込み...',
-  'Import Brush (.inkb, .sut)': 'ブラシを読み込み (.inkb, .sut)',
-  'Drop .inkb / .sut': '.inkb / .sut をドロップ',
+  'Import Brush (.inkb, .sut, .sutg)': 'ブラシを読み込み (.inkb, .sut, .sutg)',
+  'Drop .inkb / .sut / .sutg': '.inkb / .sut / .sutg をドロップ',
   'Importing...': '読み込み中...',
   'Import failed': '読み込みに失敗しました',
   'Brush Import Failed': 'ブラシの読み込みに失敗しました',
@@ -1006,6 +1068,10 @@ export const JA_BRUSHES: TranslationDictionary = {
   'Imported custom brush': 'カスタムブラシを読み込みました',
   'Imported "{name}"': '「{name}」を読み込みました',
   'Imported brush "{name}"': 'ブラシ「{name}」を読み込みました',
+  'No brushes were found in this file.': 'このファイルにブラシが見つかりませんでした。',
+  'Imported {count} brushes into "{group}"': '{count} 個のブラシを「{group}」に読み込みました',
+  'Imported {count} brushes into "{group}" ({skipped} other tools skipped)':
+    '{count} 個のブラシを「{group}」に読み込みました（他のツール {skipped} 個はスキップ）',
   'Imported "{name}" into "{group}"': '「{name}」を「{group}」に読み込みました',
   'Imported "{name}" (Notice: {notice})': '「{name}」を読み込みました（注意: {notice}）',
   'Imported "{name}" with {count} CSP import notices':
@@ -1019,7 +1085,6 @@ export const JA_BRUSHES: TranslationDictionary = {
   'Export .inkb': '.inkb 書き出し',
   'Export Brush (.inkb)': 'ブラシを書き出し (.inkb)',
   'Export Active Brush (.inkb)': '選択中のブラシを書き出し (.inkb)',
-  'Export {name} (.inkb)': '「{name}」を書き出し (.inkb)',
   'Exported {fileName}': '{fileName} を書き出しました',
   'Export failed': '書き出しに失敗しました',
   'Brush Export Failed': 'ブラシの書き出しに失敗しました',
@@ -1452,7 +1517,9 @@ export const JA_BRUSHES: TranslationDictionary = {
   Studio: 'スタジオ',
   Stab: '補正',
   Stabilization: '手ブレ補正',
-  'Stabilization & Stroke': '手ブレ補正・ストローク',
+  'Steadies the line while you draw. 0 turns it off, except in Pull-String mode (status bar).':
+    '描画中の線のブレを補正します。0でオフになります(ステータスバーの糸引き補正モードを除く)。',
+  Stroke: 'ストローク',
   'Brush Tip': 'ブラシ先端',
   'Texture & Spray': '紙質・散布効果',
   'Dynamics & Jitter': '筆圧・ジッター',
@@ -1535,22 +1602,29 @@ export const JA_BRUSHES: TranslationDictionary = {
   'Brush over outlines and tight corners to fill only tiny enclosed unfilled pixels. Press [ / ] to resize, Esc to cancel.':
     '線の際や細かい角をなぞると、小さな塗り残しだけを埋めます。[ / ] でサイズ変更、Esc でキャンセル。',
 
+  // Easy Fill Brush
+  'Easy Fill Brush': 'かんたん塗りブラシ',
+  Hatching: 'ハッチング',
+  'Ignore Hatching': 'ハッチングを無視',
+  'Brush over lineart to fill every area the stroke crosses': '線画の上をなぞり、通った領域をすべて塗りつぶします',
+  'Hatching and texture lines up to this wide do not stop the fill. 0 turns it off':
+    'この幅までのハッチングや質感の線では塗りが止まりません。0 でオフ',
+  'Brush across the areas you want to fill. Each one is filled up to its outline when you release. Press [ / ] to resize, Esc to cancel.':
+    '塗りたい領域をなぞってください。離すと、それぞれが輪郭線まで塗りつぶされます。[ / ] でサイズ変更、Esc でキャンセル。',
+
   // Selection Tools
   Rect: '長方形',
   Lasso: '投げなわ',
   Wand: '自動選択',
   Erase: '消去',
+  'Selection Mode': '選択モード',
+  'New selection': '新規選択',
+  'Add to selection': '選択範囲を追加',
+  'Subtract from selection': '選択範囲から削除',
+  'Intersect with selection': '現在の選択範囲との共通部分',
   Contiguous: '隣接ピクセル',
   'Wand Refer Mode': '自動選択の参照元',
-  'Refer: All': '参照: すべて',
-  'Refer: Active': '参照: 編集層',
   Ref: '参照',
-  'Expand +5px': '拡張 +5px',
-  'Expand 5px': '5px 拡張',
-  'Expand Selection by 5px': '選択範囲を 5px 拡張',
-  'Contract 5px': '5px 縮小',
-  'Feather 5px': '5px ぼかし',
-  'Feather Selection (5px)': '選択範囲の境界をぼかす (5px)',
   'Cut Selection (Ctrl+X)': '選択範囲を切り取り (Ctrl+X)',
   'Copy Selection (Ctrl+C)': '選択範囲をコピー (Ctrl+C)',
   'Paste to New Layer (Ctrl+V)': '新規レイヤーに貼り付け (Ctrl+V)',
@@ -1558,7 +1632,6 @@ export const JA_BRUSHES: TranslationDictionary = {
     '選択範囲を新規レイヤーへ移動 (Ctrl+Shift+J)',
   'Move to New Layer': '新規レイヤーへ移動',
   'Delete Selected Section (Del)': '選択範囲内を消去 (Del)',
-  'Delete Section': '選択部分を削除',
   'Delete Outside Selected Section': '選択範囲外を消去',
   'Delete Outside': '選択範囲外を削除',
   'Invert Selection': '選択範囲を反転',
@@ -1771,6 +1844,8 @@ export const JA_BRUSHES: TranslationDictionary = {
   'Divide Method': '分割方法',
   'Divide Frame Border (Same Folder)': 'コマ枠を分割（同一フォルダー）',
   'Divide Frame Folder (2 Folders)': 'コマ枠フォルダーを分割（2フォルダー）',
+  'Hold Shift to keep the dividing line straight (15° steps).':
+    'Shiftキーを押すと、分割線の角度を15°単位で固定できます。',
   'Border Width': '枠線の幅',
   'Vert Gutter': '縦の間隔',
   'Horiz Gutter': '横の間隔',
@@ -1896,8 +1971,8 @@ export const JA_BRUSHES: TranslationDictionary = {
   'Your custom brushes and groups will not be affected.':
     'カスタムブラシやグループには影響しません。',
   'Restored default brushes': 'デフォルトブラシを復元しました',
-  'No brushes available. Import (.inkb / .sut), click New, or restore default brushes.':
-    '利用可能なブラシがありません。インポート（.inkb / .sut）、新規作成、またはデフォルトブラシを復元してください。',
+  'No brushes available. Import (.inkb / .sut / .sutg), click New, or restore default brushes.':
+    '利用可能なブラシがありません。インポート（.inkb / .sut / .sutg）、新規作成、またはデフォルトブラシを復元してください。',
   // Liquify targets & Brush Studio tip library
   'Liquify Target Layers': 'ゆがみの対象レイヤー',
   'Which layers Liquify warps': 'ゆがみをかけるレイヤー',
@@ -1915,6 +1990,9 @@ export const JA_BRUSHES: TranslationDictionary = {
   'Dots': 'ドット',
   'Sampled': 'サンプル',
   'Delete tip {name}': '先端「{name}」を削除',
+  'Rename tip {name}': '先端「{name}」の名前を変更',
+  'selection::Expand': '拡張',
+  'selection::Contract': '縮小',
   'Import an image as a tip': '画像を先端として読み込む',
   'Capture from Canvas': 'キャンバスから取り込む',
   'Drag a box over your canvas and use it as the tip': 'キャンバス上を矩形で囲み、その部分を先端にします',
@@ -1937,7 +2015,7 @@ export const JA_BRUSHES: TranslationDictionary = {
   'Live': 'ライブ',
   'Show Sample S-Curve Stroke': 'S字のサンプルストロークを表示',
   'New Brush': '新規ブラシ',
-  'No decoration brushes. Import (.inkb / .sut) or click New to add one.': 'デコレーションブラシがありません。読み込む（.inkb / .sut）か、「新規」をクリックして追加してください。',
+  'No decoration brushes. Import (.inkb / .sut / .sutg) or click New to add one.': 'デコレーションブラシがありません。読み込む（.inkb / .sut / .sutg）か、「新規」をクリックして追加してください。',
   'Stabilizer Presets & Pull-String Mode': '手ブレ補正のプリセットと糸引きモード',
   'Pull': '糸引き',
   'Stabilizer Presets & Mode': '手ブレ補正のプリセットとモード',

@@ -6,6 +6,7 @@ import {
   CanvasDimensions,
   DocumentTab,
   LayerItem,
+  isPixelOnlyVectorLayer,
 } from '../types/editor';
 import {
   CollabPeer,
@@ -38,6 +39,7 @@ import {
   canMutateCanvas,
   canToggleLayerOwnerLock,
   filterDeletableLayerIds,
+  localizeCollabMessage,
   peerIdEquals,
 } from '../utils/collabPermissions';
 import {
@@ -72,6 +74,7 @@ import {
 } from '../utils/collabEditGuard';
 import { routeCollabLocalPixels } from '../utils/collabLocalPixelsRouter';
 import { runLayerTreeDiffStep } from '../utils/collabLayerTreeDiff';
+import { parkAnimationTimeline } from '../utils/animationEngine';
 import {
   LayerTreeFlushOptions,
   LayerTreeFlushResult,
@@ -635,7 +638,13 @@ export function useCollabSync({
               hardness: 0.9,
               closed: Boolean(s.closed),
             }));
-          void nativeRasterizeVectorLayer(targetLayerId, nativePaths, false)
+          void nativeRasterizeVectorLayer(
+            targetLayerId,
+            nativePaths,
+            false,
+            useDocumentStore.getState().activeDocumentId,
+            { before: beforeStrokes, after: afterStrokes }
+          )
             .then(() => {
               updateLayerThumbnail(targetLayerId, true);
             })
@@ -838,7 +847,7 @@ export function useCollabSync({
         disposeLayerAwaitingSessions(action.layerId);
         const layerId = action.layerId;
         const target = layersRef.current.find((l) => l.id === layerId);
-        if (target?.type === 'vector') {
+        if (target?.type === 'vector' && !isPixelOnlyVectorLayer(target)) {
           target.vectorStrokes = [];
           lastSyncedWireLayersRef.current = lastSyncedWireLayersRef.current.map((wl) =>
             wl.id === layerId ? { ...wl, vectorStrokes: [] } : wl
@@ -914,7 +923,26 @@ export function useCollabSync({
   }, []);
 
   const handleRemoteAnimationSync = useCallback((timeline: AnimationTimeline | null) => {
-    const normalized = normalizeAnimForSync(timeline, null);
+    let normalized = normalizeAnimForSync(timeline, null);
+    // Older app versions don't send sound, camera, motions or symbols at all; that must not
+    // delete them here
+    const { animationTimeline: local, activeDocumentId: localDocId } = useDocumentStore.getState();
+    if (normalized && local) {
+      const {
+        audioClips = local.audioClips,
+        camera = local.camera,
+        motions = local.motions,
+        symbols = local.symbols,
+      } = normalized;
+      normalized = {
+        ...normalized,
+        ...(audioClips ? { audioClips } : {}),
+        ...(camera ? { camera } : {}),
+        ...(motions ? { motions } : {}),
+        ...(symbols ? { symbols } : {}),
+      };
+    }
+    if (!normalized && local && localDocId) parkAnimationTimeline(localDocId, local);
     lastSyncedAnimationRef.current = normalized;
     documentStoreActions.setAnimationTimeline(normalized);
     const activeDocId = useDocumentStore.getState().activeDocumentId;
@@ -1138,8 +1166,8 @@ export function useCollabSync({
     if (!activeGrabbedBrush) return;
     const targetPreset = activeGrabbedBrush.settings.preset;
     return useToolStore.subscribe(() => {
-      const curPreset = useToolStore.getState().brushSettings.preset;
-      if (curPreset !== targetPreset && curPreset !== 'tool-eraser') {
+      const { tool, brushSettings } = useToolStore.getState();
+      if (brushSettings.preset !== targetPreset && tool !== 'eraser') {
         setActiveGrabbedBrush(null);
       }
     });
@@ -1473,7 +1501,7 @@ export function useCollabSync({
         const perm = canDeleteLayer(id, layersRef.current, mp.myPeer.id, mp.myRole);
         if (!perm.allowed) {
           showToast(
-            perm.reason ? td(perm.reason) : t('You do not have permission to delete this layer')
+            perm.reason ? localizeCollabMessage(perm.reason) : t('You do not have permission to delete this layer')
           );
           return;
         }
@@ -1494,7 +1522,7 @@ export function useCollabSync({
         );
         if (allowedIds.length === 0) {
           showToast(
-            blockedReasons[0] ? td(blockedReasons[0]) : t('Selected layers cannot be deleted')
+            blockedReasons[0] ? localizeCollabMessage(blockedReasons[0]) : t('Selected layers cannot be deleted')
           );
           return;
         }
@@ -1542,7 +1570,7 @@ export function useCollabSync({
       if (isSessionActive) {
         const perm = canEditLayerById(id);
         if (!perm.allowed) {
-          showToast(perm.reason ? td(perm.reason) : t('Cannot modify this layer'));
+          showToast(perm.reason ? localizeCollabMessage(perm.reason) : t('Cannot modify this layer'));
           return;
         }
       }
@@ -1556,7 +1584,7 @@ export function useCollabSync({
       if (isSessionActive) {
         const perm = canEditLayerById(id);
         if (!perm.allowed) {
-          showToast(perm.reason ? td(perm.reason) : t('Cannot modify this layer'));
+          showToast(perm.reason ? localizeCollabMessage(perm.reason) : t('Cannot modify this layer'));
           return;
         }
       }
@@ -1570,7 +1598,7 @@ export function useCollabSync({
       if (isSessionActive) {
         const perm = canEditLayerById(id);
         if (!perm.allowed) {
-          showToast(perm.reason ? td(perm.reason) : t('Cannot rename this layer'));
+          showToast(perm.reason ? localizeCollabMessage(perm.reason) : t('Cannot rename this layer'));
           return;
         }
       }
@@ -1584,7 +1612,7 @@ export function useCollabSync({
       if (isSessionActive) {
         const perm = canEditLayerById(id);
         if (!perm.allowed) {
-          showToast(perm.reason ? td(perm.reason) : t('Cannot modify lock on this layer'));
+          showToast(perm.reason ? localizeCollabMessage(perm.reason) : t('Cannot modify lock on this layer'));
           return;
         }
       }
@@ -1600,7 +1628,7 @@ export function useCollabSync({
       if (isSessionActive) {
         const perm = canToggleLayerOwnerLock(target, mp.myPeer.id, mp.myRole);
         if (!perm.allowed) {
-          showToast(perm.reason ? td(perm.reason) : t('Cannot toggle owner lock on this layer'));
+          showToast(perm.reason ? localizeCollabMessage(perm.reason) : t('Cannot toggle owner lock on this layer'));
           return;
         }
       }
@@ -1648,7 +1676,7 @@ export function useCollabSync({
     if (isSessionActive) {
       const perm = canEditLayerById(activeLayerId);
       if (!perm.allowed) {
-        showToast(perm.reason ? td(perm.reason) : t('Cannot clear this layer'));
+        showToast(perm.reason ? localizeCollabMessage(perm.reason) : t('Cannot clear this layer'));
         return;
       }
     }
@@ -1657,7 +1685,7 @@ export function useCollabSync({
       showToast(t('Layer is locked'));
       return;
     }
-    if (active?.type === 'vector') {
+    if (active?.type === 'vector' && !isPixelOnlyVectorLayer(active)) {
       active.vectorStrokes = [];
     }
     clearActiveLayer();

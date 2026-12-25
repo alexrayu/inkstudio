@@ -1,4 +1,4 @@
-import { useCallback } from 'react';
+import { useCallback, useRef } from 'react';
 import {
   ComicFrame,
   FrameDivideMode,
@@ -8,20 +8,24 @@ import {
   TextLayerData,
   TileDelta,
 } from '../../types/editor';
-import { divideFramesInFolder, Point2D } from '../../utils/frameEngine';
+import { documentStoreActions, uiStoreActions } from '../../stores';
+import { CutGutters, divideFramesInFolder, Point2D } from '../../utils/frameEngine';
 import {
+  rasterizeNativeLayer,
   syncNativeLayers,
   updateNativeLayer,
 } from '../../utils/nativeEngineBridge';
-import { syncVectorObjectLayerToGrid } from '../../utils/vectorLayerRenderer';
+import { commitTextLayer } from '../../utils/vectorLayerRenderer';
 import {
   ApplyLayerTreeDeltaResult,
   applyLayerTreeDelta as applyLayerTreeDeltaPure,
   cloneComicFrames,
   cloneLayerItemForHistory,
   createLayerTreeSnapshotDelta,
+  getFolderDescendantIds,
 } from './layerTreeOps';
 import { LayerManagerContext } from './types';
+import { useLiveLayers } from './useLiveLayers';
 import { t } from '../../i18n';
 
 export interface CreateFrameFolderResult {
@@ -70,6 +74,38 @@ export function useLayerSpecialLayers(
     recordLayerHistory,
   } = ctx;
 
+  const { liveDocument } = useLiveLayers(ctx);
+  const layersOf = useCallback(
+    (docId: string | null) => liveDocument(docId)?.layers ?? [],
+    [liveDocument]
+  );
+  /**
+   * Takes back an edit that the engine refused, also in a tab that is no longer the active one.
+   * A layer sync queued behind the edit has already sent it, so the layers are sent again.
+   */
+  const restoreLayer = useCallback(
+    (docId: string | null, id: string, content: Partial<LayerItem>) => {
+      const layers = layersOf(docId).map((l) => (l.id === id ? { ...l, ...content } : l));
+      const isActive = docId === activeSessionIdRef.current;
+      if (isActive) {
+        layersRef.current = layers;
+        setLayers(layers);
+      } else {
+        documentStoreActions.setDocuments((docs) =>
+          docs.map((d) => (d.id === docId ? { ...d, layers } : d))
+        );
+      }
+      if (docId) {
+        void syncNativeLayers(docId, layers, isActive ? activeLayerIdRef.current : null).catch(
+          (err) => console.warn('[Layers] Sync failed:', err)
+        );
+      }
+    },
+    [activeLayerIdRef, activeSessionIdRef, layersOf, layersRef, setLayers]
+  );
+
+  /** Text edits on their way, by document and layer, with the last text the engine has stored. */
+  const pendingTextRef = useRef(new Map<string, { count: number; stored: LayerItem }>());
   const upsertTextLayer = useCallback(
     (textData: TextLayerData, editingLayerId?: string | null): LayerItem => {
       const dims = dimensionsRef.current;
@@ -89,15 +125,28 @@ export function useLayerSpecialLayers(
           const nextLayers = beforeLayers.map((l) => (l.id === editingLayerId ? updated : l));
           layersRef.current = nextLayers;
           setLayers(nextLayers);
-          if (docId) {
-            void syncNativeLayers(docId, nextLayers, activeLayerIdRef.current)
-              .then(() => syncVectorObjectLayerToGrid(updated, dims, docId, true))
-              .then(() => updateLayerThumbnail(editingLayerId, true))
-              .catch(() => {});
-          } else {
-            void syncVectorObjectLayerToGrid(updated, dims, docId, true);
-            updateLayerThumbnail(editingLayerId, true);
-          }
+          const key = `${docId}/${editingLayerId}`;
+          const pending = pendingTextRef.current.get(key) ?? { count: 0, stored: existing };
+          pending.count += 1;
+          pendingTextRef.current.set(key, pending);
+          void commitTextLayer(updated, dims, docId)
+            .then(() => {
+              pending.stored = updated;
+              updateLayerThumbnail(editingLayerId, true);
+            })
+            .catch((err) => {
+              console.warn('[Layers] Text edit failed:', err);
+              uiStoreActions.showToast(t('The text could not be changed'));
+              // A newer edit decides for itself
+              const live = layersOf(docId).find((l) => l.id === editingLayerId);
+              if (live?.textData !== updated.textData) return;
+              const { name, textData: storedText } = pending.stored;
+              restoreLayer(docId, editingLayerId, { name, textData: storedText });
+            })
+            .finally(() => {
+              pending.count -= 1;
+              if (pending.count === 0) pendingTextRef.current.delete(key);
+            });
           return updated;
         }
       }
@@ -119,12 +168,14 @@ export function useLayerSpecialLayers(
       layersRef.current = nextLayers;
       setLayers(nextLayers);
       if (docId) {
-        void syncNativeLayers(docId, nextLayers, created.id)
-          .then(() => syncVectorObjectLayerToGrid(withData, dims, docId, false))
+        // Both take their place in the order now, before any later edit of the text
+        void Promise.all([
+          syncNativeLayers(docId, nextLayers, created.id),
+          commitTextLayer(withData, dims, docId),
+        ])
           .then(() => updateLayerThumbnail(created.id, true))
-          .catch(() => {});
+          .catch((err) => console.warn('[Layers] Adding text failed:', err));
       } else {
-        void syncVectorObjectLayerToGrid(withData, dims, docId, false);
         updateLayerThumbnail(created.id, true);
       }
       recordLayerHistory(
@@ -141,8 +192,10 @@ export function useLayerSpecialLayers(
       activeSessionIdRef,
       addLayer,
       dimensionsRef,
+      layersOf,
       layersRef,
       recordLayerHistory,
+      restoreLayer,
       setLayers,
       suppressHistoryDepthRef,
       updateLayerThumbnail,
@@ -283,7 +336,8 @@ export function useLayerSpecialLayers(
       cutEnd: Point2D,
       dpi = 600,
       mode: FrameDivideMode = 'same-folder',
-      historyLabel?: string
+      historyLabel?: string,
+      gutters?: CutGutters
     ): DivideFrameFolderActionResult => {
       const current = layersRef.current;
       const folderIdx = current.findIndex((l) => l.id === folderId && l.type === 'frame-folder');
@@ -292,7 +346,7 @@ export function useLayerSpecialLayers(
       const frames = folder.comicFrames || [];
       if (frames.length === 0) return { divided: false };
 
-      const result = divideFramesInFolder(frames, cutStart, cutEnd, dpi, mode);
+      const result = divideFramesInFolder(frames, cutStart, cutEnd, dpi, mode, gutters);
       if (!result.divided) return { divided: false };
 
       const beforeFrames = cloneComicFrames(frames);
@@ -341,15 +395,25 @@ export function useLayerSpecialLayers(
         comicFrames: group2Frames,
       };
 
-      const directChildren = current.filter((l) => l.parentId === folder.id);
+      // The whole subtree is copied, so layers in nested folders show up in both panels
+      const descendantIds = new Set(getFolderDescendantIds(current, folder.id));
+      const descendants = current.filter((l) => descendantIds.has(l.id));
+      const cloneIds = new Map<string, string>([[folder.id, newFolderId]]);
       const duplicates: Array<[string, string]> = [];
-      const clonedChildren: LayerItem[] = directChildren.map((child) => {
+      for (const child of descendants) {
         const cloneId = `${child.type}-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+        cloneIds.set(child.id, cloneId);
         duplicates.push([child.id, cloneId]);
+      }
+      const clonedChildren: LayerItem[] = descendants.map((child) => {
+        const cloneId = cloneIds.get(child.id)!;
         return {
           ...child,
           id: cloneId,
-          parentId: newFolderId,
+          parentId: cloneIds.get(child.parentId ?? '') ?? newFolderId,
+          comicFrames: child.comicFrames
+            ? cloneComicFrames(child.comicFrames).map((f) => ({ ...f, layerId: cloneId }))
+            : undefined,
           textData: child.textData ? JSON.parse(JSON.stringify(child.textData)) : undefined,
           vectorStrokes: child.vectorStrokes
             ? JSON.parse(JSON.stringify(child.vectorStrokes))
@@ -458,12 +522,7 @@ export function useLayerSpecialLayers(
         return false;
       }
 
-      const dims = dimensionsRef.current;
       const docId = activeSessionIdRef.current;
-      if (target.type === 'text') {
-        syncVectorObjectLayerToGrid(target, dims, docId);
-      }
-
       const nextLayers = beforeLayers.map((l) => {
         if (l.id !== id) return l;
         const { textData: _td, vectorStrokes: _vs, ...rest } = l;
@@ -476,16 +535,20 @@ export function useLayerSpecialLayers(
       setLayers(nextLayers);
 
       if (docId) {
-        void syncNativeLayers(docId, nextLayers, activeLayerIdRef.current);
+        void rasterizeNativeLayer(docId, id).catch((err) => {
+          console.warn('[Layers] Rasterizing failed:', err);
+          uiStoreActions.showToast(t('The layer could not be rasterized'));
+          const { type, textData, vectorStrokes } = target;
+          restoreLayer(docId, id, { type, textData, vectorStrokes });
+        });
       }
       updateLayerThumbnail(id, true);
       return true;
     },
     [
-      activeLayerIdRef,
       activeSessionIdRef,
-      dimensionsRef,
       layersRef,
+      restoreLayer,
       setLayers,
       updateLayerThumbnail,
     ]

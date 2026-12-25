@@ -90,7 +90,8 @@ export function commitVectorStrokeOrErase({
       currentLayerId,
       toNativeVectorStrokes(updatedStrokes),
       true,
-      docId
+      docId,
+      { before: prevStrokes, after: updatedStrokes }
     ).catch(() => {});
 
     pushHistoryStep(
@@ -139,7 +140,8 @@ export function commitVectorStrokeOrErase({
     currentLayerId,
     toNativeVectorStrokes(updatedStrokes),
     true,
-    docId
+    docId,
+    { before: prevStrokes, after: updatedStrokes }
   ).catch(() => {});
 
   const vPad = Math.ceil(Math.max(16, bs.size || 10));
