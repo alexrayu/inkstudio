@@ -1261,6 +1261,8 @@ export function useCollabSync({
   // Reactive full layer-tree & property diff broadcaster (catches every UI/menu/shortcut/auto-action mutation)
   useEffect(() => {
     if (!mp.isConnected) {
+      // What the user changes while the link is down is sent as a diff once it is back.
+      if (mp.isReconnecting) return;
       wasConnectedRef.current = false;
       lastSyncedSourceLayersRef.current = [];
       lastSyncedWireLayersRef.current = [];
@@ -1275,7 +1277,7 @@ export function useCollabSync({
     }
 
     runLayerTreeDiff(layers);
-  }, [layers, mp.isConnected, mp.myRole, runLayerTreeDiff]);
+  }, [layers, mp.isConnected, mp.isReconnecting, mp.myRole, runLayerTreeDiff]);
 
   /**
    * Mirrors a LOCAL non-brush tool mutation (fill, shape, gradient, filter, liquify, transform,
@@ -1317,15 +1319,21 @@ export function useCollabSync({
   }, [mp.isConnected]);
 
   // Reactive document-level state broadcaster: Perspective Ruler, Straight Ruler, Animation Timeline
+  const docStateSharedRef = useRef(false);
   useEffect(() => {
-    const state = useDocumentStore.getState();
-    lastSyncedPerspectiveRef.current = state.perspectiveRuler;
-    lastSyncedStraightRef.current = state.straightRuler;
-    lastSyncedAnimationRef.current = normalizeAnimForSync(state.animationTimeline, null);
+    // Keep what peers know while the link is down: the difference goes out after the reconnect.
+    if (mp.isReconnecting && !mp.isConnected) return;
+    if (!docStateSharedRef.current || !mp.isConnected) {
+      const state = useDocumentStore.getState();
+      lastSyncedPerspectiveRef.current = state.perspectiveRuler;
+      lastSyncedStraightRef.current = state.straightRuler;
+      lastSyncedAnimationRef.current = normalizeAnimForSync(state.animationTimeline, null);
+    }
+    docStateSharedRef.current = mp.isConnected;
 
     if (!mp.isConnected || !canMutateCanvas(mp.myRole)) return;
 
-    return useDocumentStore.subscribe(() => {
+    const sendChanges = () => {
       if (!multiplayerService.isConnected()) return;
       const nextState = useDocumentStore.getState();
 
@@ -1347,8 +1355,10 @@ export function useCollabSync({
         lastSyncedAnimationRef.current = normalizedAnim;
         multiplayerService.sendAnimationSync(normalizedAnim);
       }
-    });
-  }, [mp.isConnected, mp.myRole]);
+    };
+    sendChanges();
+    return useDocumentStore.subscribe(sendChanges);
+  }, [mp.isConnected, mp.isReconnecting, mp.myRole]);
 
   const isSessionActive = mp.isConnected || mp.isReconnecting;
 

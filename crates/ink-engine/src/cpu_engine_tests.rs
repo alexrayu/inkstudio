@@ -572,3 +572,54 @@ fn cpu_viewport_frame_time_profile() {
     profile_canvas(20000, 0.05);
     profile_canvas(20000, 1.0);
 }
+
+/// A peer's tile that lands while the pen is down must survive pen-up, and undo must take back
+/// only the own stroke.
+#[test]
+fn cpu_engine_peer_tile_during_a_stroke_survives_commit_and_undo() {
+    use crate::collab::{apply_room_tile, encode_tile_packet_for};
+    let (handle, mut producers) = spawn_cpu_engine(256, 256);
+    let docs = handle.documents();
+    let lid = docs.read().get_document("cpu-doc").unwrap().active_layer_id.clone().unwrap();
+    let pixel = |x: i32, y: i32| -> Vec<u8> {
+        docs.read()
+            .get_document("cpu-doc")
+            .unwrap()
+            .layer(&lid)
+            .unwrap()
+            .grid
+            .read_rgba8_rect(RectI32::new(x, y, 1, 1), false, None)
+            .unwrap()
+    };
+
+    push_samples(&mut producers, &horizontal_stroke(60.0, false));
+    std::thread::sleep(Duration::from_millis(150));
+    assert!(pixel(140, 60)[0] > 200, "the live stroke is in the layer");
+
+    // The peer's version of the same tile: a blue bar at the bottom, no red stroke.
+    let c = TileCoord::new(0, 0);
+    let mut raw = vec![0u8; BYTES_32BIT];
+    raw[200 * TILE_SIZE * 4..230 * TILE_SIZE * 4]
+        .as_chunks_mut::<4>()
+        .0
+        .fill([0, 0, 255, 255]);
+    let peer = TileData::from_raw_auto_compact(TileFormat::Color32Bit, TileKind::Raster, raw);
+    let pkt = encode_tile_packet_for(c, Some(&peer), TileFormat::Color32Bit, None).unwrap();
+    {
+        let mut mgr = docs.write();
+        let doc = mgr.get_document_mut("cpu-doc").unwrap();
+        apply_room_tile(doc, &lid, &pkt, 1, None).unwrap();
+    }
+    assert_eq!(pixel(100, 210), [0, 0, 255, 255]);
+    assert!(pixel(140, 60)[0] > 200, "the stroke stays visible while drawing");
+
+    push_samples(&mut producers, &[(220.0, 60.0, 2), (220.0, 60.0, 3)]);
+    std::thread::sleep(Duration::from_millis(250));
+    assert_eq!(pixel(100, 210), [0, 0, 255, 255], "pen-up erased the peer's stroke");
+    assert!(pixel(140, 60)[0] > 200);
+
+    docs.write().get_document_mut("cpu-doc").unwrap().undo();
+    assert_eq!(pixel(100, 210), [0, 0, 255, 255], "undo erased the peer's stroke");
+    assert_eq!(pixel(140, 60)[3], 0, "undo takes the own stroke back");
+    handle.shutdown();
+}

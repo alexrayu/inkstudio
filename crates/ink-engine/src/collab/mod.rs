@@ -32,6 +32,8 @@ pub const TILE_BYTES_32BIT: usize = 262_144;
 
 mod drafts;
 pub use drafts::*;
+mod shadow;
+pub use shadow::*;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -223,6 +225,8 @@ pub struct CollabTileCapture {
     pub layer_id: LayerId,
     pub format: TileFormat,
     pub tiles: Vec<(TileCoord, Option<Arc<TileData>>)>,
+    /// Room version each tile was built on, see [`CollabShadow`] (parallel to `tiles`).
+    pub bases: Vec<u32>,
 }
 
 struct CaptureStore {
@@ -259,7 +263,15 @@ pub fn capture_layer_tiles(
     coords: &[TileCoord],
 ) -> Option<CollabTileCapture> {
     let layer = doc.layer(layer_id)?;
+    let bases = with_shadow(|s| match s {
+        Some(s) => {
+            s.note_local_edit(doc, layer_id, coords);
+            coords.iter().map(|&c| s.base_of(layer_id, c)).collect()
+        }
+        None => vec![0; coords.len()],
+    });
     Some(CollabTileCapture {
+        bases,
         layer_id: layer_id.to_string(),
         format: layer.grid.format,
         tiles: coords

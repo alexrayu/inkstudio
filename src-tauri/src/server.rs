@@ -33,6 +33,9 @@ const CLIENT_CHANNEL_CAPACITY: usize = 2048;
 const MAX_WS_MESSAGE_BYTES: usize = 8 * 1024 * 1024; // 8 MB
 const MAX_CONCURRENT_CLIENTS: usize = 16;
 const WS_PING_INTERVAL_SECS: u64 = 25;
+/// A client that sent nothing at all (not even the automatic Pong) for this long is gone: its
+/// link died without a close handshake (Wi-Fi drop, sleep), so it must not stay as a ghost peer.
+const WS_CLIENT_SILENCE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
 
 // Binary wire protocol constants (must stay aligned with src/services/multiplayerService.ts)
 const BINARY_MAGIC_0: u8 = 0x49; // 'I'
@@ -54,6 +57,13 @@ const CODE_BRUSH_PROFILE_REQUEST: u8 = 0x0c;
 const CODE_STROKE_CHUNK_V2: u8 = 0x0d;
 const CODE_PING: u8 = 0x0e;
 const CODE_PONG: u8 = 0x0f;
+/// `[token u32][base u32]` + `CODE_TILE_DELTA` payload: a tile that names the room version it was
+/// built on. Relayed as a plain `CODE_TILE_DELTA`, or refused when the tile moved on since.
+const CODE_TILE_VERSIONED: u8 = 0x10;
+/// Relay -> author: `[token u32][seq u32, 0 = refused][layer id len u16][layer id][tx i32][ty i32]`.
+/// `tx == i32::MIN` answers a `LAYER_CLEAR` that carried a `token`.
+const CODE_TILE_VERDICT: u8 = 0x11;
+const VERDICT_WHOLE_LAYER: i32 = i32::MIN;
 
 const STROKE_START_BINARY_VERSION: u8 = 0x02;
 const PING_PAYLOAD_BYTES: usize = 12;
@@ -83,8 +93,8 @@ const MAX_SYNC_VECTOR_STROKES: usize = 20_000;
 const MAX_OP_LOG_ENTRIES: usize = 4096;
 const MAX_OP_LOG_BYTES: usize = 64 * 1024 * 1024; // 64 MB
 const OP_LOG_COMPACT_STALE_THRESHOLD: usize = 32;
-const MAX_STORED_TILES: usize = 16_384;
-const MAX_TILE_STORE_BYTES: usize = 256 * 1024 * 1024; // 256 MB
+const MAX_STORED_TILES: usize = 65_536;
+const MAX_TILE_STORE_BYTES: usize = 768 * 1024 * 1024; // 768 MB
 const MAX_TILE_TOMBSTONES: usize = 4096;
 const MAX_MASK_PACKETS_PER_LAYER: usize = 128;
 const MAX_MASK_STORE_BYTES: usize = 32 * 1024 * 1024; // 32 MB
@@ -100,8 +110,10 @@ const MAX_SYNC_RESYNC_RETRIES: usize = 2;
 
 // Per-client message and bandwidth token bucket limits.
 // Burst headroom accommodates progressive tile streaming on room join.
-const CLIENT_MSG_BURST: f64 = 1000.0;
-const CLIENT_MSG_REFILL_PER_SEC: f64 = 400.0;
+// A client over its limit is slowed down (its frames wait in the socket), never disconnected:
+// seeding a large document or a bucket fill legitimately sends thousands of tiles at once.
+const CLIENT_MSG_BURST: f64 = 4000.0;
+const CLIENT_MSG_REFILL_PER_SEC: f64 = 2000.0;
 const CLIENT_BYTES_BURST: f64 = 32.0 * 1024.0 * 1024.0;
 const CLIENT_BYTES_REFILL_PER_SEC: f64 = 16.0 * 1024.0 * 1024.0;
 
@@ -289,7 +301,6 @@ struct OpLogEntry {
 
 #[derive(Clone)]
 struct StoredMaskPacket {
-    seq: u64,
     packet: Arc<Vec<u8>>,
 }
 
@@ -423,7 +434,7 @@ struct SnapshotSyncPlan {
     masks: Vec<Arc<Vec<u8>>>,
 }
 
-struct DeltaResyncSnapshot {
+struct ResyncSnapshot {
     snapshot_seq: u64,
     doc_sync_response: Arc<String>,
     tiles: Vec<Arc<Vec<u8>>>,
@@ -448,6 +459,13 @@ enum HandleTextOutcome {
     },
 }
 
+/// Last change of something: its `seq` and the peer that made it.
+#[derive(Clone, Debug, Default)]
+struct Head {
+    seq: u64,
+    peer_id: String,
+}
+
 struct RoomState {
     room_name: String,
     seq: u64,
@@ -464,6 +482,14 @@ struct RoomState {
     tile_store_bytes: usize,
     /// Authoritative latest `seq` per `TileKey` (both live tiles and tombstones) used for op_log compaction and delta resync.
     tile_latest_seq: HashMap<TileKey, u64>,
+    /// Version and author of every tile the room ever held, for `CODE_TILE_VERSIONED`.
+    tile_heads: HashMap<TileKey, Head>,
+    /// Version and author of the last `LAYER_CLEAR` per layer, and of the last `CANVAS_RESIZE`.
+    layer_heads: HashMap<String, Head>,
+    canvas_head: Head,
+    /// Tiles dropped from `tiles` only because the store hit its cap. They are NOT empty: a
+    /// resync for them is forwarded to the host instead of being answered with a tombstone.
+    evicted_tiles: HashSet<TileKey>,
     /// Bounded recent empty-tile tombstones keyed by `TileKey` so delta resync communicates deletions after `cursor_seq`.
     tile_tombstones: HashMap<TileKey, (u64, Arc<Vec<u8>>)>,
     masks: HashMap<String, Vec<StoredMaskPacket>>,
@@ -499,6 +525,10 @@ impl RoomState {
             tiles: HashMap::new(),
             tile_store_bytes: 0,
             tile_latest_seq: HashMap::new(),
+            tile_heads: HashMap::new(),
+            layer_heads: HashMap::new(),
+            canvas_head: Head::default(),
+            evicted_tiles: HashSet::new(),
             tile_tombstones: HashMap::new(),
             masks: HashMap::new(),
             mask_store_bytes: 0,
@@ -750,6 +780,28 @@ impl RoomState {
         self.send_direct(client_id, OutboundFrame::Binary(Arc::new(frame)));
     }
 
+    /// Asks the host to send tiles the capped store no longer has (the host's own document does).
+    fn request_evicted_tiles_from_host(&mut self, client_id: usize, keys: &[TileKey]) {
+        let Some(host_id) = self.host_client_id.filter(|&h| h != client_id) else {
+            return;
+        };
+        let Some(sender) = self.peers.get(&client_id).map(|p| p.id.clone()) else {
+            return;
+        };
+        for chunk in keys.chunks(256) {
+            let tile_keys: Vec<String> = chunk
+                .iter()
+                .map(|k| format!("{}:{}:{}", k.layer_id, k.tile_x, k.tile_y))
+                .collect();
+            let msg = serde_json::json!({
+                "type": "TILE_RESYNC_REQUEST",
+                "senderId": sender,
+                "tileKeys": tile_keys,
+            });
+            self.send_direct(host_id, OutboundFrame::Text(Arc::new(msg.to_string())));
+        }
+    }
+
     /// `(columns, rows)` of the document's 256-px tile grid, `None` when unknown or huge.
     fn document_tile_grid(&self) -> Option<(i32, i32)> {
         let w = self.doc.dimensions.get("width")?.as_u64()?;
@@ -900,6 +952,43 @@ impl RoomState {
         }
     }
 
+    fn head_now(&self, client_id: usize) -> Head {
+        Head {
+            seq: self.seq,
+            peer_id: self.client_peer_id(client_id).unwrap_or_default().to_string(),
+        }
+    }
+
+    /// Whether a tile built on version `base` may replace the room's: nobody else changed the
+    /// tile since. The author's own later tiles were built on the earlier ones.
+    fn tile_is_current(&self, client_id: usize, key: &TileKey, base: u32) -> bool {
+        let me = self.client_peer_id(client_id).unwrap_or_default();
+        [
+            self.tile_heads.get(key),
+            self.layer_heads.get(&key.layer_id),
+            Some(&self.canvas_head),
+        ]
+        .into_iter()
+        .flatten()
+        .all(|h| h.seq <= base as u64 || (!me.is_empty() && h.peer_id == me))
+    }
+
+    fn send_tile_verdict(&self, client_id: usize, token: u32, seq: u64, layer_id: &str, at: (i32, i32)) {
+        let lid = layer_id.as_bytes();
+        let payload_len = 4 + 4 + 2 + lid.len() + 8;
+        let mut pkt = Vec::with_capacity(BINARY_HEADER_BYTES + payload_len);
+        pkt.extend_from_slice(&[BINARY_MAGIC_0, BINARY_MAGIC_1, CODE_TILE_VERDICT]);
+        pkt.extend_from_slice(&0u32.to_le_bytes());
+        pkt.extend_from_slice(&(payload_len as u32).to_le_bytes());
+        pkt.extend_from_slice(&token.to_le_bytes());
+        pkt.extend_from_slice(&(seq as u32).to_le_bytes());
+        pkt.extend_from_slice(&(lid.len() as u16).to_le_bytes());
+        pkt.extend_from_slice(lid);
+        pkt.extend_from_slice(&at.0.to_le_bytes());
+        pkt.extend_from_slice(&at.1.to_le_bytes());
+        self.send_direct(client_id, OutboundFrame::Binary(Arc::new(pkt)));
+    }
+
     fn prune_layer_tiles(&mut self, layer_id: &str) {
         let mut freed = 0usize;
         self.tiles.retain(|k, v| {
@@ -912,6 +1001,7 @@ impl RoomState {
         });
         self.tile_store_bytes = self.tile_store_bytes.saturating_sub(freed);
         self.tile_latest_seq.retain(|k, _| k.layer_id != layer_id);
+        self.evicted_tiles.retain(|k| k.layer_id != layer_id);
         self.tile_tombstones.retain(|k, _| k.layer_id != layer_id);
     }
 
@@ -951,6 +1041,8 @@ impl RoomState {
             .retain(|k, _| live_ids.contains(k.layer_id.as_str()));
         self.tile_tombstones
             .retain(|k, _| live_ids.contains(k.layer_id.as_str()));
+        self.evicted_tiles
+            .retain(|k| live_ids.contains(k.layer_id.as_str()));
 
         let mut freed_masks = 0usize;
         self.masks.retain(|lid, packets| {
@@ -1118,6 +1210,7 @@ impl RoomState {
                 "assignedLayerId": assigned_layer_id,
                 "assignedRole": assigned_role.as_str(),
                 "isReconnect": is_reconnect,
+                "tileVersions": true,
             })
             .to_string(),
         )
@@ -1242,7 +1335,6 @@ impl RoomState {
         target_peer_id: &str,
         assigned_layer_id: Option<&str>,
         snapshot_seq: u64,
-        is_delta_resync: bool,
     ) -> Arc<String> {
         let layers_json: Vec<serde_json::Value> = self
             .doc
@@ -1251,7 +1343,7 @@ impl RoomState {
             .cloned()
             .map(serde_json::Value::Object)
             .collect();
-        let mut payload = serde_json::json!({
+        let payload = serde_json::json!({
             "type": "DOC_SYNC_RESPONSE",
             "seq": snapshot_seq,
             "targetPeerId": target_peer_id,
@@ -1263,10 +1355,8 @@ impl RoomState {
             "perspectiveRuler": self.doc.perspective_ruler,
             "straightRuler": self.doc.straight_ruler,
             "animationTimeline": self.doc.animation_timeline,
+            "tileVersions": true,
         });
-        if is_delta_resync {
-            payload["isDeltaResync"] = serde_json::Value::Bool(true);
-        }
         Arc::new(payload.to_string())
     }
 
@@ -1302,7 +1392,6 @@ impl RoomState {
             target_peer_id,
             assigned_layer_id.as_deref(),
             snapshot_seq,
-            false,
         );
 
         let layer_priorities = self.compute_layer_sync_priorities();
@@ -1343,26 +1432,13 @@ impl RoomState {
         })
     }
 
-    fn build_delta_resync_snapshot(
-        &self,
-        target_peer_id: &str,
-        since_seq: u64,
-    ) -> DeltaResyncSnapshot {
+    fn build_resync_snapshot(&self, target_peer_id: &str) -> ResyncSnapshot {
         let snapshot_seq = self.seq;
         let doc_sync_response =
-            self.build_doc_sync_response_json(target_peer_id, None, snapshot_seq, true);
+            self.build_doc_sync_response_json(target_peer_id, None, snapshot_seq);
         let layer_priorities = self.compute_layer_sync_priorities();
 
-        let mut tile_entries: Vec<(&TileKey, &Arc<Vec<u8>>)> = self
-            .tiles
-            .iter()
-            .filter(|(k, _)| self.tile_latest_seq.get(*k).copied().unwrap_or(0) > since_seq)
-            .collect();
-        for (k, (tomb_seq, pkt)) in &self.tile_tombstones {
-            if *tomb_seq > since_seq && !self.tiles.contains_key(k) {
-                tile_entries.push((k, pkt));
-            }
-        }
+        let mut tile_entries: Vec<(&TileKey, &Arc<Vec<u8>>)> = self.tiles.iter().collect();
         self.sort_tiles_by_priority(&mut tile_entries, &layer_priorities);
         let tiles: Vec<Arc<Vec<u8>>> = tile_entries
             .into_iter()
@@ -1384,13 +1460,11 @@ impl RoomState {
         let mut masks = Vec::new();
         for (_, pkts) in mask_entries {
             for entry in pkts {
-                if entry.seq > since_seq {
-                    masks.push(Arc::clone(&entry.packet));
-                }
+                masks.push(Arc::clone(&entry.packet));
             }
         }
 
-        DeltaResyncSnapshot {
+        ResyncSnapshot {
             snapshot_seq,
             doc_sync_response,
             tiles,
@@ -1977,6 +2051,10 @@ impl RoomState {
                     return HandleTextOutcome::None;
                 }
                 self.apply_layer_delete(&obj);
+                if let Some(layer_id) = obj.get("layerId").and_then(|v| v.as_str()) {
+                    self.tile_heads.retain(|k, _| k.layer_id != layer_id);
+                    self.layer_heads.remove(layer_id);
+                }
                 self.commit_and_broadcast_text(client_id, obj, true);
                 HandleTextOutcome::None
             }
@@ -1991,7 +2069,15 @@ impl RoomState {
                     return HandleTextOutcome::None;
                 }
                 self.apply_layer_clear(&obj);
+                let token = obj.get("token").and_then(|v| v.as_u64());
+                let layer_id = obj.get("layerId").and_then(|v| v.as_str()).unwrap_or_default().to_string();
                 self.commit_and_broadcast_text(client_id, obj, true);
+                self.tile_heads.retain(|k, _| k.layer_id != layer_id);
+                self.layer_heads.insert(layer_id.clone(), self.head_now(client_id));
+                if let Some(token) = token {
+                    let at = (VERDICT_WHOLE_LAYER, 0);
+                    self.send_tile_verdict(client_id, token as u32, self.seq, &layer_id, at);
+                }
                 HandleTextOutcome::None
             }
 
@@ -2269,6 +2355,10 @@ impl RoomState {
                     }
                 }
                 self.commit_and_broadcast_text(client_id, obj, true);
+                // Tiles moved: only what was built on the resized canvas may follow.
+                self.canvas_head = self.head_now(client_id);
+                self.tile_heads.clear();
+                self.layer_heads.clear();
                 HandleTextOutcome::None
             }
 
@@ -2357,6 +2447,7 @@ impl RoomState {
                 }
                 if self.doc.initialized {
                     let mut sent_keys: HashSet<TileKey> = HashSet::new();
+                    let mut from_host: Vec<TileKey> = Vec::new();
                     if let Some(tile_keys) = obj.get("tileKeys").and_then(|v| v.as_array()) {
                         for raw_key in tile_keys.iter().take(256) {
                             let Some(key_str) = raw_key.as_str() else {
@@ -2366,6 +2457,10 @@ impl RoomState {
                                 continue;
                             };
                             if !sent_keys.insert(tile_key.clone()) {
+                                continue;
+                            }
+                            if self.evicted_tiles.contains(&tile_key) {
+                                from_host.push(tile_key);
                                 continue;
                             }
                             self.send_tile_resync_packet(client_id, &tile_key);
@@ -2411,11 +2506,19 @@ impl RoomState {
                                 }
                             }
                             for k in keys {
-                                if sent_keys.insert(k.clone()) {
+                                if !sent_keys.insert(k.clone()) {
+                                    continue;
+                                }
+                                if self.evicted_tiles.contains(&k) {
+                                    from_host.push(k);
+                                } else {
                                     self.send_tile_resync_packet(client_id, &k);
                                 }
                             }
                         }
+                    }
+                    if !from_host.is_empty() {
+                        self.request_evicted_tiles_from_host(client_id, &from_host);
                     }
                     return HandleTextOutcome::None;
                 }
@@ -2470,7 +2573,34 @@ impl RoomState {
         self.apply_binary_frame_with_precomposed(client_id, frame, None);
     }
 
+    /// Commits one binary frame; a tile that names its version is answered with a verdict.
     fn apply_binary_frame_with_precomposed(
+        &mut self,
+        client_id: usize,
+        frame: ValidatedBinaryFrame,
+        precomposed_subrect: Option<(Arc<Vec<u8>>, Vec<u8>)>,
+    ) {
+        let ParsedBinaryKind::Tile { key, .. } = &frame.kind else {
+            self.commit_binary_frame(client_id, frame, precomposed_subrect);
+            return;
+        };
+        let (key, versioned) = (key.clone(), frame.versioned);
+        let before = self.seq;
+        if versioned.is_none_or(|(_, base)| self.tile_is_current(client_id, &key, base)) {
+            self.commit_binary_frame(client_id, frame, precomposed_subrect);
+        }
+        let accepted = self.tile_latest_seq.get(&key).copied().filter(|&s| s > before);
+        if let Some(seq) = accepted {
+            let head = Head { seq, ..self.head_now(client_id) };
+            self.tile_heads.insert(key.clone(), head);
+        }
+        if let Some((token, _)) = versioned {
+            let at = (key.tile_x, key.tile_y);
+            self.send_tile_verdict(client_id, token, accepted.unwrap_or(0), &key.layer_id, at);
+        }
+    }
+
+    fn commit_binary_frame(
         &mut self,
         client_id: usize,
         frame: ValidatedBinaryFrame,
@@ -2603,6 +2733,7 @@ impl RoomState {
         match frame.kind {
             ParsedBinaryKind::Tile { key, codec } => {
                 let is_empty = codec == TILE_CODEC_EMPTY;
+                self.evicted_tiles.remove(&key);
                 if is_empty {
                     if let Some(old) = self.tiles.remove(&key) {
                         self.tile_store_bytes = self.tile_store_bytes.saturating_sub(old.len());
@@ -2668,6 +2799,7 @@ impl RoomState {
                         if let Some(evicted) = self.tiles.remove(&evict_key) {
                             self.tile_store_bytes =
                                 self.tile_store_bytes.saturating_sub(evicted.len());
+                            self.evicted_tiles.insert(evict_key);
                         }
                     }
                     let next_bytes = self
@@ -2699,7 +2831,6 @@ impl RoomState {
                         self.masks.insert(
                             layer_id,
                             vec![StoredMaskPacket {
-                                seq,
                                 packet: Arc::clone(&pkt),
                             }],
                         );
@@ -2719,7 +2850,6 @@ impl RoomState {
                     if fits {
                         self.mask_store_bytes = self.mask_store_bytes.saturating_add(pkt_len);
                         self.masks.entry(layer_id).or_default().push(StoredMaskPacket {
-                            seq,
                             packet: Arc::clone(&pkt),
                         });
                     } else {
@@ -2824,6 +2954,17 @@ impl RoomState {
         }
 
         let peer_id = removed_peer.map(|p| p.id).or(fallback_peer_id);
+        // An old socket can time out after its owner already came back on a new one: the peer is
+        // still here, and announcing it as gone would drop its cursor and live strokes.
+        if let Some(pid) = &peer_id {
+            if self
+                .peers
+                .iter()
+                .any(|(cid, p)| p.id == *pid && self.clients.contains_key(cid))
+            {
+                return;
+            }
+        }
         let seq = self.next_seq();
         let leave_msg = match &peer_id {
             Some(pid) => serde_json::json!({
@@ -2876,6 +3017,15 @@ impl TokenBucket {
         } else {
             false
         }
+    }
+
+    /// Always takes `cost`, and returns how long the caller must wait to stay within the rate.
+    fn consume_or_wait(&mut self, cost: f64) -> std::time::Duration {
+        if self.try_consume(cost) {
+            return std::time::Duration::ZERO;
+        }
+        self.tokens -= cost;
+        std::time::Duration::from_secs_f64((-self.tokens / self.refill_per_sec).max(0.0))
     }
 }
 
@@ -5430,6 +5580,8 @@ enum ParsedBinaryKind {
 
 struct ValidatedBinaryFrame {
     bin: Vec<u8>,
+    /// `(token, base)` of a `CODE_TILE_VERSIONED` frame; `bin` is the plain tile it carried.
+    versioned: Option<(u32, u32)>,
     kind: ParsedBinaryKind,
 }
 
@@ -5441,6 +5593,21 @@ fn parse_incoming_binary_frame(bin: Vec<u8>) -> Option<ValidatedBinaryFrame> {
     }
     if bin[0] != BINARY_MAGIC_0 || bin[1] != BINARY_MAGIC_1 {
         return None;
+    }
+    if bin[2] == CODE_TILE_VERSIONED {
+        let len = u32::from_le_bytes([bin[7], bin[8], bin[9], bin[10]]) as usize;
+        if len < 8 || BINARY_HEADER_BYTES.checked_add(len) != Some(bin.len()) {
+            return None;
+        }
+        let at = |o: usize| u32::from_le_bytes([bin[o], bin[o + 1], bin[o + 2], bin[o + 3]]);
+        let versioned = (at(BINARY_HEADER_BYTES), at(BINARY_HEADER_BYTES + 4));
+        let mut bin = bin;
+        bin.drain(BINARY_HEADER_BYTES..BINARY_HEADER_BYTES + 8);
+        bin[2] = CODE_TILE_DELTA;
+        bin[7..11].copy_from_slice(&((len - 8) as u32).to_le_bytes());
+        let mut frame = parse_incoming_binary_frame(bin)?;
+        frame.versioned = Some(versioned);
+        return Some(frame);
     }
     let code = bin[2];
     if !(CODE_STROKE_START..=CODE_PONG).contains(&code) {
@@ -5537,7 +5704,7 @@ fn parse_incoming_binary_frame(bin: Vec<u8>) -> Option<ValidatedBinaryFrame> {
         _ => return None,
     };
 
-    Some(ValidatedBinaryFrame { bin, kind })
+    Some(ValidatedBinaryFrame { bin, versioned: None, kind })
 }
 
 #[cfg(test)]
@@ -5603,13 +5770,13 @@ async fn run_client_sync_task(
 
     // Tail catch-up loop: drain op_log entries > cursor_seq until caught up, then flip to live atomically.
     // If cursor_seq falls behind op_log_floor on an active canvas, perform up to MAX_SYNC_RESYNC_RETRIES
-    // delta resync passes before evicting.
+    // full resync passes before evicting.
     loop {
         enum CatchUpStep {
             Done,
             Evicted,
             SendBatch(Vec<OutboundFrame>),
-            Resync(DeltaResyncSnapshot),
+            Resync(ResyncSnapshot),
         }
 
         let step = {
@@ -5625,7 +5792,8 @@ async fn run_client_sync_task(
                         .get(&client_id)
                         .map(|p| p.id.clone())
                         .unwrap_or_else(|| target_peer_id.clone());
-                    let delta = room.build_delta_resync_snapshot(&effective_peer_id, cursor_seq);
+                    // Clients replace their document on DOC_SYNC_RESPONSE, so it needs every tile.
+                    let delta = room.build_resync_snapshot(&effective_peer_id);
                     CatchUpStep::Resync(delta)
                 } else {
                     if let Some(removed) = room.clients.remove(&client_id) {
@@ -5781,6 +5949,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, _permit: OwnedSemapho
     let mut msg_limiter = TokenBucket::new(CLIENT_MSG_BURST, CLIENT_MSG_REFILL_PER_SEC);
     let mut byte_limiter = TokenBucket::new(CLIENT_BYTES_BURST, CLIENT_BYTES_REFILL_PER_SEC);
     let mut known_peer_id: Option<String> = None;
+    let mut last_inbound = Instant::now();
 
     // Periodic WebSocket Ping keeps Cloudflare Quick Tunnels alive past the 100s idle cutoff
     let mut ping_interval =
@@ -5791,7 +5960,9 @@ async fn handle_socket(socket: WebSocket, state: AppState, _permit: OwnedSemapho
         tokio::select! {
             _ = kick.notified() => break,
             _ = ping_interval.tick() => {
-                if tx.try_send(OutboundFrame::Ping).is_err() {
+                if last_inbound.elapsed() > WS_CLIENT_SILENCE_TIMEOUT
+                    || tx.try_send(OutboundFrame::Ping).is_err()
+                {
                     break;
                 }
             }
@@ -5799,15 +5970,22 @@ async fn handle_socket(socket: WebSocket, state: AppState, _permit: OwnedSemapho
                 let Some(Ok(msg)) = item else {
                     break;
                 };
+                last_inbound = Instant::now();
 
                 match msg {
                     Message::Text(text) => {
                         let len = text.len();
-                        if len > MAX_WS_MESSAGE_BYTES
-                            || !msg_limiter.try_consume(1.0)
-                            || !byte_limiter.try_consume(len as f64)
-                        {
+                        if len > MAX_WS_MESSAGE_BYTES {
                             break;
+                        }
+                        let wait = msg_limiter
+                            .consume_or_wait(1.0)
+                            .max(byte_limiter.consume_or_wait(len as f64));
+                        if !wait.is_zero() {
+                            tokio::select! {
+                                _ = kick.notified() => break,
+                                _ = tokio::time::sleep(wait) => {}
+                            }
                         }
                         // Parse outside the room lock to minimize contention
                         let Ok(serde_json::Value::Object(obj)) = serde_json::from_str(&text) else {
@@ -5840,11 +6018,17 @@ async fn handle_socket(socket: WebSocket, state: AppState, _permit: OwnedSemapho
                     }
                     Message::Binary(bin) => {
                         let len = bin.len();
-                        if len > MAX_WS_MESSAGE_BYTES
-                            || !msg_limiter.try_consume(1.0)
-                            || !byte_limiter.try_consume(len as f64)
-                        {
+                        if len > MAX_WS_MESSAGE_BYTES {
                             break;
+                        }
+                        let wait = msg_limiter
+                            .consume_or_wait(1.0)
+                            .max(byte_limiter.consume_or_wait(len as f64));
+                        if !wait.is_zero() {
+                            tokio::select! {
+                                _ = kick.notified() => break,
+                                _ = tokio::time::sleep(wait) => {}
+                            }
                         }
                         // Stateless binary validation & JSON extraction outside RoomState lock
                         let Some(parsed) = parse_incoming_binary_frame(bin) else {
@@ -6168,6 +6352,312 @@ mod tests {
             },
         );
         rx
+    }
+
+    #[test]
+    fn test_stale_socket_close_does_not_announce_a_reconnected_peer_as_gone() {
+        let mut room = RoomState::new("Room".to_string());
+        let mut rx_host = register_test_client(&mut room, 1);
+        let _rx_old = register_test_client(&mut room, 2);
+        let join = |id: &str, host: bool| {
+            serde_json::json!({
+                "type": "JOIN_REQUEST",
+                "peer": { "id": id, "name": id, "color": "#fff", "isHost": host }
+            })
+            .as_object()
+            .unwrap()
+            .clone()
+        };
+        room.handle_text_object(1, join("host-1", true));
+        room.handle_text_object(2, join("guest-1", false));
+        // The guest's link dies silently and the guest comes back on a new socket first.
+        let _rx_new = register_test_client(&mut room, 3);
+        room.handle_text_object(3, join("guest-1", false));
+        while rx_host.try_recv().is_ok() {}
+
+        room.disconnect_client(2, Some("guest-1".to_string()));
+        while let Ok(frame) = rx_host.try_recv() {
+            if let OutboundFrame::Text(t) = frame {
+                assert!(!t.contains("PEER_DISCONNECTED"), "live peer announced as gone: {t}");
+            }
+        }
+
+        room.disconnect_client(3, Some("guest-1".to_string()));
+        let mut announced = false;
+        while let Ok(frame) = rx_host.try_recv() {
+            if let OutboundFrame::Text(t) = frame {
+                announced |= t.contains("PEER_DISCONNECTED");
+            }
+        }
+        assert!(announced, "the last socket of the peer must still be announced");
+    }
+
+    /// Masked client WebSocket frame (RFC 6455) with an all-zero mask key.
+    fn client_ws_frame(opcode: u8, body: &[u8]) -> Vec<u8> {
+        let mut f = vec![0x80 | opcode];
+        if body.len() < 126 {
+            f.push(0x80 | body.len() as u8);
+        } else {
+            f.push(0x80 | 126);
+            f.extend_from_slice(&(body.len() as u16).to_be_bytes());
+        }
+        f.extend_from_slice(&[0, 0, 0, 0]);
+        f.extend_from_slice(body);
+        f
+    }
+
+    #[tokio::test]
+    async fn test_large_tile_burst_is_slowed_down_but_never_disconnected_or_lost() {
+        const TILES: usize = 6000;
+        let state = make_test_app_state();
+        let room = Arc::clone(&state.room);
+        let router = build_router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let req = format!(
+            "GET /ws?token=tok HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://localhost:1420\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+        );
+        stream.write_all(req.as_bytes()).await.unwrap();
+        let (mut rd, mut wr) = stream.into_split();
+        let reader = tokio::spawn(async move {
+            let mut buf = vec![0u8; 65536];
+            while matches!(rd.read(&mut buf).await, Ok(n) if n > 0) {}
+        });
+        let join = serde_json::json!({
+            "type": "JOIN_REQUEST",
+            "peer": { "id": "host-1", "name": "Host", "color": "#fff", "isHost": true }
+        });
+        let seed = serde_json::json!({
+            "type": "DOC_SYNC_RESPONSE",
+            "targetPeerId": "__server__",
+            "dimensions": { "width": 25600, "height": 15360 },
+            "colorMode": "color",
+            "layers": [{ "id": "l1", "name": "L", "type": "raster", "visible": true, "opacity": 1.0, "blendMode": "normal", "locked": false, "parentId": null }]
+        });
+        for m in [join, seed] {
+            wr.write_all(&client_ws_frame(1, m.to_string().as_bytes())).await.unwrap();
+        }
+        for i in 0..TILES {
+            let pkt = make_tile_packet(
+                "l1",
+                (i % 100) as i32,
+                (i / 100) as i32,
+                1,
+                TILE_CODEC_SOLID,
+                &[7, 7, 7, 255],
+            );
+            if wr.write_all(&client_ws_frame(2, &pkt)).await.is_err() {
+                break;
+            }
+        }
+        let deadline = Instant::now() + std::time::Duration::from_secs(20);
+        let mut stored = 0;
+        while Instant::now() < deadline {
+            stored = room.lock().unwrap().tiles.len();
+            if stored == TILES {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(stored, TILES, "tiles of a large document were dropped by the relay");
+        assert_eq!(room.lock().unwrap().clients.len(), 1, "the sender was disconnected");
+        reader.abort();
+        server_task.abort();
+    }
+
+    /// Two participants with real engine documents draw across each other through the real relay:
+    /// frames, verdicts and refusals included. Both must end up with the same, complete picture.
+    #[test]
+    fn test_two_engine_documents_stay_identical_through_the_relay() {
+        use ink_engine::collab::{encode_tile_packet_for, CollabShadow};
+        use ink_engine::document::{CanvasColorMode, CanvasDimensions, Document};
+        use ink_engine::tiles::{RectI32, TileCoord, TileFormat};
+
+        let mut room = RoomState::new("Room".to_string());
+        let mut rx = vec![register_test_client(&mut room, 1), register_test_client(&mut room, 2)];
+        for (id, name) in [(1, "a"), (2, "b")] {
+            let join = serde_json::json!({ "type": "JOIN_REQUEST",
+                "peer": { "id": name, "name": name, "color": "#fff", "isHost": id == 1 } });
+            room.handle_text_object(id, join.as_object().unwrap().clone());
+            if id == 1 {
+                let seed = serde_json::json!({
+                    "type": "DOC_SYNC_RESPONSE", "targetPeerId": "__server__",
+                    "dimensions": { "width": 256, "height": 256 }, "colorMode": "color",
+                    "layers": [{ "id": "l1", "name": "L", "type": "raster", "visible": true, "opacity": 1.0, "blendMode": "normal", "locked": false, "parentId": null }]
+                });
+                room.handle_text_object(1, seed.as_object().unwrap().clone());
+            }
+        }
+        for c in room.clients.values_mut() {
+            c.live = true;
+        }
+        let at = TileCoord::new(0, 0);
+        let mut sides: Vec<(Document, CollabShadow, String)> = (0..2)
+            .map(|_| {
+                let dims = CanvasDimensions { width: 256, height: 256, dpi: 72 };
+                let d = Document::new_blank("d", "D", dims, CanvasColorMode::Color, "transparent", 60.0, 10);
+                let (s, l) = (CollabShadow::new(&d, true), d.active_layer_id.clone().unwrap());
+                (d, s, l)
+            })
+            .collect();
+        let send = |room: &mut RoomState, i: usize, side: &mut (Document, CollabShadow, String)| {
+            let (doc, shadow, lid) = side;
+            let tile = doc.layer(lid).unwrap().grid.tiles.get(&at).cloned();
+            let base = shadow.base_of(lid, at);
+            for o in shadow.prepare_send(doc, lid, vec![(at, tile, base)]) {
+                let pkt = encode_tile_packet_for(at, o.tile.as_deref(), TileFormat::Color32Bit, None).unwrap();
+                let mut plain = make_tile_packet("l1", 0, 0, 1, pkt[13], &pkt[14..]);
+                plain[BINARY_HEADER_BYTES + 4 + 8] = pkt[8];
+                room.handle_binary_frame(i + 1, versioned(plain, o.token, o.base));
+            }
+        };
+        let receive = |room: &mut RoomState, i: usize, side: &mut (Document, CollabShadow, String), rx: &mut mpsc::Receiver<OutboundFrame>| {
+            let mut refused = 0;
+            while let Ok(f) = rx.try_recv() {
+                let OutboundFrame::Binary(b) = f else { continue };
+                let u = |o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+                let lid = side.2.clone();
+                if b[2] == CODE_TILE_VERDICT {
+                    refused += usize::from(u(15) == 0);
+                    side.1.verdict(&lid, at, u(11), (u(15) > 0).then_some(u(15)));
+                } else if b[2] == CODE_TILE_DELTA {
+                    let (_, resend) = side.1.apply_remote(&mut side.0, &lid, &b[15..], u(3), None).unwrap();
+                    if resend {
+                        send(room, i, side);
+                    }
+                }
+            }
+            refused
+        };
+        let mut refused = 0;
+        for round in 0..40usize {
+            // Both draw before either has seen the other's stroke.
+            for i in 0..2 {
+                let rect = RectI32::new(((round * 6) % 250) as i32, (i * 128 + round) as i32, 6, 6);
+                let px = if i == 0 { [255, 0, 0, 255] } else { [0, 0, 255, 255] };
+                let (doc, _, lid) = &mut sides[i];
+                doc.layer_mut(lid).unwrap().grid.write_rgba8_rect(&px.repeat(36), rect, 128, None).unwrap();
+                send(&mut room, i, &mut sides[i]);
+            }
+            for _ in 0..4 {
+                for i in [1, 0] {
+                    refused += receive(&mut room, i, &mut sides[i], &mut rx[i]);
+                }
+            }
+        }
+        assert!(refused >= 20, "the strokes must really collide, refused: {refused}");
+        let read = |s: &(Document, CollabShadow, String)| {
+            s.0.layer(&s.2).unwrap().grid.read_rgba8_rect(RectI32::new(0, 0, 256, 256), false, None).unwrap()
+        };
+        let (a, b) = (read(&sides[0]), read(&sides[1]));
+        assert!(a == b, "the two participants see different pictures");
+        for round in 0..40usize {
+            for (i, px) in [[255, 0, 0, 255], [0, 0, 255, 255]].iter().enumerate() {
+                let o = ((i * 128 + round) * 256 + (round * 6) % 250) * 4;
+                assert_eq!(&a[o..o + 4], px, "stroke {round} of participant {i} is gone");
+            }
+        }
+    }
+
+    /// Wraps a plain tile frame into `CODE_TILE_VERSIONED`.
+    fn versioned(plain: Vec<u8>, token: u32, base: u32) -> Vec<u8> {
+        let mut out = plain[..BINARY_HEADER_BYTES].to_vec();
+        out[2] = CODE_TILE_VERSIONED;
+        let len = (plain.len() - BINARY_HEADER_BYTES + 8) as u32;
+        out[7..11].copy_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&token.to_le_bytes());
+        out.extend_from_slice(&base.to_le_bytes());
+        out.extend_from_slice(&plain[BINARY_HEADER_BYTES..]);
+        out
+    }
+
+    /// Next binary frame with `code`, as `(frame seq, payload)`.
+    fn next_binary(rx: &mut mpsc::Receiver<OutboundFrame>, code: u8) -> Option<(u32, Vec<u8>)> {
+        while let Ok(f) = rx.try_recv() {
+            if let OutboundFrame::Binary(b) = f {
+                if b[2] == code {
+                    let seq = u32::from_le_bytes([b[3], b[4], b[5], b[6]]);
+                    return Some((seq, b[BINARY_HEADER_BYTES..].to_vec()));
+                }
+            }
+        }
+        None
+    }
+
+    fn verdict_of(rx: &mut mpsc::Receiver<OutboundFrame>) -> (u32, u32) {
+        let (_, p) = next_binary(rx, CODE_TILE_VERDICT).expect("a verdict");
+        (
+            u32::from_le_bytes([p[0], p[1], p[2], p[3]]),
+            u32::from_le_bytes([p[4], p[5], p[6], p[7]]),
+        )
+    }
+
+    #[test]
+    fn test_versioned_tile_built_on_an_outdated_state_is_refused_and_never_relayed() {
+        let mut room = RoomState::new("Room".to_string());
+        let mut rx = [register_test_client(&mut room, 1), register_test_client(&mut room, 2)];
+        for (id, name) in [(1, "a"), (2, "b")] {
+            let join = serde_json::json!({
+                "type": "JOIN_REQUEST",
+                "peer": { "id": name, "name": name, "color": "#fff", "isHost": id == 1 }
+            });
+            room.handle_text_object(id, join.as_object().unwrap().clone());
+            if id == 1 {
+                let seed = serde_json::json!({
+                    "type": "DOC_SYNC_RESPONSE", "targetPeerId": "__server__",
+                    "dimensions": { "width": 512, "height": 512 }, "colorMode": "color",
+                    "layers": [{ "id": "l1", "name": "L", "type": "raster", "visible": true, "opacity": 1.0, "blendMode": "normal", "locked": false, "parentId": null }]
+                });
+                room.handle_text_object(1, seed.as_object().unwrap().clone());
+            }
+        }
+        for c in room.clients.values_mut() {
+            c.live = true;
+        }
+        let tile = |v: u8, token, base| {
+            versioned(make_tile_packet("l1", 0, 0, 1, TILE_CODEC_SOLID, &[v, 0, 0, 255]), token, base)
+        };
+
+        room.handle_binary_frame(1, tile(1, 11, 0));
+        let (token, v1) = verdict_of(&mut rx[0]);
+        assert_eq!(token, 11);
+        assert!(v1 > 0);
+        let (seq, plain) = next_binary(&mut rx[1], CODE_TILE_DELTA).expect("relayed as a plain tile");
+        assert_eq!(seq, v1);
+        assert_eq!(parse_tile_delta_header(&plain).unwrap().2, TILE_CODEC_SOLID);
+
+        // B drew without having seen A's tile.
+        room.handle_binary_frame(2, tile(2, 21, 0));
+        assert_eq!(verdict_of(&mut rx[1]), (21, 0));
+        assert!(next_binary(&mut rx[0], CODE_TILE_DELTA).is_none());
+        // Rebuilt on A's version it is accepted, and A's next tile on the old one is not.
+        room.handle_binary_frame(2, tile(3, 22, v1));
+        let (_, v2) = verdict_of(&mut rx[1]);
+        assert!(v2 > v1);
+        room.handle_binary_frame(1, tile(4, 12, v1));
+        assert_eq!(verdict_of(&mut rx[0]), (12, 0));
+        // The author's own tiles build on each other without waiting for verdicts.
+        room.handle_binary_frame(2, tile(5, 23, v1));
+        let (_, v3) = verdict_of(&mut rx[1]);
+        assert!(v3 > v2);
+
+        // A clear outdates everything the others built before it, but not the author's own tiles.
+        let clear = serde_json::json!({ "type": "LAYER_CLEAR", "layerId": "l1", "token": 7 });
+        room.handle_text_object(1, clear.as_object().unwrap().clone());
+        let (token, cleared) = verdict_of(&mut rx[0]);
+        assert_eq!(token, 7);
+        assert!(cleared > v3);
+        room.handle_binary_frame(2, tile(6, 24, v3));
+        assert_eq!(verdict_of(&mut rx[1]), (24, 0));
+        room.handle_binary_frame(1, tile(7, 13, 0));
+        assert!(verdict_of(&mut rx[0]).1 > cleared);
+        // Old clients keep working: a plain tile is always taken.
+        room.handle_binary_frame(2, make_tile_packet("l1", 0, 0, 1, TILE_CODEC_SOLID, &[9, 0, 0, 255]));
+        assert!(next_binary(&mut rx[0], CODE_TILE_DELTA).is_some());
     }
 
     #[test]
@@ -7616,7 +8106,6 @@ mod tests {
                     if v["type"] == "DOC_SYNC_RESPONSE" {
                         doc_sync_count += 1;
                         if doc_sync_count == 2 {
-                            assert_eq!(v["isDeltaResync"], true);
                             let layers = v["layers"].as_array().unwrap();
                             saw_delta_doc_sync_with_l2 =
                                 layers.iter().any(|l| l["id"].as_str() == Some("l2"));
@@ -7636,11 +8125,12 @@ mod tests {
             }
         }
 
-        assert_eq!(doc_sync_count, 2, "expected initial DOC_SYNC_RESPONSE plus 1 delta resync DOC_SYNC_RESPONSE");
+        assert_eq!(doc_sync_count, 2, "expected initial DOC_SYNC_RESPONSE plus 1 resync DOC_SYNC_RESPONSE");
         assert!(saw_delta_doc_sync_with_l2, "resync DOC_SYNC_RESPONSE must include newly added layer l2");
-        assert_eq!(post_resync_masks, 1, "expected only the updated post-snapshot mask in delta resync");
-        // Unmodified pre-snapshot tile (l1, 0, 0) must NOT be resent; updated (l1, 1, 0) v2 & new (l2, 2, 2) v1 MUST be sent
-        assert_eq!(post_resync_tiles.len(), 2);
+        assert!(post_resync_masks >= 1, "the resync must carry the updated mask");
+        // The guest replaces its document, so the untouched tile (l1, 0, 0) has to come again too.
+        assert_eq!(post_resync_tiles.len(), 3);
+        assert!(post_resync_tiles.iter().any(|(k, _)| k.layer_id == "l1" && k.tile_x == 0));
         assert!(post_resync_tiles.contains(&(TileKey { layer_id: "l1".into(), tile_x: 1, tile_y: 0 }, 2)));
         assert!(post_resync_tiles.contains(&(TileKey { layer_id: "l2".into(), tile_x: 2, tile_y: 2 }, 1)));
     }
@@ -8001,7 +8491,6 @@ mod tests {
         let OutboundFrame::Text(doc1) = rx_guest.recv().await.unwrap() else { panic!("expected resync #1 DOC_SYNC_RESPONSE") };
         let j1: serde_json::Value = serde_json::from_str(&doc1).unwrap();
         assert_eq!(j1["type"], "DOC_SYNC_RESPONSE");
-        assert_eq!(j1["isDeltaResync"], true);
         advance_floor_past_current(3);
         let OutboundFrame::Binary(_) = rx_guest.recv().await.unwrap() else { panic!("expected resync #1 tile 1") };
         let OutboundFrame::Binary(_) = rx_guest.recv().await.unwrap() else { panic!("expected resync #1 tile 2") };
@@ -8010,7 +8499,6 @@ mod tests {
         let OutboundFrame::Text(doc2) = rx_guest.recv().await.unwrap() else { panic!("expected resync #2 DOC_SYNC_RESPONSE") };
         let j2: serde_json::Value = serde_json::from_str(&doc2).unwrap();
         assert_eq!(j2["type"], "DOC_SYNC_RESPONSE");
-        assert_eq!(j2["isDeltaResync"], true);
         advance_floor_past_current(4);
         let OutboundFrame::Binary(_) = rx_guest.recv().await.unwrap() else { panic!("expected resync #2 tile 1") };
         let OutboundFrame::Binary(_) = rx_guest.recv().await.unwrap() else { panic!("expected resync #2 tile 2") };

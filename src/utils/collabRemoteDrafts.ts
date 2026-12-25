@@ -16,12 +16,14 @@ import type {
   BrushAssetRefs,
   StrokeChunkMessage,
   StrokeStartMessage,
+  TileVerdictMessage,
   WireSymmetryRuler,
 } from '../types/multiplayer';
 import { getBrushAssetDataUrl } from './brushAssetSync';
 import {
   NativeRemoteStrokePoint,
   NativeRemoteStrokeStartParams,
+  NativeTileBatchEntry,
   ensureNativeTextureUploaded,
   nativeCollabRemoteDraftsClear,
   nativeCollabRemoteLayerDispose,
@@ -314,7 +316,7 @@ export class RemoteDraftController {
 export const remoteDraftController = new RemoteDraftController();
 
 export type NativeTileApplyFn = (
-  batch: Array<{ layerId: string; packet: Uint8Array }>,
+  batch: NativeTileBatchEntry[],
   disposeStrokes: Array<[string, string]>
 ) => Promise<unknown>;
 
@@ -325,7 +327,7 @@ export type NativeTileApplyFn = (
  * (or in the next one when those are already in flight), never before them.
  */
 export class NativeTileApplyPipeline {
-  private tiles: Array<{ layerId: string; packet: Uint8Array }> = [];
+  private tiles: NativeTileBatchEntry[] = [];
   private handoffs: Array<[string, string]> = [];
   private inFlight = false;
 
@@ -347,8 +349,18 @@ export class NativeTileApplyPipeline {
     return this.inFlight;
   }
 
-  enqueueTile(layerId: string, packet: Uint8Array): void {
-    this.tiles.push({ layerId, packet });
+  enqueueTile(layerId: string, packet: Uint8Array, seq?: number): void {
+    this.tiles.push(seq === undefined ? { layerId, packet } : { layerId, packet, seq });
+  }
+
+  /** The room's answer to an own tile, in order with the tiles that arrived around it. */
+  enqueueVerdict(msg: TileVerdictMessage): void {
+    const packet = new Uint8Array(12);
+    const view = new DataView(packet.buffer);
+    view.setUint32(0, msg.token, true);
+    view.setInt32(4, msg.tileX, true);
+    view.setInt32(8, msg.tileY, true);
+    this.tiles.push({ layerId: msg.layerId, packet, seq: msg.version, verdict: true });
   }
 
   enqueueHandoff(peerId: string, strokeId: string): void {

@@ -981,6 +981,8 @@ pub struct GpuTransformEngine {
     gpu: Option<TransformGpu>,
 
     active: bool,
+    /// Peers' tiles of these layers wait until the session ends.
+    hold: Option<crate::collab::LayerHold>,
     doc_id: String,
     doc_width: u32,
     doc_height: u32,
@@ -1005,6 +1007,7 @@ impl GpuTransformEngine {
             surface_format,
             gpu: None,
             active: false,
+            hold: None,
             doc_id: String::new(),
             doc_width: 1,
             doc_height: 1,
@@ -1529,6 +1532,7 @@ impl GpuTransformEngine {
         }
 
         self.active = true;
+        self.hold = Some(crate::collab::LayerHold::new(&doc.id, target_ids.clone()));
         self.doc_id = doc.id.clone();
         self.doc_width = doc.dimensions.width.max(1);
         self.doc_height = doc.dimensions.height.max(1);
@@ -2074,6 +2078,8 @@ impl GpuTransformEngine {
     ) -> Result<TransformCommitResult, String> {
         if !self.active || self.doc_id != doc.id {
             self.active = false;
+            self.hold = None;
+            self.hold = None;
             self.layers.clear();
             return Ok(TransformCommitResult {
                 modified: false,
@@ -2173,6 +2179,8 @@ impl GpuTransformEngine {
         }
 
         self.active = false;
+        self.hold = None;
+        self.hold = None;
         self.cached_gpu_verts.clear();
         Ok(TransformCommitResult {
             modified: !modified_ids.is_empty(),
@@ -2196,6 +2204,8 @@ impl GpuTransformEngine {
             }
         }
         self.active = false;
+        self.hold = None;
+        self.hold = None;
         self.doc_id.clear();
         self.layers.clear();
         self.cached_gpu_verts.clear();

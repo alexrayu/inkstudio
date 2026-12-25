@@ -152,6 +152,9 @@ pub struct SparseLayerGrid {
     pub mask_version: u64,
     /// Per-tile remote peer mutation epoch for collaborative conflict-aware selective undo.
     pub remote_epochs: HashMap<TileCoord, u64>,
+    /// The CPU renderer writes the unfinished stroke into the layer every frame. This holds the
+    /// same tiles WITHOUT it, kept current with what peers draw meanwhile (empty between strokes).
+    pub live_clean: HashMap<TileCoord, Option<Arc<TileData>>>,
 }
 
 impl Default for SparseLayerGrid {
@@ -173,6 +176,15 @@ impl SparseLayerGrid {
             layer_version: allocate_tile_version(),
             mask_version: allocate_tile_version(),
             remote_epochs: HashMap::new(),
+            live_clean: HashMap::new(),
+        }
+    }
+
+    /// The tile as it is without a CPU stroke in progress.
+    pub fn tile_without_live_stroke(&self, coord: TileCoord) -> Option<Arc<TileData>> {
+        match self.live_clean.get(&coord) {
+            Some(clean) => clean.clone(),
+            None => self.tiles.get(&coord).cloned(),
         }
     }
 
@@ -189,6 +201,7 @@ impl SparseLayerGrid {
             layer_version: allocate_tile_version(),
             mask_version: self.mask_version,
             remote_epochs: self.remote_epochs.clone(),
+            live_clean: HashMap::new(),
         }
     }
 

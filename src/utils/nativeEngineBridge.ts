@@ -4793,12 +4793,46 @@ export function nativeCollabRemotePeerDispose(peerId: string): Promise<void> {
   return invokeFireAndForget('native_collab_remote_peer_dispose', { peerId });
 }
 
+/** `versioned`: every packet starts with `[token u32][base u32]`, for `CODE_TILE_VERSIONED`. */
+export type EncodedTilePackets = Uint8Array[] & { versioned?: boolean };
+
+export type CollabShadowOp =
+  | 'host'
+  | 'stash'
+  | 'join'
+  | 'resume'
+  | 'reset'
+  | 'clear'
+  | 'end';
+
+/** Tiles of one layer that hold local work the room does not have yet. */
+export interface CollabDirtyLayer {
+  layerId: string;
+  coords: [number, number][];
+}
+
+/** Life cycle of the engine's record of what the room holds (see `native_collab_shadow`). */
+export async function nativeCollabShadow(
+  op: CollabShadowOp,
+  args: { layerId?: string; version?: number } = {}
+): Promise<CollabDirtyLayer[]> {
+  if (!isTauriDesktopRuntime()) return [];
+  const dirty = await invokeNative<CollabDirtyLayer[]>('native_collab_shadow', {
+    op,
+    docId: null,
+    layerId: args.layerId ?? null,
+    version: args.version ?? null,
+  });
+  return Array.isArray(dirty) ? dirty : [];
+}
+
 export async function nativeCollabEncodeTiles(
   layerId: string,
   coords?: { tx: number; ty: number }[] | null,
   docId?: string | null,
-  captureId?: number | null
-): Promise<Uint8Array[]> {
+  captureId?: number | null,
+  tracked: boolean = false
+): Promise<EncodedTilePackets> {
   if (!isTauriDesktopRuntime()) return [];
   const invoke = await getTauriInvoke();
   const raw = await invoke<ArrayBuffer>('native_collab_encode_tiles', {
@@ -4806,12 +4840,15 @@ export async function nativeCollabEncodeTiles(
     layerId,
     coords: coords ?? null,
     captureId: captureId ?? null,
+    tracked,
   });
   const bytes = new Uint8Array(raw);
   if (bytes.byteLength < 4) return [];
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const count = view.getUint32(0, true);
-  const packets: Uint8Array[] = [];
+  const head = view.getUint32(0, true);
+  const count = head & 0x7fffffff;
+  const packets: EncodedTilePackets = [];
+  if (head >>> 31) packets.versioned = true;
   let offset = 4;
   for (let i = 0; i < count && offset + 4 <= bytes.byteLength; i++) {
     const len = view.getUint32(offset, true);
@@ -4845,26 +4882,27 @@ export async function nativeCollabApplyTileDelta(
 
 /**
  * Applies an ordered batch of remote `CODE_TILE_DELTA` tile packets in a single native call
- * (one document write lock, one re-sync, strict arrival order). Resolves to the applied count.
+ * (one document write lock, one re-sync, strict arrival order). Resolves to the tiles that now
+ * also hold local work the room lacks and must be sent back.
  *
  * `disposeStrokes` (`[peerId, strokeId]`): live drafts of finished strokes whose tiles are in
  * (or precede) this batch. They are dropped in the same engine step that shows the new tiles —
  * no flash, no double-darkening. May be sent with an empty batch (cancelled stroke).
  */
 export async function nativeCollabApplyTileDeltas(
-  entries: ReadonlyArray<{ layerId: string; packet: Uint8Array }>,
+  entries: ReadonlyArray<NativeTileBatchEntry>,
   bumpEpoch: boolean = true,
   docId?: string | null,
   disposeStrokes?: ReadonlyArray<readonly [string, string]> | null
-): Promise<number> {
+): Promise<CollabDirtyLayer[]> {
   const hasDisposals = !!disposeStrokes && disposeStrokes.length > 0;
-  if (!isTauriDesktopRuntime() || (entries.length === 0 && !hasDisposals)) return 0;
+  if (!isTauriDesktopRuntime() || (entries.length === 0 && !hasDisposals)) return [];
   const encoded: Uint8Array[] = new Array(entries.length);
   let total = 4;
   for (let i = 0; i < entries.length; i++) {
     const idBytes = bridgeTextEncoder.encode(entries[i].layerId);
     encoded[i] = idBytes;
-    total += 2 + idBytes.byteLength + 4 + entries[i].packet.byteLength;
+    total += 5 + 2 + idBytes.byteLength + 4 + entries[i].packet.byteLength;
   }
   const body = new Uint8Array(total);
   const view = new DataView(body.buffer);
@@ -4873,6 +4911,9 @@ export async function nativeCollabApplyTileDeltas(
   for (let i = 0; i < entries.length; i++) {
     const idBytes = encoded[i];
     const pkt = entries[i].packet;
+    view.setUint8(off, entries[i].verdict ? 1 : 0);
+    view.setUint32(off + 1, entries[i].seq ?? 0, true);
+    off += 5;
     view.setUint16(off, idBytes.byteLength, true);
     off += 2;
     body.set(idBytes, off);
@@ -4888,8 +4929,20 @@ export async function nativeCollabApplyTileDeltas(
   if (hasDisposals) {
     headers['x-dispose-strokes'] = encodeURIComponent(JSON.stringify(disposeStrokes));
   }
-  const applied = await invoke<number>('native_collab_apply_tile_deltas', body, { headers });
-  return typeof applied === 'number' ? applied : 0;
+  const result = await invoke<{ applied: number; resend?: CollabDirtyLayer[] } | null>(
+    'native_collab_apply_tile_deltas',
+    body,
+    { headers }
+  );
+  return result?.resend ?? [];
+}
+
+/** A tile that became room version `seq`, or (`verdict`) the room's answer to an own tile. */
+export interface NativeTileBatchEntry {
+  layerId: string;
+  packet: Uint8Array;
+  seq?: number;
+  verdict?: boolean;
 }
 
 const bridgeTextEncoder = new TextEncoder();

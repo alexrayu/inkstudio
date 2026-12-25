@@ -3864,6 +3864,7 @@ pub fn run() {
             native_tools::native_collab_remote_layer_dispose,
             native_tools::native_collab_remote_drafts_clear,
             native_tools::native_collab_encode_tiles,
+            native_tools::native_collab_shadow,
             native_tools::native_collab_apply_tile_delta,
             native_tools::native_collab_apply_tile_deltas,
             native_tools::native_collab_encode_mask,

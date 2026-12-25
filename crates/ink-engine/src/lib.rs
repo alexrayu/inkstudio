@@ -72,6 +72,8 @@ mod cpu_engine_tests;
 #[cfg(test)]
 mod collab_history_sync_tests;
 #[cfg(test)]
+mod collab_shadow_tests;
+#[cfg(test)]
 mod collab_live_draft_tests;
 #[cfg(test)]
 mod collab_local_tools_sync_tests;
