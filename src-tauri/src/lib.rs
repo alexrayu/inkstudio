@@ -1,4 +1,5 @@
 pub mod clip_parser;
+mod csp_import;
 mod dcomp_host;
 mod deep_link;
 mod doc_wire;
@@ -3677,6 +3678,9 @@ pub fn run() {
             native_save_file_with_dialog,
             parse_sut_sqlite,
             parse_sutg_sqlite,
+            csp_import::csp_import_scan,
+            csp_import::csp_import_read_file,
+            csp_import::csp_import_read_group,
             native_flate_compress,
             native_flate_decompress,
             tablet_start_input,

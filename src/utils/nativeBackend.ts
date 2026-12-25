@@ -29,10 +29,13 @@ function getInvoke(): Promise<TauriInvoke> {
 }
 
 /** Tauri rejects with the plain `Err(String)` of the command; callers show `Error.message`. */
-async function invokeSutParser(command: string, bytes: Uint8Array) {
+async function invokeNative<T = ArrayBuffer | Uint8Array | number[]>(
+  command: string,
+  args: Uint8Array | Record<string, unknown>
+): Promise<T> {
   const invoke = await getInvoke();
   try {
-    return await invoke<ArrayBuffer | Uint8Array | number[]>(command, bytes);
+    return await invoke<T>(command, args);
   } catch (err) {
     throw err instanceof Error ? err : new Error(String(err));
   }
@@ -65,6 +68,8 @@ export interface NativeSutExtract {
   nodeUuid?: string | null;
   variantId: number | null;
   nodeInitVariantId?: number | null;
+  /** False for fill, selection, text and other tools. Only known for the tools of a pack. */
+  isBrush?: boolean;
   variantValues: Map<string, unknown>;
   dualVariantValues?: Map<string, unknown>;
   materials: NativeSutMaterial[];
@@ -87,6 +92,7 @@ interface WireSutBrush {
   nodeUuid?: string | null;
   variantId: number | null;
   nodeInitVariantId?: number | null;
+  isBrush?: boolean;
   variantScalars: Record<string, unknown>;
   variantBlobs: Record<string, WireBlobRef>;
   dualVariantScalars?: Record<string, unknown>;
@@ -155,6 +161,7 @@ function readSutBrush(
     nodeUuid: brush.nodeUuid ?? null,
     variantId: brush.variantId,
     nodeInitVariantId: brush.nodeInitVariantId ?? null,
+    isBrush: brush.isBrush,
     variantValues: readVariantValues(brush.variantScalars, brush.variantBlobs, blobs),
     dualVariantValues: dual.size > 0 ? dual : undefined,
     materials,
@@ -183,7 +190,7 @@ function readSutMaterials(materials: WireSutMaterial[], blobs: Uint8Array): Nati
 }
 
 export async function parseSutSqliteNative(bytes: Uint8Array): Promise<NativeSutExtract> {
-  const raw = await invokeSutParser('parse_sut_sqlite', bytes);
+  const raw = await invokeNative('parse_sut_sqlite', bytes);
   const { meta, blobs } = readSutWire<WireSutBrush & { materials: WireSutMaterial[] }>(raw, 'SUTD');
   return readSutBrush(meta, blobs, readSutMaterials(meta.materials, blobs));
 }
@@ -195,7 +202,10 @@ export interface NativeSutGroupExtract {
 }
 
 export async function parseSutgSqliteNative(bytes: Uint8Array): Promise<NativeSutGroupExtract> {
-  const raw = await invokeSutParser('parse_sutg_sqlite', bytes);
+  return readSutGroup(await invokeNative('parse_sutg_sqlite', bytes));
+}
+
+function readSutGroup(raw: ArrayBuffer | Uint8Array | number[]): NativeSutGroupExtract {
   const { meta, blobs } = readSutWire<{
     groupName: string | null;
     brushes: WireSutBrush[];
@@ -206,6 +216,67 @@ export async function parseSutgSqliteNative(bytes: Uint8Array): Promise<NativeSu
     groupName: meta.groupName,
     brushes: meta.brushes.map((brush) => readSutBrush(brush, blobs, materials)),
   };
+}
+
+export interface ClipStudioGroup {
+  id: string;
+  name: string;
+  /** The tool that holds the group. */
+  tool: string | null;
+  /** Empty when the brushes are only known after reading the file. */
+  brushes: Array<{ name: string; uuid: string | null }>;
+  /** Sub tools that are not brushes. */
+  skipped: number;
+}
+
+export interface ClipStudioSource {
+  /** Names the file in the read commands. */
+  id: string;
+  /** For display only. */
+  path: string;
+  kind: 'brush' | 'pack' | 'database';
+  /** Last change in milliseconds since 1970. */
+  modified: number;
+  groups: ClipStudioGroup[];
+  error: string | null;
+}
+
+export interface ClipStudioScan {
+  /** Folders that were searched; empty when a single file was picked. */
+  folders: string[];
+  sources: ClipStudioSource[];
+  truncated: boolean;
+}
+
+/**
+ * Searches the known Clip Studio folders for brushes, or what the user picks in a native dialog.
+ * `null` when that dialog was canceled.
+ */
+export function scanClipStudioNative(
+  pick?: 'folder' | 'file',
+  title?: string
+): Promise<ClipStudioScan | null> {
+  return invokeNative('csp_import_scan', { pick: pick ?? null, title: title ?? null });
+}
+
+/** Bytes of a `.sut` or `.sutg` that a search found. */
+export async function readClipStudioFileNative(id: string): Promise<Uint8Array> {
+  return toUint8Array(await invokeNative('csp_import_read_file', { id }));
+}
+
+/**
+ * Brushes of one group of a found tool database, from position `start` on. Large groups come in
+ * batches: `next` is the position of the next one, 0 after the last.
+ */
+export async function readClipStudioGroupNative(
+  id: string,
+  groupId: string,
+  start: number
+): Promise<{ group: NativeSutGroupExtract; next: number }> {
+  const raw = toUint8Array(await invokeNative('csp_import_read_group', { id, groupId, start }));
+  if (raw.byteLength < 4) throw new Error('Truncated brush group response from Rust backend');
+  const next = new DataView(raw.buffer, raw.byteOffset).getUint32(0, true);
+  return { group: readSutGroup(raw.subarray(4)), next };
 }
 
 export async function flateCompressNative(

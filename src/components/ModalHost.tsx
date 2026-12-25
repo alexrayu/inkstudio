@@ -41,6 +41,9 @@ const NewCanvasModal = React.lazy(() =>
 const CanvasTextureModal = React.lazy(() =>
   import('./CanvasTextureModal').then((m) => ({ default: m.CanvasTextureModal }))
 );
+const ClipStudioImportModal = React.lazy(() =>
+  import('./ClipStudioImportModal').then((m) => ({ default: m.ClipStudioImportModal }))
+);
 const ResizeCanvasModal = React.lazy(() =>
   import('./ResizeCanvasModal').then((m) => ({ default: m.ResizeCanvasModal }))
 );
@@ -260,6 +263,7 @@ export const ModalHost: React.FC<ModalHostProps> = React.memo(
     const isNewCanvasModalOpen = useUiStore((s) => s.isNewCanvasModalOpen);
     const isNewProjectModalOpen = useUiStore((s) => s.isNewProjectModalOpen);
     const isCanvasTextureModalOpen = useUiStore((s) => s.isCanvasTextureModalOpen);
+    const isClipStudioImportOpen = useUiStore((s) => s.isClipStudioImportOpen);
     const isResizeCanvasModalOpen = useUiStore((s) => s.isResizeCanvasModalOpen);
     const isSettingsModalOpen = useUiStore((s) => s.isSettingsModalOpen);
     const settingsModalInitialTab = useUiStore((s) => s.settingsModalInitialTab);
@@ -339,6 +343,12 @@ export const ModalHost: React.FC<ModalHostProps> = React.memo(
               onApply={(next, initial) => handleApplyCanvasTexture?.(next, initial)}
               onClose={() => uiStoreActions.setCanvasTextureModalOpen(false)}
             />
+          </React.Suspense>
+        )}
+
+        {isClipStudioImportOpen && (
+          <React.Suspense fallback={null}>
+            <ClipStudioImportModal onClose={() => uiStoreActions.setClipStudioImportOpen(false)} />
           </React.Suspense>
         )}
 

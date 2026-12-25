@@ -18,16 +18,16 @@ const MAX_COMPRESSED_TILE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_DECOMPRESSED_TILE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_FOLDER_DEPTH: usize = 64;
 const MAX_LAYERS: usize = 4096;
-const MAX_SQLITE_BYTES: usize = 256 * 1024 * 1024;
+pub(crate) const MAX_SQLITE_BYTES: usize = 256 * 1024 * 1024;
 const MAX_TAR_ENTRIES: usize = 512;
-const MAX_TAR_ENTRY_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_TAR_ENTRY_BYTES: usize = 64 * 1024 * 1024;
 const MAX_MATERIAL_DIM: u32 = 4096;
 const MAX_MATERIAL_RGBA_BYTES: usize = 64 * 1024 * 1024;
 const MAX_MATERIAL_XML_BYTES: usize = 2 * 1024 * 1024;
 const MAX_SUT_MATERIALS: usize = 256;
 /// Tool group packs (`.sutg`) share one material table between all of their brushes.
-const MAX_SUTG_MATERIALS: usize = 2048;
-const MAX_SUTG_BRUSHES: usize = 512;
+pub(crate) const MAX_SUTG_MATERIALS: usize = 2048;
+pub(crate) const MAX_SUTG_BRUSHES: usize = 512;
 const MAX_PNG_BYTES: usize = 32 * 1024 * 1024;
 
 const SQLITE_SIG: &[u8; 16] = b"SQLite format 3\0";
@@ -204,7 +204,7 @@ pub fn parse_csp_chunks(buffer: &[u8]) -> Vec<CspChunk<'_>> {
     chunks
 }
 
-fn find_sqlite_data<'a>(chunks: &[CspChunk<'a>], raw: &'a [u8]) -> Option<&'a [u8]> {
+pub(crate) fn find_sqlite_data<'a>(chunks: &[CspChunk<'a>], raw: &'a [u8]) -> Option<&'a [u8]> {
     if raw.len() >= 16 && &raw[0..16] == SQLITE_SIG {
         return Some(raw);
     }
@@ -885,18 +885,22 @@ fn decode_csp_tile_to_mask(raw: &[u8]) -> Option<Vec<u8>> {
     None
 }
 
-type SqlRow = HashMap<String, Value>;
+pub(crate) type SqlRow = HashMap<String, Value>;
 
-fn open_readonly_mem_sqlite(sqlite_bytes: &[u8]) -> Result<Connection, String> {
+/// Hardens against untrusted SQLite payloads (disable triggers/views/write ops/untrusted schema)
+pub(crate) fn harden_sqlite(conn: &Connection) {
+    let _ = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true);
+    let _ = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false);
+    let _ = conn.execute_batch("PRAGMA query_only = ON;");
+}
+
+pub(crate) fn open_readonly_mem_sqlite(sqlite_bytes: &[u8]) -> Result<Connection, String> {
     if sqlite_bytes.is_empty() || sqlite_bytes.len() > MAX_SQLITE_BYTES {
         return Err("Embedded SQLite database size is invalid or exceeds 256 MB safety ceiling".to_string());
     }
     let mut conn = Connection::open_in_memory()
         .map_err(|e| format!("Failed to initialize SQLite engine: {}", e))?;
-    // Harden against untrusted SQLite payloads (disable triggers/views/write ops/untrusted schema)
-    let _ = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true);
-    let _ = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false);
-    let _ = conn.execute_batch("PRAGMA query_only = ON;");
+    harden_sqlite(&conn);
 
     let sz = sqlite_bytes.len();
     let raw_ptr = unsafe { rusqlite::ffi::sqlite3_malloc64(sz as u64) } as *mut u8;
@@ -913,7 +917,7 @@ fn open_readonly_mem_sqlite(sqlite_bytes: &[u8]) -> Result<Connection, String> {
     Ok(conn)
 }
 
-fn get_table_names(conn: &Connection) -> HashSet<String> {
+pub(crate) fn get_table_names(conn: &Connection) -> HashSet<String> {
     let mut set = HashSet::new();
     let Ok(mut stmt) = conn.prepare("SELECT name FROM sqlite_master WHERE type='table'") else {
         return set;
@@ -927,7 +931,7 @@ fn get_table_names(conn: &Connection) -> HashSet<String> {
     set
 }
 
-fn query_table(conn: &Connection, tables: &HashSet<String>, name: &str) -> Vec<SqlRow> {
+pub(crate) fn query_table(conn: &Connection, tables: &HashSet<String>, name: &str) -> Vec<SqlRow> {
     if !tables.contains(name) {
         return Vec::new();
     }
@@ -976,7 +980,7 @@ fn get_f64(row: &SqlRow, keys: &[&str], fallback: f64) -> f64 {
     get_opt_f64(row, keys).unwrap_or(fallback)
 }
 
-fn get_str(row: &SqlRow, keys: &[&str], fallback: &str) -> String {
+pub(crate) fn get_str(row: &SqlRow, keys: &[&str], fallback: &str) -> String {
     for &k in keys {
         if let Some(v) = row.get(k) {
             match v {
@@ -4691,7 +4695,7 @@ fn decode_material_file_blob(file_data: &[u8]) -> DecodedMaterialBlob {
     }
 }
 
-fn format_node_uuid(row: &SqlRow) -> Option<String> {
+pub(crate) fn format_node_uuid(row: &SqlRow) -> Option<String> {
     format_uuid_column(row, &["NodeUuid", "NodeUUID", "Uuid", "UUID"])
 }
 
@@ -4734,7 +4738,7 @@ fn format_uuid_column(row: &SqlRow, keys: &[&str]) -> Option<String> {
     None
 }
 
-fn get_case_insensitive_opt_i64(row: &SqlRow, target_keys_lower: &[&str]) -> Option<i64> {
+pub(crate) fn get_case_insensitive_opt_i64(row: &SqlRow, target_keys_lower: &[&str]) -> Option<i64> {
     for (k, v) in row {
         let kl = k.to_ascii_lowercase();
         if target_keys_lower.iter().any(|&t| t == kl) {
@@ -4750,11 +4754,11 @@ fn get_case_insensitive_opt_i64(row: &SqlRow, target_keys_lower: &[&str]) -> Opt
 
 /// `Node` columns that point at a `Variant` row. Clip Studio 5 spells them `NodeVariantID` and
 /// `NodeInitVariantID`; SQLite ignores the case of column names, so the lookup does too.
-const NODE_VARIANT_ID_COLUMNS: &[&str] = &["nodevariantid"];
+pub(crate) const NODE_VARIANT_ID_COLUMNS: &[&str] = &["nodevariantid"];
 const NODE_INIT_VARIANT_ID_COLUMNS: &[&str] = &["nodeinitvariantid"];
 
 /// Variant columns that name the secondary (dual brush) variant of a brush.
-const DUAL_VARIANT_ID_COLUMNS: &[&str] = &[
+pub(crate) const DUAL_VARIANT_ID_COLUMNS: &[&str] = &[
     "dualbrushvariantid",
     "dualvariantid",
     "brushdualvariantid",
@@ -5047,16 +5051,16 @@ pub struct SutExtractMeta {
     pub materials: Vec<SutMaterialRow>,
 }
 
-/// Reads and decodes the `MaterialFile` rows (brush tips and paper textures), appending their
-/// bytes to `blobs`.
+/// One brush tip or paper texture: row id, `OriginalPath`, tar of the material folder, `CatalogPath`.
+pub(crate) type RawSutMaterial = (String, String, Vec<u8>, String);
+
+/// Reads the `MaterialFile` rows (brush tips and paper textures).
 fn read_sut_materials(
     conn: &Connection,
     tables: &HashSet<String>,
     max_materials: usize,
-    keep_decoded_archives: bool,
-    blobs: &mut Vec<u8>,
-) -> Result<Vec<SutMaterialRow>, String> {
-    let mut raw_materials: Vec<(String, String, Vec<u8>, String)> = Vec::new();
+) -> Vec<RawSutMaterial> {
+    let mut raw_materials: Vec<RawSutMaterial> = Vec::new();
     if tables.contains("MaterialFile") {
         if let Ok(mut stmt) =
             conn.prepare("SELECT _PW_ID, OriginalPath, FileData, CatalogPath FROM MaterialFile")
@@ -5089,9 +5093,17 @@ fn read_sut_materials(
             }
         }
     }
+    raw_materials
+}
 
+/// Decodes the materials and appends their bytes to `blobs`.
+fn decode_sut_materials(
+    raw_materials: Vec<RawSutMaterial>,
+    keep_decoded_archives: bool,
+    blobs: &mut Vec<u8>,
+) -> Result<Vec<SutMaterialRow>, String> {
     // Decode all MaterialFile TAR + data/*.layer archives in parallel via Rayon
-    let decoded_materials: Vec<((String, String, Vec<u8>, String), DecodedMaterialBlob)> =
+    let decoded_materials: Vec<(RawSutMaterial, DecodedMaterialBlob)> =
         raw_materials
             .into_par_iter()
             .map(|item| {
@@ -5172,7 +5184,8 @@ pub fn extract_sut_sqlite_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
         (None, None)
     };
 
-    let materials = read_sut_materials(&conn, &tables, MAX_SUT_MATERIALS, true, &mut blobs)?;
+    let materials =
+        decode_sut_materials(read_sut_materials(&conn, &tables, MAX_SUT_MATERIALS), true, &mut blobs)?;
 
     let meta = SutExtractMeta {
         node_name: selected.node_name,
@@ -5207,6 +5220,8 @@ pub struct SutGroupBrushMeta {
     pub variant_id: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub node_init_variant_id: Option<i64>,
+    /// False for fill, selection, text and other tools that the app leaves out.
+    pub is_brush: bool,
     pub variant_scalars: HashMap<String, serde_json::Value>,
     pub variant_blobs: HashMap<String, SutVariantBlobRef>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -5226,7 +5241,7 @@ pub struct SutGroupExtractMeta {
 
 /// Walks the `Node` tree (`NodeFirstChildUuid` / `NodeNextUuid`) in palette order and returns
 /// `(row index, parent row index)`. Rows without usable links keep their row order.
-fn ordered_sut_nodes(all_nodes: &[SqlRow]) -> Vec<(usize, Option<usize>)> {
+pub(crate) fn ordered_sut_nodes(all_nodes: &[SqlRow]) -> Vec<(usize, Option<usize>)> {
     let norm = |s: String| s.to_ascii_lowercase();
     let mut idx_by_uuid = HashMap::<String, usize>::new();
     for (idx, node) in all_nodes.iter().enumerate() {
@@ -5285,22 +5300,12 @@ pub fn extract_sutg_sqlite_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let all_variants = query_table(&conn, &tables, "Variant");
     let variant_index = SutVariantIndex::build(&all_variants);
 
-    let dual_idx_of = |primary_idx: usize| -> Option<usize> {
-        get_case_insensitive_opt_i64(&all_variants[primary_idx], DUAL_VARIANT_ID_COLUMNS)
-            .filter(|&v| v > 0)
-            .and_then(|v| variant_index.resolve(v))
-            .filter(|&idx| idx != primary_idx)
-    };
+    let dual_idx_of = |primary_idx: usize| dual_variant_idx(&all_variants, &variant_index, primary_idx);
     let variant_idx_of = |node: &SqlRow| -> Option<usize> {
         get_case_insensitive_opt_i64(node, NODE_VARIANT_ID_COLUMNS)
             .filter(|&v| v > 0)
             .and_then(|v| variant_index.resolve(v))
     };
-    let name_of = |node: &SqlRow| -> Option<String> {
-        let name = get_str(node, &["NodeName"], "").trim().to_string();
-        (!name.is_empty()).then_some(name)
-    };
-
     // A variant that only serves as another brush's dual tip is not a brush of its own.
     let dual_only: HashSet<usize> = all_nodes
         .iter()
@@ -5321,15 +5326,50 @@ pub fn extract_sutg_sqlite_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
 
     let group_name = selected
         .iter()
-        .find_map(|&(_, parent, _)| parent.and_then(|p| name_of(&all_nodes[p])));
+        .find_map(|&(_, parent, _)| parent.and_then(|p| sut_node_name(&all_nodes[p])));
 
+    let selected: Vec<_> = selected.into_iter().map(|(node, _, variant)| (&all_nodes[node], variant)).collect();
+    let materials = read_sut_materials(&conn, &tables, MAX_SUTG_MATERIALS);
+    write_sutg_wire(group_name, &selected, &all_variants, materials)
+}
+
+pub(crate) fn sut_node_name(node: &SqlRow) -> Option<String> {
+    let name = get_str(node, &["NodeName"], "").trim().to_string();
+    (!name.is_empty()).then_some(name)
+}
+
+/// Drawing, erasing and blending tools. Files without this column are sorted out by the app.
+pub(crate) fn is_brush_node(node: &SqlRow) -> bool {
+    get_case_insensitive_opt_i64(node, &["nodeoutputop"]).is_none_or(|op| (10..=14).contains(&op))
+}
+
+/// The variant of the dual brush of `all_variants[primary_idx]`.
+fn dual_variant_idx(
+    all_variants: &[SqlRow],
+    variant_index: &SutVariantIndex,
+    primary_idx: usize,
+) -> Option<usize> {
+    get_case_insensitive_opt_i64(&all_variants[primary_idx], DUAL_VARIANT_ID_COLUMNS)
+        .filter(|&v| v > 0)
+        .and_then(|v| variant_index.resolve(v))
+        .filter(|&idx| idx != primary_idx)
+}
+
+/// Writes the wire format of [`extract_sutg_sqlite_binary`]. `selected` holds the nodes of the
+/// brushes with the index of their variant.
+pub(crate) fn write_sutg_wire(
+    group_name: Option<String>,
+    selected: &[(&SqlRow, usize)],
+    all_variants: &[SqlRow],
+    materials: Vec<RawSutMaterial>,
+) -> Result<Vec<u8>, String> {
+    let variant_index = SutVariantIndex::build(all_variants);
     let mut blobs = Vec::<u8>::new();
     let mut brushes = Vec::with_capacity(selected.len());
-    for (node_idx, _, variant_idx) in selected {
-        let node = &all_nodes[node_idx];
+    for &(node, variant_idx) in selected {
         let (variant_scalars, variant_blobs) =
             split_variant_row(&all_variants[variant_idx], &mut blobs)?;
-        let (dual_variant_scalars, dual_variant_blobs) = match dual_idx_of(variant_idx) {
+        let (dual_variant_scalars, dual_variant_blobs) = match dual_variant_idx(all_variants, &variant_index, variant_idx) {
             Some(dual_idx) => {
                 let (scalars, refs) = split_variant_row(&all_variants[dual_idx], &mut blobs)?;
                 (Some(scalars), Some(refs))
@@ -5337,7 +5377,8 @@ pub fn extract_sutg_sqlite_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
             None => (None, None),
         };
         brushes.push(SutGroupBrushMeta {
-            node_name: name_of(node),
+            is_brush: is_brush_node(node),
+            node_name: sut_node_name(node),
             node_uuid: format_node_uuid(node),
             variant_id: get_case_insensitive_opt_i64(node, NODE_VARIANT_ID_COLUMNS),
             node_init_variant_id: get_case_insensitive_opt_i64(node, NODE_INIT_VARIANT_ID_COLUMNS).filter(|&v| v > 0),
@@ -5347,7 +5388,7 @@ pub fn extract_sutg_sqlite_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
             dual_variant_blobs,
         });
     }
-    let materials = read_sut_materials(&conn, &tables, MAX_SUTG_MATERIALS, false, &mut blobs)?;
+    let materials = decode_sut_materials(materials, false, &mut blobs)?;
 
     let meta_json = serde_json::to_vec(&SutGroupExtractMeta {
         group_name,

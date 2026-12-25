@@ -166,6 +166,7 @@ export interface UiStoreState {
   isNewCanvasModalOpen: boolean;
   isNewProjectModalOpen: boolean;
   isCanvasTextureModalOpen: boolean;
+  isClipStudioImportOpen: boolean;
   isResizeCanvasModalOpen: boolean;
   canvasResizeDraft: CanvasResizeDraft | null;
   isResizeInspectorCollapsed: boolean;
@@ -242,6 +243,7 @@ const createInitialUiState = (): UiStoreState => {
     isNewCanvasModalOpen: false,
     isNewProjectModalOpen: false,
     isCanvasTextureModalOpen: false,
+    isClipStudioImportOpen: false,
     isResizeCanvasModalOpen: false,
     canvasResizeDraft: null,
     isResizeInspectorCollapsed: false,
@@ -532,6 +534,10 @@ export const uiStoreActions = {
     useUiStore.setState({ isCanvasTextureModalOpen: open });
   },
 
+  setClipStudioImportOpen(open: boolean): void {
+    useUiStore.setState({ isClipStudioImportOpen: open });
+  },
+
   setResizeCanvasModalOpen(open: boolean, initialDimensions?: CanvasDimensions): void {
     if (open) {
       const dims = initialDimensions ?? useDocumentStore.getState().dimensions;
@@ -801,6 +807,7 @@ export function selectIsAnyModalOpen(
     state.isNewCanvasModalOpen ||
     state.isNewProjectModalOpen ||
     state.isCanvasTextureModalOpen ||
+    state.isClipStudioImportOpen ||
     state.isResizeCanvasModalOpen ||
     state.isSettingsModalOpen ||
     state.isSearchCommandsOpen ||
