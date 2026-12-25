@@ -838,8 +838,8 @@ export const ES_SETTINGS: TranslationDictionary = {
   'Slim left tool rail, right Color/Brushes/Layers stack & top Options Bar':
     'Barra de herramientas estrecha a la izquierda, pila de Color/Pinceles/Capas a la derecha y barra de opciones arriba',
   'Clip Studio': 'Clip Studio',
-  'Classic CSP SubTool / Property / Size left + Navigator / Color / Layers right':
-    'Configuración clásica de CSP: Subherramienta / Propiedades / Tamaño a la izquierda y Navegador / Color / Capas a la derecha',
+  'Classic CSP SubTool / Property / Color left + Navigator / Layers right':
+    'Configuración clásica de CSP: Subherramienta / Propiedades / Color a la izquierda y Navegador / Capas a la derecha',
   'Manga Studio': 'Estudio de manga',
   'Inking-first panels with dedicated Quick Access & Brush Size stack':
     'Paneles centrados en el entintado, con Acceso rápido y Tamaño del pincel siempre visibles',

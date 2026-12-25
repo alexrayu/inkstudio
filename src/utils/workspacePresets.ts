@@ -408,8 +408,8 @@ export const PHOTOSHOP_STUDIO_LAYOUT: WorkspaceLayout = {
 
 /**
  * Classic Clip Studio Paint archetype:
- * Left Tool rail + stacked Sub Tool / Tool Property / Brush Size,
- * Right collapsed History/Quick/Actions rail + Navigator / Color / dedicated Layers stack.
+ * Left Tool rail + stacked Sub Tool / Tool Property (Brush Size as its second tab) / Color,
+ * Right collapsed History/Quick/Actions rail + Navigator / dedicated Layers stack.
  */
 export const CLIP_STUDIO_LAYOUT: WorkspaceLayout = {
   leftDocks: [
@@ -435,19 +435,19 @@ export const CLIP_STUDIO_LAYOUT: WorkspaceLayout = {
           id: 'grp-csp-subtool',
           panelIds: ['subtool'],
           activePanelId: 'subtool',
-          heightRatio: 0.35,
+          heightRatio: 0.34,
         },
         {
           id: 'grp-csp-prop',
-          panelIds: ['tool-property'],
+          panelIds: ['tool-property', 'brush-size'],
           activePanelId: 'tool-property',
-          heightRatio: 0.4,
+          heightRatio: 0.35,
         },
         {
-          id: 'grp-csp-size',
-          panelIds: ['brush-size'],
-          activePanelId: 'brush-size',
-          heightRatio: 0.25,
+          id: 'grp-csp-color',
+          panelIds: ['color', 'color-sliders', 'color-sets', 'color-history'],
+          activePanelId: 'color',
+          heightRatio: 0.31,
         },
       ],
     },
@@ -475,19 +475,13 @@ export const CLIP_STUDIO_LAYOUT: WorkspaceLayout = {
           id: 'grp-csp-navigator',
           panelIds: ['navigator', 'sub-view', 'studio-3d', 'info'],
           activePanelId: 'navigator',
-          heightRatio: 0.26,
-        },
-        {
-          id: 'grp-csp-color',
-          panelIds: ['color', 'color-sliders', 'color-sets', 'color-history'],
-          activePanelId: 'color',
           heightRatio: 0.28,
         },
         {
           id: 'grp-csp-layers',
           panelIds: ['layers'],
           activePanelId: 'layers',
-          heightRatio: 0.46,
+          heightRatio: 0.72,
         },
       ],
     },
