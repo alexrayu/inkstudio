@@ -2076,7 +2076,6 @@ export function useDocumentLifecycle({
               },
               false
             );
-            void recoveryService.markCleanSaved(docId);
             return 'saved';
           } catch (err: unknown) {
             uiStoreActions.setLoading(false, '');
