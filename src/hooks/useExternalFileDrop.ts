@@ -1,3 +1,4 @@
+import { useDocumentStore } from '../stores';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ExternalDropZoneKind,
@@ -164,6 +165,7 @@ export function useExternalFileDrop({
       // Collab: viewers cannot add layers; refuse before any native import runs.
       if (!guardCollabEdit([])) return 0;
       const importedNames: string[] = [];
+      const docId = useDocumentStore.getState().activeDocumentId;
       let failedCount = 0;
 
       // Import in reverse order so the first dropped file lands at the top and stays active.
@@ -182,7 +184,7 @@ export function useExternalFileDrop({
         }
       }
 
-      if (importedNames.length > 0) {
+      if (importedNames.length > 0 && useDocumentStore.getState().activeDocumentId === docId) {
         onMarkDirty();
         if (topCreatedId) {
           onImageImported?.(topCreatedId);
@@ -267,6 +269,7 @@ export function useExternalFileDrop({
 
       if (!guardCollabEdit([])) return 0;
       const importedNames: string[] = [];
+      const docId = useDocumentStore.getState().activeDocumentId;
       let decodeFailedCount = 0;
       let currentTarget: LayerInsertTarget | undefined = target;
       let topCreatedId: string | null = null;
@@ -282,7 +285,7 @@ export function useExternalFileDrop({
         }
       }
 
-      if (importedNames.length > 0) {
+      if (importedNames.length > 0 && useDocumentStore.getState().activeDocumentId === docId) {
         onMarkDirty();
         if (topCreatedId) {
           onImageImported?.(topCreatedId);

@@ -15,6 +15,7 @@ import type {
   TonePosterizeStep,
 } from '../types/editor';
 import type { CelFolder } from './celFolder';
+import { insertLayerFromSnapshot } from './layerSnapshot';
 import { applyStrokeListChange, strokeListChange, type StrokeListChange } from './vectorEngine';
 import type { PerspectiveRuler, StraightRuler } from '../types/perspective';
 import type {
@@ -2719,12 +2720,14 @@ export async function addNativeLayer(
   insertIndex?: number,
   recordHistory: boolean = true
 ): Promise<NativeDocumentMetaSnapshot | null> {
-  return inVectorRasterOrder(async () => {
+  return sendLayerOrder(docId, async (unknown) => {
     if (!(await ensureNativeBridgeActive())) return null;
+    const isBelow = (made: EngineLayer) =>
+      (insertIndex ?? 0) > snapshotLayers(made).findIndex((l) => l.id === made.layerId);
     return invokeNative<NativeDocumentMetaSnapshot>('native_engine_add_layer', {
       docId,
       layer: toNativeLayerNodeMeta(layer),
-      insertIndex: insertIndex ?? null,
+      insertIndex: insertIndex === undefined ? null : insertIndex + unknown.filter(isBelow).length,
       recordHistory,
     });
   });
@@ -2768,11 +2771,11 @@ export async function reorderNativeLayers(
   parentOverrides?: Record<string, string | null>,
   recordHistory: boolean = true
 ): Promise<NativeDocumentMetaSnapshot | null> {
-  return inVectorRasterOrder(async () => {
+  return sendLayerOrder(docId, async (unknown) => {
     if (!(await ensureNativeBridgeActive())) return null;
     return invokeNative<NativeDocumentMetaSnapshot>('native_engine_reorder_layers', {
       docId,
-      orderedIds,
+      orderedIds: withUnknownIds(unknown, orderedIds, parentOverrides),
       parentOverrides: parentOverrides ?? null,
       recordHistory,
     });
@@ -2808,12 +2811,17 @@ export async function syncNativeLayers(
     documentStateDelta?: DocumentStateDelta;
   }
 ): Promise<NativeDocumentMetaSnapshot | null> {
-  const sync = async () => {
+  const sync = async (unknown: EngineLayer[]) => {
     if (!(await ensureNativeBridgeActive())) return null;
+    const list = unknown.reduce(
+      (known, made) => insertLayerFromSnapshot(known, snapshotLayers(made), made.layerId),
+      layers
+    );
     return invokeNative<NativeDocumentMetaSnapshot>('native_engine_sync_layers', {
       docId,
-      layers: layers.map(toNativeLayerNodeMeta),
-      activeLayerId: activeLayerId ?? null,
+      layers: list.map(toNativeLayerNodeMeta),
+      // Rust has made the new layer the active one
+      activeLayerId: list === layers ? (activeLayerId ?? null) : null,
       recordHistory: options?.recordHistory ?? false,
       historyLabel: options?.historyLabel ?? null,
       duplicates: options?.duplicates ?? [],
@@ -2821,7 +2829,7 @@ export async function syncNativeLayers(
     });
   };
   // An older list must never arrive after a newer one, or after an edit or undo of its content
-  return inVectorRasterOrder(sync);
+  return sendLayerOrder(docId, sync);
 }
 
 export function setNativeActiveLayer(
@@ -3773,10 +3781,12 @@ export async function nativeSelectionPaste(
   docId?: string | null
 ): Promise<NativeDocumentMetaSnapshot | null> {
   if (!isTauriDesktopRuntime()) return null;
-  return invokeNative<NativeDocumentMetaSnapshot | null>('native_selection_paste', {
-    docId: docId ?? null,
-    newLayerId,
-  });
+  return makeLayerInEngine(newLayerId, () =>
+    invokeNative<NativeDocumentMetaSnapshot | null>('native_selection_paste', {
+      docId: docId ?? null,
+      newLayerId,
+    })
+  );
 }
 
 export async function nativeSelectionMoveToNewLayer(
@@ -3785,11 +3795,13 @@ export async function nativeSelectionMoveToNewLayer(
   docId?: string | null
 ): Promise<NativeDocumentMetaSnapshot | null> {
   if (!isTauriDesktopRuntime()) return null;
-  return invokeNative<NativeDocumentMetaSnapshot | null>('native_selection_move_to_new_layer', {
-    docId: docId ?? null,
-    srcLayerId: srcLayerId ?? null,
-    newLayerId,
-  });
+  return makeLayerInEngine(newLayerId, () =>
+    invokeNative<NativeDocumentMetaSnapshot | null>('native_selection_move_to_new_layer', {
+      docId: docId ?? null,
+      srcLayerId: srcLayerId ?? null,
+      newLayerId,
+    })
+  );
 }
 
 export async function nativeSelectionLiftFloating(
@@ -4633,6 +4645,79 @@ export async function whenNativeVectorRasterIdle(): Promise<void> {
   }
 }
 
+/**
+ * Layers Rust makes itself. A layer list that was sent before the app had such a layer leaves it
+ * out, and Rust would delete it. `seenAt` is when the app took it over.
+ */
+interface EngineLayer {
+  layerId: string;
+  doc: NativeDocumentMetaSnapshot | null;
+  seenAt: number;
+}
+const engineLayers = new Set<EngineLayer>();
+let engineLayerClock = 0;
+
+/** Runs a command that makes a layer in Rust. Layer lists, undo and redo wait for it. */
+function makeLayerInEngine(
+  layerId: string,
+  make: () => Promise<NativeDocumentMetaSnapshot | null>
+): Promise<NativeDocumentMetaSnapshot | null> {
+  const made: EngineLayer = { layerId, doc: null, seenAt: Infinity };
+  return inVectorRasterOrder(async () => {
+    made.doc = await make();
+    if (made.doc) engineLayers.add(made);
+    return made.doc;
+  }, true);
+}
+
+/** Has to be called once the app has added a layer that Rust made to its own list. */
+export function markEngineLayerSeen(layerId: string): void {
+  engineLayerClock += 1;
+  for (const made of engineLayers) {
+    if (made.layerId !== layerId) continue;
+    made.seenAt = engineLayerClock;
+    // Everything sent before is in line by now
+    void vectorRasterChain.then(() => engineLayers.delete(made));
+  }
+}
+
+/**
+ * Sends a command about the order of the layers in line. `send` gets the layers that Rust has made
+ * and that the app did not know at the time of the call.
+ */
+function sendLayerOrder(
+  docId: string,
+  send: (unknown: EngineLayer[]) => Promise<NativeDocumentMetaSnapshot | null>
+): Promise<NativeDocumentMetaSnapshot | null> {
+  const sentAt = engineLayerClock;
+  return inVectorRasterOrder(async () => {
+    const unknown = [...engineLayers].filter((made) => made.doc?.id === docId && made.seenAt > sentAt);
+    const doc = await send(unknown);
+    // The next command counts from the new order
+    for (const made of unknown) if (doc && made.doc) made.doc = doc;
+    return doc;
+  });
+}
+
+const snapshotLayers = (made: EngineLayer) => (made.doc?.layers ?? []).map(fromNativeLayerNodeMeta);
+
+/** The ids of an order together with those of `unknown`. Rust puts layers without a place at the bottom. */
+function withUnknownIds(
+  unknown: EngineLayer[],
+  orderedIds: string[],
+  parentOverrides?: Record<string, string | null>
+): string[] {
+  return unknown.reduce((ids, made) => {
+    const snapshot = snapshotLayers(made);
+    const parents = new Map(snapshot.map((l) => [l.id, l.parentId]));
+    const layers = ids.map((id) => {
+      const moved = parentOverrides?.[id];
+      return { id, parentId: (moved === undefined ? parents.get(id) : moved) ?? null } as LayerItem;
+    });
+    return insertLayerFromSnapshot(layers, snapshot, made.layerId).map((l) => l.id);
+  }, orderedIds);
+}
+
 /** Stroke lists as Rust has them, for layers whose last drawing failed. */
 const strokesBeforeFailure = new Map<string, VectorStroke[]>();
 const strokeListKey = (docId: string | null | undefined, layerId: string) => `${docId}/${layerId}`;
@@ -4644,6 +4729,10 @@ function invokeHistoryStep(
 ): Promise<NativeHistoryMutationResult> {
   return inVectorRasterOrder(async () => {
     const result = await invokeNative<NativeHistoryMutationResult>(cmd, args);
+    for (const made of engineLayers) {
+      const isUndone = result?.layersChanged && !result.doc.layers.some((l) => l.id === made.layerId);
+      if (made.doc?.id === args.docId && isUndone) engineLayers.delete(made);
+    }
     for (const { layerId, change } of result?.strokeChanges ?? []) {
       const key = strokeListKey(args.docId, layerId);
       const list = strokesBeforeFailure.get(key);
@@ -5131,9 +5220,9 @@ export async function importNativeImageLayer(params: {
   if (params.docId) headers['x-doc-id'] = encodeURIComponent(params.docId);
   if (params.offsetX !== undefined) headers['x-offset-x'] = String(Math.round(params.offsetX));
   if (params.offsetY !== undefined) headers['x-offset-y'] = String(Math.round(params.offsetY));
-  return invoke<NativeDocumentMetaSnapshot>('native_engine_import_image_layer', payload, {
-    headers,
-  });
+  return makeLayerInEngine(params.layerId, () =>
+    invoke<NativeDocumentMetaSnapshot>('native_engine_import_image_layer', payload, { headers })
+  );
 }
 
 export async function readNativeLayerBoundsRgba(
