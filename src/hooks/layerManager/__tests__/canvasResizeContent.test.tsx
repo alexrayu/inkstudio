@@ -390,6 +390,20 @@ it('draws the other layers of a collaborator when one is locked', async () => {
   warn.mockRestore();
 });
 
+it('removes a mask in the engine when a collaborator deletes it', async () => {
+  const masked = () => [layer('a', 'raster', { hasMask: true }), layer('b', 'raster', { hasMask: true })];
+  const removed = () =>
+    native.calls.filter((c) => /remove_mask|sync_layers/.test(c.cmd)).map((c) => c.args.layerId ?? c.cmd);
+  const { edit, layersRef } = mount(masked());
+  const without = { ...layersRef.current[0], hasMask: false };
+  edit.applyRemoteLayerTree([without, layersRef.current[1]].map((l) => serializeLayerForWire(l)));
+  await settle();
+  expect(layersRef.current.map((l) => Boolean(l.hasMask))).toEqual([false, true]);
+  expect(removed()).toEqual(['a', 'sync_layers']);
+  const call = native.calls.find((c) => c.cmd === 'remove_mask')!;
+  expect(call.args).toMatchObject({ applyToRaster: false, recordHistory: false });
+});
+
 it('writes a recovery checkpoint with the moved content after a resize and after its undo', async () => {
   const { api, history, layersRef } = mount();
   const old = layersRef.current;

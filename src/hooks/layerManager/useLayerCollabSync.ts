@@ -20,6 +20,7 @@ import {
   deleteNativeLayer,
   ingestNativeDirtyRect,
   nativeRasterizeVectorLayer,
+  removeNativeLayerMask,
   requestNativeThumbnails,
   runSerializedNativeCollabOp,
   syncNativeLayers,
@@ -46,6 +47,23 @@ export function useLayerCollabSync(
     setSelectedLayerIds,
   } = ctx;
   const { liveDocument, syncLiveLayers, drawLiveLayer } = useLiveLayers(ctx);
+
+  /**
+   * Brings a peer's layer changes to the engine. The layer list alone never removes a mask there:
+   * a local removal has its own undo step, and the list may arrive before it.
+   */
+  const syncPeerLayers = useCallback(
+    async (docId: string, before: LayerItem[], after: LayerItem[]) => {
+      const masked = new Set(before.filter((l) => l.hasMask || l.maskCanvas).map((l) => l.id));
+      for (const { id, hasMask, maskCanvas } of after) {
+        if (!masked.has(id) || hasMask || maskCanvas) continue;
+        const live = liveDocument(docId)?.layers.find((l) => l.id === id);
+        if (live && !live.hasMask) await removeNativeLayerMask(docId, id, false, false);
+      }
+      await syncLiveLayers(docId);
+    },
+    [liveDocument, syncLiveLayers]
+  );
 
   const addRemoteLayer = useCallback(
     (
@@ -187,7 +205,7 @@ export function useLayerCollabSync(
       onCommitted?.(next);
 
       if (docId) {
-        void runSerializedNativeCollabOp(() => syncLiveLayers(docId))
+        void runSerializedNativeCollabOp(() => syncPeerLayers(docId, prev, next))
           .then(async () => {
             if (!needsRender) return;
             await drawLiveLayer(docId, layerId);
@@ -202,7 +220,7 @@ export function useLayerCollabSync(
       drawLiveLayer,
       layersRef,
       setLayers,
-      syncLiveLayers,
+      syncPeerLayers,
       updateLayerThumbnail,
     ]
   );
@@ -249,7 +267,7 @@ export function useLayerCollabSync(
       onCommitted?.(next);
 
       if (docId) {
-        void runSerializedNativeCollabOp(() => syncLiveLayers(docId))
+        void runSerializedNativeCollabOp(() => syncPeerLayers(docId, prev, next))
           .then(async () => {
             for (const { id } of toRender) {
               await drawLiveLayer(docId, id);
@@ -268,7 +286,7 @@ export function useLayerCollabSync(
       setActiveLayerId,
       setLayers,
       setSelectedLayerIds,
-      syncLiveLayers,
+      syncPeerLayers,
       thumbDebounceTimersRef,
       updateLayerThumbnail,
     ]

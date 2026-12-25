@@ -731,3 +731,28 @@ fn a_mask_arriving_under_the_pen_keeps_both() {
     assert!(raw(&deltas[0].before) == half(255, 60) && raw(&deltas[0].after) == half(0, 60));
     assert!(grid.mask_tiles[&at].materialize_raw(None).unwrap() == half(0, 60));
 }
+
+/// A mask removed and created again has nothing of the old one, and still counts as newer.
+#[test]
+fn a_mask_created_after_removal_does_not_mix_with_the_old_one() {
+    let full = RectI32::new(0, 0, SIZE, SIZE);
+    let mut c = Client::new(1);
+    let lid = c.lid.clone();
+    let with_spot = |x: usize| {
+        let mut px = vec![255u8; (SIZE * SIZE) as usize];
+        px[10 * SIZE as usize + x] = 0;
+        px
+    };
+    let old = with_spot(10);
+    c.shadow.apply_remote_mask(&mut c.doc, &lid, &mask_packet(&old), 5, None).unwrap();
+    c.doc.remove_layer_mask(&lid, false, false, None).unwrap();
+    c.shadow.forget_mask(&c.doc.id, &lid);
+    c.doc.layer_mut(&lid).unwrap().grid.init_mask(255);
+    assert_eq!(c.shadow.prepare_mask(&c.doc, &lid).unwrap().1, 5, "the relay compares with it");
+
+    let mut new = with_spot(300);
+    new[10 * SIZE as usize + 10] = 0;
+    let resend = c.shadow.apply_remote_mask(&mut c.doc, &lid, &mask_packet(&new), 7, None).unwrap();
+    assert!(!resend);
+    assert!(c.doc.layer(&lid).unwrap().grid.read_mask8_rect(full, None).unwrap() == new);
+}

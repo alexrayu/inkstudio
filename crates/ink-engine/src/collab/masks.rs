@@ -370,6 +370,16 @@ impl RoomMasks {
         }
     }
 
+    /// The layer's mask was removed or starts anew: the next one has nothing to do with it.
+    /// The version stays, the relay still compares with it.
+    pub fn forget(&mut self, layer_id: &str) {
+        self.in_flight.remove(layer_id);
+        self.offline.retain(|e| e.layer_id != layer_id);
+        if let Some(k) = self.room.get_mut(layer_id) {
+            k.image = MaskImage::blank(255);
+        }
+    }
+
     pub fn take_offline_from(&mut self, old: &mut RoomMasks) {
         self.offline.append(&mut old.offline);
     }

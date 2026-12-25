@@ -551,6 +551,13 @@ impl CollabShadow {
         self.masks.apply_remote(doc, layer_id, packet, version, scratch)
     }
 
+    /// The mask of `layer_id` was removed, or a new one was created in its place.
+    pub fn forget_mask(&mut self, doc_id: &str, layer_id: &str) {
+        if doc_id == self.doc_id {
+            self.masks.forget(layer_id);
+        }
+    }
+
     /// Registers the layer's current mask for sending: `(token, base)`.
     pub fn prepare_mask(&mut self, doc: &Document, layer_id: &str) -> Option<(u32, u32)> {
         let grid = &doc.layer(layer_id).filter(|_| doc.id == self.doc_id)?.grid;

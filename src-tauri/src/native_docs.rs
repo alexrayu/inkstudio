@@ -902,6 +902,14 @@ pub fn sync_layers(
         for (src, dst) in duplicates {
             doc.duplicate_layer(src, dst.clone(), false)?;
         }
+        ink_engine::collab::with_shadow(|s| {
+            let Some(s) = s else { return };
+            for l in layers.iter().filter(|l| l.has_mask) {
+                if doc.layer(&l.id).is_some_and(|old| !old.grid.has_mask) {
+                    s.forget_mask(doc_id, &l.id);
+                }
+            }
+        });
         doc.sync_layers_metadata(layers, active_layer_id);
         if let Some(bl) = before_layers {
             let after_grids = duplicates
@@ -1256,6 +1264,11 @@ pub fn remove_mask(
             None
         };
         doc.remove_layer_mask(layer_id, apply_to_raster, record_history, Some(scratch.as_ref()))?;
+        ink_engine::collab::with_shadow(|s| {
+            if let Some(s) = s {
+                s.forget_mask(doc_id, layer_id);
+            }
+        });
         let collab = crate::native_tools::collab_finish(doc_id, doc, probe, None);
         (doc.snapshot_meta(), collab)
     };
