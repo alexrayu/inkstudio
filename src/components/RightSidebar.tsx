@@ -41,6 +41,7 @@ import {
   ArrowDownToLine,
 } from 'lucide-react';
 import {
+  AdjustmentType,
   HistoryItemMeta,
   LayerColorLabel,
   LayerItem,
@@ -49,9 +50,8 @@ import {
   CanvasColorMode,
   ExpressionColor,
   isFolderLikeLayer,
-  isDedicatedToneLayer,
 } from '../types/editor';
-import { HalftoneDotShape } from '../utils/screentoneEngine';
+import { ADJUSTMENT_TYPES } from '../utils/adjustmentTypes';
 import type { ToneLayerSettings } from '../types/editor';
 import { ToneSettingsPanel } from './tone/ToneSettingsPanel';
 import { BLEND_MODES } from '../utils/canvasUtils';
@@ -83,6 +83,7 @@ import {
   useWorkspaceStore,
   workspaceStoreActions,
 } from '../stores';
+import { toggleToneMove, useToneMoveStore } from '../stores/useToneMoveStore';
 import type { LayerThumbSize } from '../types/appearance';
 import {
   HairlineTabs,
@@ -93,6 +94,7 @@ import {
   ToggleSwitch,
 } from './ui';
 import { isImeComposing, useI18n } from '../i18n';
+import { displayLayerName } from '../hooks/layerManager/layerTreeOps';
 import { BackgroundColorPopover } from './BackgroundColorPopover';
 
 interface RightSidebarColorSectionProps {
@@ -207,13 +209,13 @@ export interface RightSidebarProps {
   onMoveLayerToFolder: (id: string, targetFolderId: string | null) => void;
   activeEditTarget?: 'layer' | 'mask';
   onSelectEditTarget?: (target: 'layer' | 'mask') => void;
-  onAddLayerMask?: (layerId: string) => void;
+  onAddLayerMask?: (layerId: string, options?: { invert?: boolean }) => void;
   onRemoveLayerMask?: (layerId: string, apply?: boolean) => void;
   onToggleLayerMask?: (layerId: string) => void;
   onToggleMaskLinked?: (layerId: string) => void;
   onOpenAdjustmentModal?: (
     layerId?: string,
-    initialType?: 'curves' | 'gradient-map' | 'levels' | 'color-balance'
+    initialType?: AdjustmentType
   ) => void;
   onOpenLayerStylesModal?: (layerId: string) => void;
   onEditVectorLayer?: (layer: LayerItem) => void;
@@ -227,12 +229,7 @@ export interface RightSidebarProps {
   onReorderLayers?: (draggedId: string, targetId: string, position: 'above' | 'below' | 'inside') => void;
   onToggleReferenceLayer?: (id: string) => void;
   onToggleTone?: (id: string) => void;
-  onSetToneFrequency?: (id: string, frequency: number) => void;
-  onSetToneAngle?: (id: string, angle: number) => void;
-  onSetToneDotShape?: (id: string, dotShape: HalftoneDotShape) => void;
-  onSetToneSettings?: (id: string, patch: ToneLayerSettings) => void;
-  onSetToneDensity?: (id: string, density: number) => void;
-  onSetToneDensityType?: (id: string, densityType: 'specified' | 'image') => void;
+  onSetToneSettings?: (id: string, patch: ToneLayerSettings, isPreview?: boolean) => void;
   onCreateToneLayer?: () => void;
   onToggleLayerColor?: (id: string) => void;
   onSetLayerColor?: (id: string, color: string) => void;
@@ -404,11 +401,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
   onTransformLayer,
   onToggleReferenceLayer,
   onToggleTone,
-  onSetToneFrequency,
-  onSetToneAngle,
-  onSetToneDotShape,
   onSetToneSettings,
-  onSetToneDensity,
   onCreateToneLayer,
   onToggleLayerColor,
   onSetLayerColor,
@@ -832,6 +825,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
     (s) => s.appSettings.appearance.layerThumbSize ?? 'standard'
   );
   const density = useUiStore((s) => s.appSettings.appearance.density ?? 'balanced');
+  const movingToneLayerId = useToneMoveStore((s) => s.layerId);
   const layerActionBarPosition = useWorkspaceStore((s) => s.layerActionBarPosition);
   const thumbMetrics = LAYER_THUMB_METRICS[layerThumbSize] ?? LAYER_THUMB_METRICS.standard;
 
@@ -1229,12 +1223,12 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
             size="xs"
             disabled={!activeLayerCanHaveMask}
             active={Boolean(activeLayerHasMask && activeLayer?.maskEnabled !== false)}
-            onClick={() => {
+            onClick={(e) => {
               if (!activeLayer) return;
               if (activeLayerHasMask) {
                 onToggleLayerMask?.(activeLayer.id);
               } else {
-                onAddLayerMask?.(activeLayer.id);
+                onAddLayerMask?.(activeLayer.id, { invert: e.altKey });
               }
             }}
             title={
@@ -1242,7 +1236,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                 ? activeLayer?.maskEnabled === false
                   ? t('Enable Layer Mask')
                   : t('Toggle Layer Mask')
-                : t('Add Layer Mask')
+                : t('Add Layer Mask (Alt+click to invert)')
             }
             icon={<LayerMaskIcon className="w-3 h-3" />}
           />
@@ -1710,11 +1704,11 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                           <IconButton
                             size="xs"
                             active={activeLayerHasMask && activeLayer.maskEnabled !== false}
-                            onClick={() => {
+                            onClick={(e) => {
                               if (activeLayerHasMask) {
                                 onToggleLayerMask?.(activeLayer.id);
                               } else {
-                                onAddLayerMask?.(activeLayer.id);
+                                onAddLayerMask?.(activeLayer.id, { invert: e.altKey });
                               }
                             }}
                             title={
@@ -1722,7 +1716,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                                 ? activeLayer.maskEnabled === false
                                   ? t('Enable Layer Mask')
                                   : t('Disable Layer Mask')
-                                : t('Add Layer Mask')
+                                : t('Add Layer Mask (Alt+click to invert)')
                             }
                             icon={<LayerMaskIcon className="w-3 h-3" />}
                           />
@@ -2578,12 +2572,12 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                                   e.stopPropagation();
                                   startRename(layer);
                                 }}
-                                title={layer.name}
+                                title={displayLayerName(layer.name)}
                                 className={`text-[11px] leading-tight truncate ${
                                   isActive ? 'text-ui-primary font-medium' : ''
                                 } ${!layer.visible ? 'opacity-55' : ''}`}
                               >
-                                {layer.name}
+                                {displayLayerName(layer.name)}
                               </span>
                               {showSubMeta && (
                                 <span className="text-[9.5px] font-ui-mono tabular-nums text-ui-muted truncate leading-tight mt-0.5">
@@ -2794,82 +2788,18 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                         </button>
                       )}
 
-                      {activeLayer.toneEnabled && (() => {
-                        const isToneLayer = isDedicatedToneLayer(activeLayer);
-                        return (
-                          <div className="space-y-2">
-                            {isToneLayer ? (
-                              <ScrubSlider
-                                label={t('Density')}
-                                size="xs"
-                                min={1}
-                                max={100}
-                                step={1}
-                                defaultValue={40}
-                                unit="%"
-                                value={activeLayer.toneDensity ?? 40}
-                                onChange={(v) =>
-                                  onSetToneDensity?.(activeLayer.id, Math.round(v))
-                                }
-                              />
-                            ) : (
-                              <div className="flex items-center justify-between text-[10px] text-ui-muted">
-                                <span>{t('Density')}</span>
-                                <span className="font-ui-mono text-ui-secondary">{t('Layer tones')}</span>
-                              </div>
-                            )}
-
-                            {onSetToneSettings ? (
-                              <ToneSettingsPanel
-                                value={activeLayer}
-                                onChange={(patch) => onSetToneSettings(activeLayer.id, patch)}
-                              />
-                            ) : (
-                              <>
-                                <ScrubSlider
-                                  label={t('Frequency')}
-                                  size="xs"
-                                  min={20}
-                                  max={85}
-                                  step={1}
-                                  defaultValue={60}
-                                  unit=" LPI"
-                                  value={activeLayer.toneFrequency ?? 60}
-                                  onChange={(v) =>
-                                    onSetToneFrequency?.(activeLayer.id, Math.round(v))
-                                  }
-                                />
-                                <ScrubSlider
-                                  label={t('Angle')}
-                                  size="xs"
-                                  min={0}
-                                  max={90}
-                                  step={1}
-                                  defaultValue={45}
-                                  unit="°"
-                                  value={activeLayer.toneAngle ?? 45}
-                                  onChange={(v) => onSetToneAngle?.(activeLayer.id, Math.round(v))}
-                                />
-                                <select
-                                  value={activeLayer.toneDotShape ?? 'circle'}
-                                  onChange={(e) =>
-                                    onSetToneDotShape?.(
-                                      activeLayer.id,
-                                      e.target.value as HalftoneDotShape
-                                    )
-                                  }
-                                  className="w-full h-6 px-1.5 text-[10px] bg-ui-input border border-ui-subtle rounded-ui-xs text-ui-primary"
-                                >
-                                  <option value="circle" className="bg-ui-elevated text-ui-primary">{t('Circle Dot')}</option>
-                                  <option value="euclidean" className="bg-ui-elevated text-ui-primary">{t('Euclidean Dot')}</option>
-                                  <option value="line" className="bg-ui-elevated text-ui-primary">{t('Line (Hatching)')}</option>
-                                  <option value="diamond" className="bg-ui-elevated text-ui-primary">{t('Diamond')}</option>
-                                </select>
-                              </>
-                            )}
-                          </div>
-                        );
-                      })()}
+                      {activeLayer.toneEnabled && onSetToneSettings && (
+                        <ToneSettingsPanel
+                          value={activeLayer}
+                          onChange={(patch) => onSetToneSettings(activeLayer.id, patch)}
+                          onMovePattern={() =>
+                            toggleToneMove(activeLayer.id, (toneOffsetX, toneOffsetY, isPreview) =>
+                              onSetToneSettings(activeLayer.id, { toneOffsetX, toneOffsetY }, isPreview)
+                            )
+                          }
+                          isMovingPattern={movingToneLayerId === activeLayer.id}
+                        />
+                      )}
 
                       <ToggleSwitch
                         size="xs"
@@ -3044,7 +2974,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
         {effectiveTab === 'layers' && hasOpenDocument && externalFileDropIndicator?.active && (
           <div
             data-testid="layers-file-drop-overlay"
-            className="pointer-events-none absolute inset-0 z-40 rounded-ui-xs border-2 border-dashed border-ui-accent bg-ui-accent-subtle flex items-end justify-center p-2"
+            className="pointer-events-none absolute inset-0 z-40 rounded-ui-xs border-2 border-dashed border-ui-accent bg-ui-accent/14 flex items-end justify-center p-2"
           >
             <span className="px-2 py-0.5 rounded-ui-xs bg-ui-floating border border-ui-accent-border text-[10px] font-medium text-ui-primary shadow-ui-floating">
               {t('Drop image to import layer')}
@@ -3065,6 +2995,9 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
               targetLayer.maskThumbnailUrl
           );
           const isAdj = targetLayer.type === 'adjustment';
+          const isMultiSelection = Boolean(
+            selectedLayerIds && selectedLayerIds.length > 1 && selectedLayerIds.includes(targetLayer.id)
+          );
 
           // Portal to <body>: each dock column is its own stacking context (z-10), so a
           // menu rendered inside it is painted under the neighbouring column.
@@ -3083,6 +3016,20 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
               <div className="px-2.5 py-1 text-[10px] text-ui-muted truncate">
                 {targetLayer.name}
               </div>
+
+              {onMergeDown && isMultiSelection && (
+                <button
+                  type="button"
+                  data-testid="context-menu-merge-selected"
+                  onClick={() => {
+                    onMergeDown();
+                    setContextMenu(null);
+                  }}
+                  className="w-full text-left px-2.5 py-1 rounded-ui-xs hover:bg-ui-control-hover cursor-pointer"
+                >
+                  {t('Merge Selected Layers')}
+                </button>
+              )}
 
               {/* Layer Color Label Quick Picker */}
               {onSetLayerColorLabel && (
@@ -3176,8 +3123,10 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                   {!hasMask ? (
                     <button
                       type="button"
-                      onClick={() => {
-                        onAddLayerMask?.(targetLayer.id);
+                      title={t('Add Layer Mask (Alt+click to invert)')}
+                      onClick={(e) => {
+                        if (targetLayer.id !== activeLayerId) onSelectLayer(targetLayer.id);
+                        onAddLayerMask?.(targetLayer.id, { invert: e.altKey });
                         setContextMenu(null);
                       }}
                       className="w-full text-left px-2.5 py-1 rounded-ui-xs hover:bg-ui-control-hover cursor-pointer"
@@ -3254,7 +3203,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
 
               {onOpenAdjustmentModal && (
                 <>
-                  {(['curves', 'levels', 'gradient-map', 'color-balance'] as const).map((adjType) => (
+                  {ADJUSTMENT_TYPES.map((adjType) => (
                     <button
                       key={adjType}
                       type="button"
@@ -3357,7 +3306,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                         : t('Lock Transparent Pixels')}
                     </button>
                   )}
-                  {onMergeDown && targetLayer.type === 'raster' && (
+                  {onMergeDown && !isMultiSelection && targetLayer.type === 'raster' && (
                     <button
                       type="button"
                       data-testid="context-menu-merge-down"

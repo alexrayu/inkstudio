@@ -34,6 +34,7 @@ export const ES_BRUSHES: TranslationDictionary = {
   'grainMap::Flow': 'Sigue el trazo',
   'textureMode::Compare': 'Densidad comparada',
   'textureMode::Height': 'Altura',
+  'textureMode::Height (Linear)': 'Altura (lineal)',
   'textureMode::Outline': 'Contorno',
   'dualBlend::Lin Burn': 'Subexponer lineal',
   'dualBlend::Col Burn': 'Subexponer color',
@@ -84,6 +85,7 @@ export const ES_BRUSHES: TranslationDictionary = {
   'tool::eraser': 'Borrador',
   'tool::decoration': 'Decoración',
   'tool::eyedropper': 'Cuentagotas',
+  'tool::pipette': 'Cuentagotas',
   'tool::hand': 'Mano',
   'tool::zoom': 'Zoom',
   'tool::rotate': 'Rotar',
@@ -128,7 +130,6 @@ export const ES_BRUSHES: TranslationDictionary = {
   'Imported / Custom': 'Importados y personalizados',
   Favorites: 'Favoritos',
   Eraser: 'Borrador',
-  'Standard Eraser Tool': 'Herramienta borrador estándar',
 
   // Badges
   'brushBadge::Sketch': 'Boceto',
@@ -314,6 +315,53 @@ export const ES_BRUSHES: TranslationDictionary = {
   'Soft Oil Pastel': 'Pastel al óleo blando',
   'Creamy Oil Pastel with Broad Stylus Tilt Shading & Crisp Coverage Across Rough Paper Peaks':
     'Pastel al óleo cremoso con sombreado amplio al inclinar y cobertura nítida sobre las crestas del papel rugoso',
+
+  // ===========================================================================
+  // 3a. Everyday Brushes & Erasers (11 Presets)
+  // ===========================================================================
+  'Maru Pen': 'Plumilla Maru',
+  'Extra-Fine Round Nib — Hairline Strokes for Hair, Eyelashes & Hatching':
+    'Plumilla redonda extrafina: trazos finísimos para pelo, pestañas y tramas',
+
+  'Monoline Fineliner': 'Rotulador fino de línea uniforme',
+  'Constant-Width Technical Liner — Panel Frames, Backgrounds & Mechanical Drawing':
+    'Rotulador técnico de grosor constante: viñetas, fondos y dibujo mecánico',
+
+  'Fude Brush Pen': 'Rotulador pincel Fude',
+  'Flexible Japanese Brush Pen — Dramatic Thick-to-Thin Lines With a Dry, Streaky Tail':
+    'Rotulador pincel japonés flexible: gran contraste de grosor y final seco y estriado',
+
+  'Soft Airbrush': 'Aerógrafo suave',
+  'Smooth Airbrush — Gradual Buildup for Shadows, Glow & Gradients':
+    'Aerógrafo uniforme: acumulación gradual para sombras, brillos y degradados',
+
+  'Hard Round': 'Redondo duro',
+  'Crisp Round Brush — Pressure Controls Size':
+    'Pincel redondo nítido: la presión controla el tamaño',
+
+  'Soft Round': 'Redondo suave',
+  'Soft-Edged Round Brush — Pressure Controls Opacity':
+    'Pincel redondo de borde suave: la presión controla la opacidad',
+
+  'Flat Color / Cel Shading': 'Color plano / Cel shading',
+  'Even, Fully Opaque Color — Base Fills & Crisp Anime Shadows':
+    'Color uniforme y totalmente opaco: rellenos base y sombras nítidas de anime',
+
+  'Simple Blender': 'Mezclador simple',
+  'Clean Round Blender — Smooths Colors Together With No Texture & No Added Paint':
+    'Mezclador redondo limpio: funde los colores sin textura ni pintura añadida',
+
+  'Hard Eraser': 'Borrador duro',
+  'Crisp-Edged Eraser — Clean, Complete Removal':
+    'Borrador de borde nítido: borrado limpio y completo',
+
+  'Soft Eraser': 'Borrador suave',
+  'Feathered Eraser — Fades Edges & Shading, Pressure Controls Strength':
+    'Borrador difuminado: desvanece bordes y sombras, la presión controla la fuerza',
+
+  'Kneaded Eraser': 'Goma moldeable',
+  'Putty Eraser — Lifts Pencil Little by Little, Lighter With Every Pass':
+    'Goma maleable: levanta el lápiz poco a poco, más claro con cada pasada',
 
   // ===========================================================================
   // 3b. Pro & Blender Expanded Built-in Preset Brushes (28 New Presets)
@@ -912,7 +960,6 @@ export const ES_BRUSHES: TranslationDictionary = {
   'Sub Tool Shortcut': 'Atajo de subherramienta',
   'Sub Tool options for {name} (move group, shortcut, export)':
     'Opciones de subherramienta para {name} (mover de grupo, atajo, exportar)',
-  '+ Group': '+ Grupo',
   '+ Add Sub Tools': '+ Añadir subherramientas',
   '+ Create New Group': '+ Crear grupo nuevo',
   'New Group': 'Grupo nuevo',
@@ -934,6 +981,22 @@ export const ES_BRUSHES: TranslationDictionary = {
     'Su 1 subherramienta volverá sin riesgo a su sección original.',
   'Its {count} sub tools will safely return to their default sections.':
     'Sus {count} subherramientas volverán sin riesgo a sus secciones originales.',
+  'Delete Group and Brushes':
+    'Eliminar grupo y pinceles',
+  'Delete group "{name}" together with its brushes ({count})?':
+    '¿Eliminar el grupo “{name}” junto con sus pinceles ({count})?',
+  'This permanently removes the brushes from your library and cannot be undone. Default brushes return to their sections.':
+    'Los pinceles se quitarán de forma permanente de la biblioteca y no se podrá deshacer. Los pinceles predeterminados vuelven a sus secciones.',
+  'Its brushes are kept, and imported ones move to "Imported". To remove them too, use "Delete Group and Brushes".':
+    'Sus pinceles se conservan y los importados pasan a “Importados”. Para quitarlos también, usa “Eliminar grupo y pinceles”.',
+  'Delete All Imported Brushes':
+    'Eliminar todos los pinceles importados',
+  'Delete all brushes in "Imported" ({count})?':
+    '¿Eliminar todos los pinceles de “Importados” ({count})?',
+  'This permanently removes them from your library and cannot be undone. Brushes in other groups are not affected.':
+    'Se quitarán de forma permanente de la biblioteca y no se podrá deshacer. Los pinceles de otros grupos no se ven afectados.',
+  'Deleted brushes: {count}':
+    'Pinceles eliminados: {count}',
   'Cancel creating group': 'Cancelar la creación del grupo',
   'Group Shortcut': 'Atajo del grupo',
   'Group Tag Color': 'Color de etiqueta del grupo',
@@ -990,14 +1053,13 @@ export const ES_BRUSHES: TranslationDictionary = {
   'Reset brush to default': 'Restablecer el pincel a los valores predeterminados',
   'Brush reset to default': 'Pincel restablecido a los valores predeterminados',
   'Delete Brush': 'Eliminar pincel',
-  'Delete brush': 'Eliminar pincel',
   'Are you sure you want to delete this brush?': '¿Seguro que quieres eliminar este pincel?',
   'This permanently removes the brush from your library and cannot be undone.':
     'El pincel se quitará de forma permanente de la biblioteca y no se podrá deshacer.',
   'Import Brush': 'Importar pincel',
   'Import Brush...': 'Importar pincel...',
-  'Import Brush (.inkb, .sut)': 'Importar pincel (.inkb, .sut)',
-  'Drop .inkb / .sut': 'Suelta un .inkb / .sut',
+  'Import Brush (.inkb, .sut, .sutg)': 'Importar pincel (.inkb, .sut, .sutg)',
+  'Drop .inkb / .sut / .sutg': 'Suelta un .inkb / .sut / .sutg',
   'Importing...': 'Importando...',
   'Import failed': 'Error de importación',
   'Brush Import Failed': 'Error al importar el pincel',
@@ -1006,6 +1068,10 @@ export const ES_BRUSHES: TranslationDictionary = {
   'Imported custom brush': 'Pincel personalizado importado',
   'Imported "{name}"': 'Se importó “{name}”',
   'Imported brush "{name}"': 'Pincel "{name}" importado',
+  'No brushes were found in this file.': 'No se encontraron pinceles en este archivo.',
+  'Imported {count} brushes into "{group}"': '{count} pinceles importados en "{group}"',
+  'Imported {count} brushes into "{group}" ({skipped} other tools skipped)':
+    '{count} pinceles importados en "{group}" (se omitieron {skipped} herramientas de otro tipo)',
   'Imported "{name}" into "{group}"': 'Se importó “{name}” en “{group}”',
   'Imported "{name}" (Notice: {notice})': 'Se importó «{name}» (aviso: {notice})',
   'Imported "{name}" with {count} CSP import notices':
@@ -1019,7 +1085,6 @@ export const ES_BRUSHES: TranslationDictionary = {
   'Export .inkb': 'Exportar .inkb',
   'Export Brush (.inkb)': 'Exportar pincel (.inkb)',
   'Export Active Brush (.inkb)': 'Exportar el pincel activo (.inkb)',
-  'Export {name} (.inkb)': 'Exportar {name} (.inkb)',
   'Exported {fileName}': 'Se exportó {fileName}',
   'Export failed': 'Error de exportación',
   'Brush Export Failed': 'Error al exportar el pincel',
@@ -1452,7 +1517,9 @@ export const ES_BRUSHES: TranslationDictionary = {
   Studio: 'Estudio',
   Stab: 'Estab',
   Stabilization: 'Estabilización',
-  'Stabilization & Stroke': 'Estabilización y trazo',
+  'Steadies the line while you draw. 0 turns it off, except in Pull-String mode (status bar).':
+    'Estabiliza la línea mientras dibujas. 0 la desactiva, salvo en el modo Cuerda tensa (barra de estado).',
+  Stroke: 'Trazo',
   'Brush Tip': 'Punta del pincel',
   'Texture & Spray': 'Textura y pulverización',
   'Dynamics & Jitter': 'Dinámica y vibración',
@@ -1535,22 +1602,30 @@ export const ES_BRUSHES: TranslationDictionary = {
   'Brush over outlines and tight corners to fill only tiny enclosed unfilled pixels. Press [ / ] to resize, Esc to cancel.':
     'Pasa el pincel por los bordes de las líneas y las esquinas cerradas para rellenar solo los píxeles pequeños sin rellenar. Pulsa [ / ] para cambiar el tamaño y Esc para cancelar.',
 
+  // Easy Fill Brush
+  'Easy Fill Brush': 'Pincel de relleno fácil',
+  Hatching: 'Tramado',
+  'Ignore Hatching': 'Ignorar el tramado',
+  'Brush over lineart to fill every area the stroke crosses':
+    'Pasa el pincel sobre el lineart para rellenar todas las zonas que cruce el trazo',
+  'Hatching and texture lines up to this wide do not stop the fill. 0 turns it off':
+    'El tramado y las líneas de textura de hasta este ancho no detienen el relleno. 0 lo desactiva',
+  'Brush across the areas you want to fill. Each one is filled up to its outline when you release. Press [ / ] to resize, Esc to cancel.':
+    'Pasa el pincel por las zonas que quieras rellenar. Al soltar, cada una se rellena hasta su contorno. Pulsa [ / ] para cambiar el tamaño y Esc para cancelar.',
+
   // Selection Tools
   Rect: 'Rectángulo',
   Lasso: 'Lazo',
   Wand: 'Varita',
   Erase: 'Borrar',
+  'Selection Mode': 'Modo de selección',
+  'New selection': 'Nueva selección',
+  'Add to selection': 'Añadir a la selección',
+  'Subtract from selection': 'Restar de la selección',
+  'Intersect with selection': 'Intersecar con la selección',
   Contiguous: 'Contiguo',
   'Wand Refer Mode': 'Modo de referencia de la varita',
-  'Refer: All': 'Referir: todo',
-  'Refer: Active': 'Referir: capa activa',
   Ref: 'Ref',
-  'Expand +5px': 'Expandir +5 px',
-  'Expand 5px': 'Expandir 5 px',
-  'Expand Selection by 5px': 'Expandir la selección 5 px',
-  'Contract 5px': 'Contraer 5 px',
-  'Feather 5px': 'Difuminar 5 px',
-  'Feather Selection (5px)': 'Difuminar el borde de la selección (5 px)',
   'Cut Selection (Ctrl+X)': 'Cortar la selección (Ctrl+X)',
   'Copy Selection (Ctrl+C)': 'Copiar la selección (Ctrl+C)',
   'Paste to New Layer (Ctrl+V)': 'Pegar en una capa nueva (Ctrl+V)',
@@ -1558,7 +1633,6 @@ export const ES_BRUSHES: TranslationDictionary = {
     'Mover la selección a una capa nueva (Ctrl+Shift+J)',
   'Move to New Layer': 'Mover a una capa nueva',
   'Delete Selected Section (Del)': 'Borrar el contenido de la selección (Supr)',
-  'Delete Section': 'Eliminar la selección',
   'Delete Outside Selected Section': 'Borrar fuera de la selección',
   'Delete Outside': 'Eliminar lo de fuera',
   'Invert Selection': 'Invertir la selección',
@@ -1771,6 +1845,8 @@ export const ES_BRUSHES: TranslationDictionary = {
   'Divide Method': 'Método de división',
   'Divide Frame Border (Same Folder)': 'Dividir el marco de viñeta (misma carpeta)',
   'Divide Frame Folder (2 Folders)': 'Dividir la carpeta de marcos (2 carpetas)',
+  'Hold Shift to keep the dividing line straight (15° steps).':
+    'Mantén Mayús para mantener recta la línea de división (pasos de 15°).',
   'Border Width': 'Ancho del borde',
   'Vert Gutter': 'Margen vertical',
   'Horiz Gutter': 'Margen horizontal',
@@ -1896,8 +1972,8 @@ export const ES_BRUSHES: TranslationDictionary = {
   'Your custom brushes and groups will not be affected.':
     'Tus pinceles y grupos personalizados no se verán afectados.',
   'Restored default brushes': 'Pinceles predeterminados restaurados',
-  'No brushes available. Import (.inkb / .sut), click New, or restore default brushes.':
-    'No hay pinceles disponibles. Importa uno (.inkb / .sut), pulsa Nuevo o restaura los pinceles predeterminados.',
+  'No brushes available. Import (.inkb / .sut / .sutg), click New, or restore default brushes.':
+    'No hay pinceles disponibles. Importa uno (.inkb / .sut / .sutg), pulsa Nuevo o restaura los pinceles predeterminados.',
   // Liquify targets & Brush Studio tip library
   'Liquify Target Layers': 'Capas afectadas por Licuar',
   'Which layers Liquify warps': 'Qué capas deforma Licuar',
@@ -1915,6 +1991,9 @@ export const ES_BRUSHES: TranslationDictionary = {
   'Dots': 'Puntos',
   'Sampled': 'Muestreada',
   'Delete tip {name}': 'Eliminar la punta {name}',
+  'Rename tip {name}': 'Cambiar el nombre de la punta {name}',
+  'selection::Expand': 'Expandir',
+  'selection::Contract': 'Contraer',
   'Import an image as a tip': 'Importar una imagen como punta',
   'Capture from Canvas': 'Capturar del lienzo',
   'Drag a box over your canvas and use it as the tip': 'Arrastra un recuadro sobre el lienzo y úsalo como punta',
@@ -1937,7 +2016,7 @@ export const ES_BRUSHES: TranslationDictionary = {
   'Live': 'En vivo',
   'Show Sample S-Curve Stroke': 'Mostrar trazo de muestra en S',
   'New Brush': 'Pincel nuevo',
-  'No decoration brushes. Import (.inkb / .sut) or click New to add one.': 'No hay pinceles de decoración. Importa uno (.inkb / .sut) o haz clic en Nuevo para añadirlo.',
+  'No decoration brushes. Import (.inkb / .sut / .sutg) or click New to add one.': 'No hay pinceles de decoración. Importa uno (.inkb / .sut / .sutg) o haz clic en Nuevo para añadirlo.',
   'Stabilizer Presets & Pull-String Mode': 'Preajustes del estabilizador y modo de cuerda',
   'Pull': 'Cuerda',
   'Stabilizer Presets & Mode': 'Preajustes y modo del estabilizador',

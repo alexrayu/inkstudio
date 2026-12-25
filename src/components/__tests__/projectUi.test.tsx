@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, MockInstance, vi } from 'v
 import { useAppMenuSections, UseAppMenuSectionsParams } from '../../hooks/useAppMenuSections';
 import { projectManager } from '../../services/projectManager';
 import { documentStoreActions, useDocumentStore, useUiStore } from '../../stores';
-import { selectIsAnyModalOpen } from '../../stores/useUiStore';
+import { selectIsAnyModalOpen, uiStoreActions } from '../../stores/useUiStore';
 import { useProjectStore } from '../../stores/useProjectStore';
 import type { DocumentTab } from '../../types/editor';
 import type { ComicProject } from '../../types/project';
@@ -276,6 +276,18 @@ describe('ExportPagesModal', () => {
     expect(exportPages.mock.calls[0][0]).toEqual(['p2', 'p4', 'p5']);
   });
 
+  it('leaves the keyboard to the message after a failed export', async () => {
+    await open({ project: project(2) });
+    await act(async () => void uiStoreActions.alertDialog({ title: 'Failed', message: 'disk full' }));
+    await fire(win, 'keydown', { key: 'Enter' });
+    await fire(win, 'keydown', { key: 'Escape' });
+    expect(exportPages).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    await act(async () => uiStoreActions.resolveAppDialog(true));
+    await fire(win, 'keydown', { key: 'Enter' });
+    expect(exportPages).toHaveBeenCalledOnce();
+  });
+
   it('names a missing page before the export starts', async () => {
     const withMissing = project(3);
     withMissing.pages[1].missing = true;
@@ -330,6 +342,7 @@ describe('export entry points', () => {
     let sections: ReturnType<typeof useAppMenuSections> = [];
     const Probe = () => {
       sections = useAppMenuSections({
+        selectedLayerIds: [],
         layers: [],
         softProofSettings: {},
       } as unknown as UseAppMenuSectionsParams);

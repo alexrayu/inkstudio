@@ -7,6 +7,8 @@ import {
   ToolType,
   TransformMode,
   TransformSession,
+  isBrushLikeTool,
+  usesFillBrush,
 } from '../types/editor';
 import { ModifierAction } from '../types/settings';
 import { createDefaultAnimationTimeline } from '../utils/animationEngine';
@@ -15,7 +17,13 @@ import {
   flushPendingBrushSettingsSave,
   stepBrushSizePreset,
 } from '../utils/brushPresetManager';
-import { importBrushFile, isSupportedBrushFileName } from '../utils/inkbBrushFormat';
+import {
+  describeBrushPackImport,
+  importBrushFile,
+  importBrushPack,
+  isBrushPackFileName,
+  isSupportedBrushFileName,
+} from '../utils/inkbBrushFormat';
 import { TonalCorrectionType } from '../utils/toolConfigs';
 import { toggleCanvasGrid } from '../utils/canvasGrid';
 import { projectManager } from '../services/projectManager';
@@ -27,6 +35,8 @@ import {
   DOCK_PANEL_COMMAND_PREFIX,
   DOCK_PANEL_SHORTCUT_COMMANDS,
   buildSubToolShortcutCommands,
+  getEffectiveModifierKeysForTool,
+  isModifierSlotReservedByTool,
   parseDockPanelCommandId,
   shortcutManager,
 } from '../utils/shortcutManager';
@@ -54,6 +64,7 @@ import {
   uiStoreActions,
   useStudio3DStore,
   useSubToolGroupStore,
+  selectActiveSubToolPresetId,
   useToolStore,
   useUiStore,
   workspaceStoreActions,
@@ -303,10 +314,7 @@ export const GlobalShortcutListener: React.FC<GlobalShortcutListenerProps> = Rea
             Math.min(300, Math.round(stepBrushSizePreset(toolState.retouchSettings.size, dir)))
           );
           toolStoreActions.updateRetouchSettings({ size: nextSize });
-        } else if (
-          toolState.tool === 'fill' &&
-          toolState.fillSettings.method === 'paint-unfilled'
-        ) {
+        } else if (usesFillBrush(toolState.tool, toolState.fillSettings)) {
           const nextSize = Math.max(
             2,
             Math.min(
@@ -747,7 +755,7 @@ export const GlobalShortcutListener: React.FC<GlobalShortcutListenerProps> = Rea
         restored: { tool: ToolType; presetId: string } | null
       ) => {
         if (!restored) return;
-        if (restored.tool === 'brush' || restored.tool === 'decoration') {
+        if (isBrushLikeTool(restored.tool)) {
           activateSubToolPreset(restored.presetId, getCachedCustomBrushes());
         } else {
           toolStoreActions.selectTool(restored.tool);
@@ -814,7 +822,7 @@ export const GlobalShortcutListener: React.FC<GlobalShortcutListenerProps> = Rea
             e.code || matched.id,
             matched.subToolPresetId,
             toolState.tool,
-            toolState.activePresetId
+            selectActiveSubToolPresetId(toolState)
           );
           if (activated) {
             const res = activateSubToolPreset(matched.subToolPresetId, getCachedCustomBrushes());
@@ -906,22 +914,31 @@ export const GlobalShortcutListener: React.FC<GlobalShortcutListenerProps> = Rea
           const onlyCtrl = e.key === 'Control' && !e.metaKey && !e.altKey && !e.shiftKey;
           const onlyShift = e.key === 'Shift' && !e.ctrlKey && !e.metaKey && !e.altKey;
 
+          const curState = useToolStore.getState();
+          // Active selection combine tools (Marquee, Lasso, Magic Wand) own bare Alt (Subtract)
+          // and bare Shift (Add); keep bare Alt from activating the Windows/WebView2 menu bar
+          // and mask reserved modifier slots so global Modifier Key settings never override them.
+          if (onlyAlt && isModifierSlotReservedByTool('alt', curState.tool)) {
+            e.preventDefault();
+            return;
+          }
+
+          const effectiveModSettings = getEffectiveModifierKeysForTool(modSettings, curState.tool);
           let action: ModifierAction = 'none';
           let modKey: 'Alt' | 'Control' | 'Shift' | null = null;
           if (onlyAlt) {
-            action = modSettings.alt;
+            action = effectiveModSettings.alt;
             modKey = 'Alt';
           } else if (onlyCtrl) {
-            action = modSettings.ctrl;
+            action = effectiveModSettings.ctrl;
             modKey = 'Control';
           } else if (onlyShift) {
-            action = modSettings.shift;
+            action = effectiveModSettings.shift;
             modKey = 'Shift';
           }
 
           const tempTool = modifierActionToTempTool(action);
           if (tempTool && modKey) {
-            const curState = useToolStore.getState();
             const reserveAltForActiveTool =
               modKey === 'Alt' &&
               tempTool === 'pipette' &&
@@ -995,11 +1012,11 @@ export const GlobalShortcutListener: React.FC<GlobalShortcutListenerProps> = Rea
         const restoredSub = subToolSpringControllerRef.current.handleKeyUp(
           e.code,
           curToolState.tool,
-          curToolState.activePresetId
+          selectActiveSubToolPresetId(curToolState)
         );
         restoreSubToolSnapshot(restoredSub);
 
-        // 2. Release temporary modifier-key tool hold
+        // 2. Release temporary modifier-key tool hold (or suppress Alt menu-bar focus for selection tools)
         const mod = activeModHoldRef.current;
         if (mod) {
           const released =
@@ -1010,6 +1027,13 @@ export const GlobalShortcutListener: React.FC<GlobalShortcutListenerProps> = Rea
             if (mod.modKey === 'Alt') e.preventDefault();
             clearModHold();
           }
+        } else if (
+          e.key === 'Alt' &&
+          !e.ctrlKey &&
+          !e.metaKey &&
+          isModifierSlotReservedByTool('alt', curToolState.tool)
+        ) {
+          e.preventDefault();
         }
       };
 
@@ -1040,7 +1064,7 @@ export const GlobalShortcutListener: React.FC<GlobalShortcutListenerProps> = Rea
         }
         const restoredSub = subToolSpringControllerRef.current.cancel(
           curToolState.tool,
-          curToolState.activePresetId
+          selectActiveSubToolPresetId(curToolState)
         );
         restoreSubToolSnapshot(restoredSub);
         clearModHold();
@@ -1068,7 +1092,7 @@ export const GlobalShortcutListener: React.FC<GlobalShortcutListenerProps> = Rea
           const restoredSub = subToolSpringControllerRef.current.handleKeyUp(
             ev.code,
             curToolState.tool,
-            curToolState.activePresetId
+            selectActiveSubToolPresetId(curToolState)
           );
           restoreSubToolSnapshot(restoredSub);
           return;
@@ -1111,6 +1135,10 @@ export const GlobalShortcutListener: React.FC<GlobalShortcutListenerProps> = Rea
                 true,
                 t('Importing Brush: {fileName}...', { fileName: file.name })
               );
+              if (isBrushPackFileName(file.name)) {
+                p.showToast(describeBrushPackImport(await importBrushPack(file)));
+                return;
+              }
               const parsedBrush = await importBrushFile(file);
               p.showToast(t('Imported brush "{name}"', { name: parsedBrush.name }));
             } catch (err: unknown) {

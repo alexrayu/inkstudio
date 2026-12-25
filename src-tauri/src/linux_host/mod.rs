@@ -919,10 +919,10 @@ fn spawn_event_bridge(
                     EngineEvent::SelectionChanged { doc_id, selection } => {
                         let _ = app_handle.emit(EVENT_SELECTION_CHANGED, NativeSelectionChangedPayload { doc_id, selection });
                     }
-                    EngineEvent::AutoCreatedCel { doc_id, frame_index, layer, insert_index } => {
+                    EngineEvent::AutoCreatedCel { doc_id, frame_index, layer, folder } => {
                         let _ = app_handle.emit(
                             EVENT_AUTO_CREATED_CEL,
-                            NativeAutoCreatedCelPayload { doc_id, frame_index, layer, insert_index },
+                            NativeAutoCreatedCelPayload { doc_id, frame_index, layer, folder },
                         );
                     }
                     EngineEvent::ViewportInvalidated => {

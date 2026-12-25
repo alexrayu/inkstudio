@@ -35,6 +35,8 @@ export interface ProjectPage {
   id: string;
   path: string;
   missing: boolean;
+  /** Two pages on one canvas. */
+  spread?: boolean;
 }
 
 export interface ComicProject {

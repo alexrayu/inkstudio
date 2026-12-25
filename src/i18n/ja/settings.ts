@@ -64,6 +64,7 @@ export const JA_SETTINGS: TranslationDictionary = {
   'UI Scale': 'UIスケール',
   'Viewport Overlays': 'ビューポート表示',
   'Transparency Checkerboard': '透明部分の市松模様',
+  'Canvas Drop Shadow': 'キャンバスの影',
   'Cursor Coordinates': 'カーソル座標',
   'Stylus Pressure Readout': '筆圧インジケーター',
   'Application': 'アプリケーション',
@@ -132,6 +133,7 @@ export const JA_SETTINGS: TranslationDictionary = {
   'Search commands or keys...': 'コマンドやキーを検索...',
   'Click any key badge to rebind. Supports Ctrl, {osKey} (OS), Shift, and Alt — including direct shortcuts for custom sub tools & groups.':
     'キーバッジをクリックして割り当てを変更できます。Ctrl・{osKey} (OS)・Shift・Altに対応し、カスタムサブツールやグループにも直接割り当てられます。',
+  'Show sub tools without a shortcut ({count})': 'ショートカット未設定のサブツールを表示（{count}）',
   'Reset all keybindings to defaults': 'すべてのショートカットを初期設定に戻す',
   'Shortcuts reset to defaults': 'ショートカットを初期設定に戻しました',
   'Recording shortcut — press any key combo with Ctrl, {osKey}, Shift, or Alt (Esc to cancel)':
@@ -164,7 +166,18 @@ export const JA_SETTINGS: TranslationDictionary = {
   'Exported keyboard shortcuts': 'キーボードショートカットを書き出しました',
   'Failed to export keyboard shortcuts': 'キーボードショートカットの書き出しに失敗しました',
   'Invalid shortcuts file': '無効なショートカットファイルです',
-  'Imported keyboard shortcuts': 'キーボードショートカットを読み込みました',
+  'Ink Studio (default)': 'Ink Studio（初期設定）',
+  'Save as preset': 'プリセットとして保存',
+  'Preset name': 'プリセット名',
+  'Delete this preset': 'このプリセットを削除',
+  'Delete the shortcut preset "{name}"?': 'ショートカットプリセット「{name}」を削除しますか？',
+  'Shortcut preset applied: {name}': 'ショートカットプリセットを適用しました: {name}',
+  'Shortcut preset saved: {name}': 'ショートカットプリセットを保存しました: {name}',
+  'Shortcut preset imported: {name}': 'ショートカットプリセットを読み込みました: {name}',
+  'Shortcut preset deleted: {name}': 'ショートカットプリセットを削除しました: {name}',
+  'Failed to save shortcut preset': 'ショートカットプリセットを保存できませんでした',
+  'Shortcut presets': 'ショートカットプリセット',
+  'Presets and exported files also include modifier keys and the mouse wheel.': 'プリセットと書き出したファイルには、修飾キーとマウスホイールの設定も含まれます。',
   'Failed to import keyboard shortcuts': 'キーボードショートカットの読み込みに失敗しました',
   'Keyboard layout': 'キーボード配列',
   'Numpad': 'テンキー',
@@ -517,6 +530,9 @@ export const JA_SETTINGS: TranslationDictionary = {
   'Workspace & Bars': 'ワークスペース・バー',
 
   // Look Presets & Descriptions
+  'Studio Grey': 'スタジオグレー',
+  'Medium grey panels with clear edges, visible fields and solid blue-grey selections':
+    '輪郭のはっきりした中間グレーのパネル、見やすい入力欄、青みグレーの選択表示',
   'Graphite Atelier': 'グラファイト・アトリエ',
   'Neutral charcoal dark studio calibrated for color-accurate painting':
     '正確な色判断のために調整されたニュートラルなチャコールダークテーマ',
@@ -822,8 +838,8 @@ export const JA_SETTINGS: TranslationDictionary = {
   'Slim left tool rail, right Color/Brushes/Layers stack & top Options Bar':
     '左にスリムなツールバー、右にカラー・ブラシ・レイヤー、上部にオプションバーを配置',
   'Clip Studio': 'CLIP STUDIO 風',
-  'Classic CSP SubTool / Property / Size left + Navigator / Color / Layers right':
-    '左にサブツール・プロパティ・サイズ、右にナビゲーター・カラー・レイヤーを配置した定番構成',
+  'Classic CSP SubTool / Property / Color left + Navigator / Layers right':
+    '左にサブツール・プロパティ・カラー、右にナビゲーター・レイヤーを配置した定番構成',
   'Manga Studio': '漫画制作',
   'Inking-first panels with dedicated Quick Access & Brush Size stack':
     'クイックアクセスとブラシサイズを常設したペン入れ重視の漫画向けレイアウト',

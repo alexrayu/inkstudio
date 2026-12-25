@@ -4,6 +4,7 @@
 //! Computes deterministic 64-bit hashes (zero heap String allocations per frame)
 //! for `below_active_cache`, `above_active_cache`, and intra-folder sibling caches.
 
+use super::layer_pose::LayerPlacements;
 use super::layer_tree::{
     build_layer_tree, flatten_layer_tree_to_units, is_node_visible, layer_has_active_mask,
     partition_layer_stack, CompositingUnit, LayerStackPartition, LayerTreeNode,
@@ -474,9 +475,10 @@ pub(crate) fn hash_layer_node(
     node: &LayerTreeNode,
     layers: &[LayerNode],
     cel_overrides: &HashMap<String, bool>,
+    placements: &LayerPlacements,
     inherited_opacity: f32,
 ) {
-    hash_layer_node_impl(h, node, layers, cel_overrides, inherited_opacity, true);
+    hash_layer_node_impl(h, node, layers, cel_overrides, placements, inherited_opacity, true);
 }
 
 /// `include_content = false` skips this node's own pixel content (`layer_version` + tile counts)
@@ -486,6 +488,7 @@ fn hash_layer_node_impl(
     node: &LayerTreeNode,
     layers: &[LayerNode],
     cel_overrides: &HashMap<String, bool>,
+    placements: &LayerPlacements,
     inherited_opacity: f32,
     include_content: bool,
 ) {
@@ -498,6 +501,7 @@ fn hash_layer_node_impl(
     h.write_bool(is_node_visible(layer, cel_overrides));
     h.write_f32(m.opacity);
     h.write_f32(inherited_opacity);
+    placements.hash_layer(h, node.layer_index);
     (m.blend_mode as u8).hash(h);
     h.write_bool(m.clipped.unwrap_or(false));
     if include_content {
@@ -582,7 +586,7 @@ fn hash_layer_node_impl(
     for child in &node.children {
         if let Some(cl) = layers.get(child.layer_index) {
             if is_node_visible(cl, cel_overrides) && cl.meta.opacity > 0.001 {
-                hash_layer_node(h, child, layers, cel_overrides, 1.0);
+                hash_layer_node(h, child, layers, cel_overrides, placements, 1.0);
             }
         }
     }
@@ -595,16 +599,9 @@ pub(crate) fn hash_compositing_unit_settings(
     unit: &CompositingUnit,
     layers: &[LayerNode],
     cel_overrides: &HashMap<String, bool>,
+    placements: &LayerPlacements,
 ) {
-    hash_layer_node_impl(h, &unit.group.base_node, layers, cel_overrides, unit.inherited_opacity, false);
-    unit.group.clipped_nodes.len().hash(h);
-    for cn in &unit.group.clipped_nodes {
-        if let Some(cl) = layers.get(cn.layer_index) {
-            if is_node_visible(cl, cel_overrides) && cl.meta.opacity > 0.001 {
-                hash_layer_node(h, cn, layers, cel_overrides, unit.inherited_opacity);
-            }
-        }
-    }
+    hash_unit_impl(h, unit, layers, cel_overrides, placements, false);
 }
 
 pub(crate) fn hash_compositing_unit(
@@ -612,13 +609,27 @@ pub(crate) fn hash_compositing_unit(
     unit: &CompositingUnit,
     layers: &[LayerNode],
     cel_overrides: &HashMap<String, bool>,
+    placements: &LayerPlacements,
 ) {
-    hash_layer_node(h, &unit.group.base_node, layers, cel_overrides, unit.inherited_opacity);
+    hash_unit_impl(h, unit, layers, cel_overrides, placements, true);
+}
+
+fn hash_unit_impl(
+    h: &mut Fnv1a64,
+    unit: &CompositingUnit,
+    layers: &[LayerNode],
+    cel_overrides: &HashMap<String, bool>,
+    placements: &LayerPlacements,
+    include_base_content: bool,
+) {
+    let opacity = unit.inherited_opacity;
+    let base = &unit.group.base_node;
+    hash_layer_node_impl(h, base, layers, cel_overrides, placements, opacity, include_base_content);
     unit.group.clipped_nodes.len().hash(h);
     for cn in &unit.group.clipped_nodes {
         if let Some(cl) = layers.get(cn.layer_index) {
             if is_node_visible(cl, cel_overrides) && cl.meta.opacity > 0.001 {
-                hash_layer_node(h, cn, layers, cel_overrides, unit.inherited_opacity);
+                hash_layer_node(h, cn, layers, cel_overrides, placements, opacity);
             }
         }
     }
@@ -628,10 +639,12 @@ fn hash_onion_skins(
     h: &mut Fnv1a64,
     onion_frames: &[OnionSkinFrame],
     doc: &Document,
+    placements: &LayerPlacements,
 ) {
     onion_frames.len().hash(h);
     for f in onion_frames {
-        if let Some(target) = doc.layers.iter().find(|l| l.meta.id == f.layer_id) {
+        if let Some(index) = doc.layers.iter().position(|l| l.meta.id == f.layer_id) {
+            let target = &doc.layers[index];
             if target.meta.layer_type.has_tiles()
                 && doc.is_layer_effectively_visible(&target.meta.id)
             {
@@ -643,6 +656,7 @@ fn hash_onion_skins(
                 h.write_f32(f.tint[2]);
                 h.write_f32(f.opacity);
                 h.write_f32(eff_layer_opacity);
+                placements.hash_layer(h, index);
                 target.grid.layer_version.hash(h);
                 // Mask properties
                 let has_mask = layer_has_active_mask(target);
@@ -692,6 +706,13 @@ pub struct StackCacheStats {
     pub final_scene_hits: u64,
     pub final_scene_rebuilds: u64,
     pub live_stroke_zero_skips: u64,
+}
+
+fn hash_tone_area(h: &mut Fnv1a64, display: &CompositorDisplayConfig, doc: &Document) {
+    display.tone_area.hash(h);
+    if display.tone_area == super::ToneAreaDisplay::Selected {
+        doc.active_layer_id.hash(h);
+    }
 }
 
 /// Computes a fast structural topology signature covering every property that affects
@@ -772,10 +793,12 @@ impl LayerStackCacheTracker {
     /// Evaluates the 3-slice cache reusing the compiled [`LayerStackPartition`] whenever
     /// layer topology is unchanged (zero `build_layer_tree` / `HashMap` / `HashSet` churn during
     /// active strokes or camera navigation!).
-    pub fn evaluate_cached(
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn evaluate_cached(
         &mut self,
         doc: &Document,
         display: &CompositorDisplayConfig,
+        placements: &LayerPlacements,
         viewport_w: u32,
         viewport_h: u32,
         dpr: f32,
@@ -812,7 +835,9 @@ impl LayerStackCacheTracker {
             self.tree_cache_rebuilds = self.tree_cache_rebuilds.saturating_add(1);
             built
         };
-        self.evaluate_with_partition(partition, doc, display, viewport_w, viewport_h, dpr, camera)
+        self.evaluate_with_partition(
+            partition, doc, display, placements, viewport_w, viewport_h, dpr, camera,
+        )
     }
 
     pub fn evaluate(
@@ -829,7 +854,10 @@ impl LayerStackCacheTracker {
             &display.cel_visibility_overrides,
             doc.active_layer_id.as_deref(),
         ));
-        self.evaluate_with_partition(partition, doc, display, viewport_w, viewport_h, dpr, camera)
+        let placements = LayerPlacements::resolve(&doc.layers, &display.layer_poses);
+        self.evaluate_with_partition(
+            partition, doc, display, &placements, viewport_w, viewport_h, dpr, camera,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -838,6 +866,7 @@ impl LayerStackCacheTracker {
         partition: Arc<LayerStackPartition>,
         doc: &Document,
         display: &CompositorDisplayConfig,
+        placements: &LayerPlacements,
         viewport_w: u32,
         viewport_h: u32,
         dpr: f32,
@@ -855,10 +884,12 @@ impl LayerStackCacheTracker {
             camera,
             doc.color_mode,
         );
-        hash_onion_skins(&mut hb, &display.onion_skin_frames, doc);
+        hash_tone_area(&mut hb, display, doc);
+        hash_onion_skins(&mut hb, &display.onion_skin_frames, doc, placements);
         partition.below_units.len().hash(&mut hb);
+        let cel_overrides = &display.cel_visibility_overrides;
         for unit in &partition.below_units {
-            hash_compositing_unit(&mut hb, unit, &doc.layers, &display.cel_visibility_overrides);
+            hash_compositing_unit(&mut hb, unit, &doc.layers, cel_overrides, placements);
         }
         let below_signature = hb.finish();
 
@@ -876,11 +907,12 @@ impl LayerStackCacheTracker {
                 camera,
                 doc.color_mode,
             );
+            hash_tone_area(&mut ha, display, doc);
             (partition.above_strategy as u8).hash(&mut ha);
             (partition.above_cache_blend_mode as u8).hash(&mut ha);
             partition.above_cached_units.len().hash(&mut ha);
             for unit in &partition.above_cached_units {
-                hash_compositing_unit(&mut ha, unit, &doc.layers, &display.cel_visibility_overrides);
+                hash_compositing_unit(&mut ha, unit, &doc.layers, cel_overrides, placements);
             }
             above_signature = ha.finish();
         }

@@ -5,6 +5,17 @@ import {
   LiquifyTarget,
   isFolderLikeLayer,
 } from '../../types/editor';
+import { t } from '../../i18n';
+
+/**
+ * The engine names the first two layers of a new canvas in English. Shows those two in the UI
+ * language and every other name exactly as the artist typed it.
+ */
+export function displayLayerName(name: string): string {
+  if (name === 'Layer 1') return t('Layer {n}', { n: 1 });
+  if (name === 'Background') return t('Background');
+  return name;
+}
 
 export function isBackgroundLayerId(id: string): boolean {
   return id === 'layer-bg' || id.startsWith('layer-bg');
@@ -376,6 +387,25 @@ export function computeMergeFolderLayers(
   };
 }
 
+export function createFolderLayer(
+  id: string,
+  name: string,
+  parentId: string | null = null
+): LayerItem {
+  return {
+    id,
+    name,
+    type: 'folder',
+    visible: true,
+    opacity: 1,
+    blendMode: 'pass-through',
+    locked: false,
+    collapsed: false,
+    parentId,
+    thumbnailUrl: '',
+  };
+}
+
 export function computeGroupLayers(
   layers: LayerItem[],
   selectedIds: string[],
@@ -401,25 +431,16 @@ export function computeGroupLayers(
 
   const folderId = customFolderId || `folder-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
   let count = 1;
+  const prefixes = [t('Folder {n}', { n: '' }), 'Folder '];
   layers.forEach((l) => {
-    if (l.type === 'folder' && l.name.startsWith('Folder ')) {
-      const num = parseInt(l.name.replace('Folder ', ''), 10);
+    const prefix = l.type === 'folder' ? prefixes.find((p) => l.name.startsWith(p)) : undefined;
+    if (prefix !== undefined) {
+      const num = parseInt(l.name.slice(prefix.length), 10);
       if (!isNaN(num) && num >= count) count = num + 1;
     }
   });
 
-  const newFolder: LayerItem = {
-    id: folderId,
-    name: `Folder ${count}`,
-    type: 'folder',
-    visible: true,
-    opacity: 1,
-    blendMode: 'pass-through',
-    locked: false,
-    collapsed: false,
-    parentId: folderParentId,
-    thumbnailUrl: '',
-  };
+  const newFolder = createFolderLayer(folderId, t('Folder {n}', { n: count }), folderParentId);
 
   const movingIds = new Set<string>();
   const getDescendants = (parentId: string) => {

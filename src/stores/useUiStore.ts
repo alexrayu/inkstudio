@@ -21,10 +21,11 @@ import {
   AppearanceConfig,
   sanitizeAppearanceConfig,
 } from '../types/appearance';
-import { CanvasDimensions, FilterType } from '../types/editor';
+import { AdjustmentType, CanvasDimensions, FilterType } from '../types/editor';
 import { CrashedSessionInfo } from '../services/recoveryService';
 import { TonalCorrectionType, ProcessingBounds, TileHistogramMap } from '../utils/toolConfigs';
 import type { TileSnapshotEntry } from '../utils/tauriEnv';
+import type { ToneAreaDisplay } from '../utils/nativeEngineBridge';
 import { performanceManager } from '../utils/performanceManager';
 import { applyInterfaceScale, clampInterfaceScale } from '../utils/interfaceScale';
 import { applyAppearanceToDocument } from '../utils/themeEngine';
@@ -124,7 +125,7 @@ export interface TonalModalState {
 export interface AdjustmentModalState {
   isOpen: boolean;
   layerId?: string;
-  initialType?: 'curves' | 'gradient-map' | 'levels' | 'color-balance';
+  initialType?: AdjustmentType;
 }
 
 export interface LayerStylesModalState {
@@ -166,7 +167,9 @@ export interface UiStoreState {
   isNewCanvasModalOpen: boolean;
   isNewProjectModalOpen: boolean;
   isExportPagesModalOpen: boolean;
+  isProjectSettingsModalOpen: boolean;
   isCanvasTextureModalOpen: boolean;
+  isClipStudioImportOpen: boolean;
   isResizeCanvasModalOpen: boolean;
   canvasResizeDraft: CanvasResizeDraft | null;
   isResizeInspectorCollapsed: boolean;
@@ -177,6 +180,8 @@ export interface UiStoreState {
   isAppearanceStudioOpen: boolean;
   isAboutModalOpen: boolean;
   isToneModalOpen: boolean;
+  /** View > Show Tone Area */
+  toneArea: ToneAreaDisplay;
   isTimelapseExportModalOpen: boolean;
   isBrushStudioModalOpen: boolean;
   brushStudioInitialTab: string | null;
@@ -243,7 +248,9 @@ const createInitialUiState = (): UiStoreState => {
     isNewCanvasModalOpen: false,
     isNewProjectModalOpen: false,
     isExportPagesModalOpen: false,
+    isProjectSettingsModalOpen: false,
     isCanvasTextureModalOpen: false,
+    isClipStudioImportOpen: false,
     isResizeCanvasModalOpen: false,
     canvasResizeDraft: null,
     isResizeInspectorCollapsed: false,
@@ -254,6 +261,7 @@ const createInitialUiState = (): UiStoreState => {
     isAppearanceStudioOpen: false,
     isAboutModalOpen: false,
     isToneModalOpen: false,
+    toneArea: 'off',
     isTimelapseExportModalOpen: false,
     isBrushStudioModalOpen: false,
     brushStudioInitialTab: null,
@@ -530,12 +538,20 @@ export const uiStoreActions = {
     useUiStore.setState({ isExportPagesModalOpen: open });
   },
 
+  setProjectSettingsModalOpen(open: boolean): void {
+    useUiStore.setState({ isProjectSettingsModalOpen: open });
+  },
+
   setNewCanvasModalOpen(open: boolean): void {
     useUiStore.setState({ isNewCanvasModalOpen: open });
   },
 
   setCanvasTextureModalOpen(open: boolean): void {
     useUiStore.setState({ isCanvasTextureModalOpen: open });
+  },
+
+  setClipStudioImportOpen(open: boolean): void {
+    useUiStore.setState({ isClipStudioImportOpen: open });
   },
 
   setResizeCanvasModalOpen(open: boolean, initialDimensions?: CanvasDimensions): void {
@@ -610,6 +626,10 @@ export const uiStoreActions = {
 
   setAboutModalOpen(open: boolean): void {
     useUiStore.setState({ isAboutModalOpen: open });
+  },
+
+  setToneArea(toneArea: ToneAreaDisplay): void {
+    useUiStore.setState({ toneArea });
   },
 
   setToneModalOpen(open: boolean): void {
@@ -744,6 +764,23 @@ export const uiStoreActions = {
       .then(() => undefined);
   },
 
+  /** Like `alertDialog`, but waits for an open dialog to close instead of replacing it. */
+  async alertDialogInTurn(
+    options: Omit<AppDialogOptions, 'variant' | 'cancelLabel'>
+  ): Promise<void> {
+    while (useUiStore.getState().appDialog.isOpen) {
+      await new Promise<void>((resolve) => {
+        const unsubscribe = useUiStore.subscribe(() => {
+          if (useUiStore.getState().appDialog.isOpen) return;
+          unsubscribe();
+          // The closed dialog may be followed by another one of the same action
+          setTimeout(resolve);
+        });
+      });
+    }
+    return uiStoreActions.alertDialog(options);
+  },
+
   resolveAppDialog(confirmed: boolean): void {
     const resolver = pendingDialogResolve;
     pendingDialogResolve = null;
@@ -790,7 +827,9 @@ export function selectIsAnyModalOpen(
     state.isNewCanvasModalOpen ||
     state.isNewProjectModalOpen ||
     state.isExportPagesModalOpen ||
+    state.isProjectSettingsModalOpen ||
     state.isCanvasTextureModalOpen ||
+    state.isClipStudioImportOpen ||
     state.isResizeCanvasModalOpen ||
     state.isSettingsModalOpen ||
     state.isSearchCommandsOpen ||

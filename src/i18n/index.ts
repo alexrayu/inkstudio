@@ -333,6 +333,35 @@ export function td(value: string, context?: string, langOverride?: ResolvedLangu
   return adaptPlatformDisplayShortcuts(lookup(lang, value, context));
 }
 
+/**
+ * Translates a finished English message that may carry values, such as a reason sent by another
+ * peer or a notice stored with a brush. The first template that matches wins; a message that
+ * matches none is looked up as a whole and otherwise shown as it is.
+ */
+export function tMessage(
+  message: string,
+  templates: readonly string[],
+  langOverride?: ResolvedLanguage
+): string {
+  const lang = langOverride ?? currentState.resolved;
+  if (!message || lang === 'en') return message;
+  for (const template of templates) {
+    const names: string[] = [];
+    const pattern = template
+      .split(/(\{[a-zA-Z0-9_]+\})/)
+      .map((part, i) => {
+        if (i % 2 === 0) return part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        names.push(part.slice(1, -1));
+        return '(.+?)';
+      })
+      .join('');
+    const match = message.match(new RegExp(`^${pattern}$`, 's'));
+    if (!match) continue;
+    return t(template, Object.fromEntries(names.map((name, i) => [name, match[i + 1]])), lang);
+  }
+  return td(message, undefined, lang);
+}
+
 export function getLocaleTag(lang: ResolvedLanguage = currentState.resolved): string {
   if (lang === 'ja') return 'ja-JP';
   if (lang === 'es') return 'es-ES';

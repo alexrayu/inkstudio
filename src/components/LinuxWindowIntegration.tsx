@@ -1,6 +1,7 @@
 /**
  * WebKit desktop window integration; renders nothing on Windows and the web.
  * On Linux (WebKitGTK):
+ * - The pen position for palm rejection (see `penActivity`).
  * - Eight invisible resize zones along the edges and corners of the frameless window
  *   (`decorations: false`), shown while the window is neither maximized nor fullscreen.
  * On Linux and macOS (where AppKit resizes the frameless window by itself):
@@ -19,6 +20,7 @@ import {
   isWebKitGtkRuntime,
 } from '../utils/interfaceScale';
 import { installNativeCanvasPointerDownBridge } from '../utils/nativeCanvasPointerDown';
+import { installNativePenActivityBridge } from '../utils/penActivity';
 
 export type ResizeDirection =
   | 'North'
@@ -155,6 +157,11 @@ export const LinuxWindowIntegration: React.FC = () => {
     void ensureLinuxDisplayScaleSync();
     return installNativeCanvasPointerDownBridge();
   }, [nativeInput]);
+
+  useEffect(() => {
+    if (!linux) return;
+    return installNativePenActivityBridge();
+  }, [linux]);
 
   return <WindowResizeEdges enabled={linux} />;
 };

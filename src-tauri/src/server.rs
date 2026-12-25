@@ -1485,7 +1485,10 @@ impl RoomState {
             .iter_mut()
             .find(|l| layer_id_of(l) == Some(layer_id))
         {
-            if layer.get("type").and_then(|v| v.as_str()) == Some("vector") {
+            // A vector layer without a stroke list has only pixels, and stays that way
+            if layer.get("type").and_then(|v| v.as_str()) == Some("vector")
+                && layer.contains_key("vectorStrokes")
+            {
                 layer.insert("vectorStrokes".to_string(), serde_json::Value::Array(Vec::new()));
             }
         }
@@ -5964,6 +5967,28 @@ mod tests {
         assert!(!is_allowed_origin("http://192.168.1.5:9999", "192.168.1.5", 30303, tunnel, Some("192.168.1.5:30303")));
         assert!(!is_allowed_origin("https://other.trycloudflare.com", "192.168.1.5", 30303, tunnel, Some("calm-brush.trycloudflare.com")));
         assert!(!is_allowed_origin("null", "192.168.1.5", 30303, tunnel, None));
+    }
+
+    #[test]
+    fn test_layer_clear_keeps_vector_layers_without_strokes_apart() {
+        let mut room = RoomState::new("Room".to_string());
+        let object = |value: serde_json::Value| value.as_object().unwrap().clone();
+        for layer in [
+            serde_json::json!({ "id": "balloon", "type": "vector" }),
+            serde_json::json!({ "id": "strokes", "type": "vector", "vectorStrokes": [{ "id": "s" }] }),
+        ] {
+            room.apply_layer_add(&object(serde_json::json!({ "layerItem": layer })));
+        }
+        let strokes = |room: &RoomState, id: &str| {
+            let layer = room.doc.layers.iter().find(|l| layer_id_of(l) == Some(id)).unwrap();
+            layer.get("vectorStrokes").cloned()
+        };
+        assert_eq!(strokes(&room, "strokes").unwrap().as_array().unwrap().len(), 1);
+        for id in ["balloon", "strokes"] {
+            room.apply_layer_clear(&object(serde_json::json!({ "layerId": id })));
+        }
+        assert_eq!(strokes(&room, "balloon"), None);
+        assert_eq!(strokes(&room, "strokes"), Some(serde_json::json!([])));
     }
 
     #[test]

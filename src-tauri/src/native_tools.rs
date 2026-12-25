@@ -18,18 +18,19 @@ use ink_engine::selection::ops::{
 };
 use ink_engine::selection::{
     clear_outside_selection, clear_selection_pixels, copy_selection, cut_selection,
-    fill_selection_color, move_selection_to_new_layer, paste_selection, select_lasso,
-    select_layer_alpha, select_magic_wand, select_rect, SelectionCombineMode, SelectionFillResult,
-    SelectionMetaSnapshot, SparseSelectionMask, WandReferMode,
+    fill_selection_color, fill_selection_mask, move_selection_to_new_layer, paste_selection,
+    select_lasso, select_layer_alpha, select_magic_wand, select_rect, MaskFillRegion,
+    SelectionCombineMode, SelectionFillResult, SelectionMetaSnapshot, SparseSelectionMask, WandReferMode,
 };
 use ink_engine::tiles::{parse_hex_rgba8, RectI32, TileCoord};
 use ink_engine::tools::{
     apply_image_op_to_document, commit_gradient_to_document, commit_shape_to_document,
-    compute_layer_histogram, enclose_and_fill_document, flood_fill_document, lasso_fill_document,
+    compute_layer_histogram, easy_fill_document, easy_fill_preview, enclose_and_fill_document, flood_fill_document, lasso_fill_document,
     paint_unfilled_document, pick_color_document_for_layer_with_radius, rasterize_bezier_path,
     rasterize_vector_layer,
-    recognize_quick_shape, render_gradient_rgba8, render_image_op_preview_rgba, render_shape_rgba8,
-    shape_bounds, BezierPathParams, EncloseFillParams, FillOutcome, FilterApplyResult,
+    recognize_quick_shape, render_gradient_rgba8, render_image_op_layer_preview_rgba, render_shape_rgba8,
+    shape_bounds, BezierPathParams, EasyFillCache, EasyFillParams,
+    EasyFillPreviewOptions, EncloseFillParams, FillOutcome, FilterApplyResult,
     FloodFillParams, GradientCommitResult, GradientParams, ImageOpSpec, LassoFillParams,
     LayerHistogram, LiquifyStepParams, PaintUnfilledParams, PickedColorDto, QuickShapeResult,
     RetouchCommitResult, RetouchStepParams, ShapeCommitResult, ShapeParams, TransformCommitResult,
@@ -75,6 +76,16 @@ fn emit_selection_event(app: &tauri::AppHandle, doc_id: String, selection: &Sele
             selection: selection.clone(),
         },
     );
+}
+
+/// Tells the UI about the selection a history step (undo, redo, jump) left behind.
+pub(crate) fn emit_history_selection(
+    app: &tauri::AppHandle,
+    res: &native_docs::NativeHistoryMutationResult,
+) {
+    if let Some(selection) = &res.selection {
+        emit_selection_event(app, res.doc.id.clone(), selection);
+    }
 }
 
 /// Tells previews (Navigator) that `doc_id`'s pixels changed without a local history entry.
@@ -283,6 +294,13 @@ where
         (doc.clone_cow_snapshot_for_tool(), scratch, fp)
     };
 
+    let stroke_list = |l: &ink_engine::document::LayerNode| match &l.meta.vector_strokes {
+        Some(serde_json::Value::Array(strokes)) => strokes.clone(),
+        _ => Vec::new(),
+    };
+    let strokes_before: std::collections::HashMap<_, _> =
+        snap.layers.iter().map(|l| (l.meta.id.clone(), stroke_list(l))).collect();
+
     let res = crate::system_perf::run_on_worker_pool(|| op(&mut snap, Some(scratch.as_ref())))?;
     let Some(target_lid) = extract_modified_layer(&res) else {
         return Ok((res, None));
@@ -304,7 +322,16 @@ where
             snap.layers.into_iter().find(|l| l.meta.id == target_lid_owned),
             doc.layer_mut(&target_lid_owned),
         ) {
+            // Only the strokes this operation changed: the list can be newer than the snapshot
+            let stroke_delta = ink_engine::history::StrokeListDelta::between(
+                &target_lid_owned,
+                &strokes_before[&target_lid_owned],
+                &stroke_list(&src_layer),
+            );
             dst_layer.grid = src_layer.grid;
+            if let Some(delta) = stroke_delta {
+                doc.apply_stroke_list_delta(&delta, false);
+            }
             // The snapshot starts with an empty history, so its first push synthesized an
             // "initial" (New Document) base entry; only the tool's real entries belong in Undo.
             for entry in snap
@@ -782,6 +809,7 @@ pub async fn native_selection_clear_pixels(
     app: tauri::AppHandle,
     doc_id: Option<String>,
     layer_id: Option<String>,
+    target_mask: Option<bool>,
 ) -> Result<SelectionFillResult, String> {
     tauri::async_runtime::spawn_blocking(move || -> Result<SelectionFillResult, String> {
         native_engine::barrier_flush_active_stroke(true);
@@ -797,7 +825,19 @@ pub async fn native_selection_clear_pixels(
                 .or_else(|| doc.active_layer_id.clone())
                 .ok_or_else(|| "No active layer".to_string())?;
             let probe = collab_probe(doc, Some(std::slice::from_ref(&lid)));
-            let r = clear_selection_pixels(doc, &lid, Some(scratch.as_ref()))?;
+            let r = if target_mask.unwrap_or(false) {
+                fill_selection_mask(
+                    doc,
+                    &lid,
+                    0,
+                    1.0,
+                    MaskFillRegion::Inside,
+                    "Clear Selection",
+                    Some(scratch.as_ref()),
+                )?
+            } else {
+                clear_selection_pixels(doc, &lid, Some(scratch.as_ref()))?
+            };
             let collab = collab_finish(&did, doc, probe, None);
             (r, lid, collab)
         };
@@ -816,6 +856,7 @@ pub async fn native_selection_clear_outside(
     app: tauri::AppHandle,
     doc_id: Option<String>,
     layer_id: Option<String>,
+    target_mask: Option<bool>,
 ) -> Result<SelectionFillResult, String> {
     tauri::async_runtime::spawn_blocking(move || -> Result<SelectionFillResult, String> {
         native_engine::barrier_flush_active_stroke(true);
@@ -831,7 +872,19 @@ pub async fn native_selection_clear_outside(
                 .or_else(|| doc.active_layer_id.clone())
                 .ok_or_else(|| "No active layer".to_string())?;
             let probe = collab_probe(doc, Some(std::slice::from_ref(&lid)));
-            let r = clear_outside_selection(doc, &lid, Some(scratch.as_ref()))?;
+            let r = if target_mask.unwrap_or(false) {
+                fill_selection_mask(
+                    doc,
+                    &lid,
+                    0,
+                    1.0,
+                    MaskFillRegion::Outside,
+                    "Delete Outside Selection",
+                    Some(scratch.as_ref()),
+                )?
+            } else {
+                clear_outside_selection(doc, &lid, Some(scratch.as_ref()))?
+            };
             let collab = collab_finish(&did, doc, probe, None);
             (r, lid, collab)
         };
@@ -852,6 +905,7 @@ pub async fn native_selection_fill_color(
     layer_id: Option<String>,
     color: String,
     opacity: Option<f32>,
+    target_mask: Option<bool>,
 ) -> Result<SelectionFillResult, String> {
     tauri::async_runtime::spawn_blocking(move || -> Result<SelectionFillResult, String> {
         native_engine::barrier_flush_active_stroke(true);
@@ -868,13 +922,31 @@ pub async fn native_selection_fill_color(
                 .or_else(|| doc.active_layer_id.clone())
                 .ok_or_else(|| "No active layer".to_string())?;
             let probe = collab_probe(doc, Some(std::slice::from_ref(&lid)));
-            let r = fill_selection_color(
-                doc,
-                &lid,
-                rgba8,
-                opacity.unwrap_or(1.0),
-                Some(scratch.as_ref()),
-            )?;
+            let r = if target_mask.unwrap_or(false) {
+                // Masks store luminance, like brush strokes painted on them.
+                let mut value = [0u8; 1];
+                ink_engine::tiles::pack_rgba8_to_mask8(
+                    &[rgba8[0], rgba8[1], rgba8[2], 255],
+                    &mut value,
+                );
+                fill_selection_mask(
+                    doc,
+                    &lid,
+                    value[0],
+                    opacity.unwrap_or(1.0) * f32::from(rgba8[3]) / 255.0,
+                    MaskFillRegion::Inside,
+                    "Fill Selection",
+                    Some(scratch.as_ref()),
+                )?
+            } else {
+                fill_selection_color(
+                    doc,
+                    &lid,
+                    rgba8,
+                    opacity.unwrap_or(1.0),
+                    Some(scratch.as_ref()),
+                )?
+            };
             let collab = collab_finish(&did, doc, probe, None);
             (r, lid, collab)
         };
@@ -1322,6 +1394,116 @@ pub async fn native_paint_unfilled_doc(
     Ok(res)
 }
 
+/// The drawing as the Easy Fill Brush sees it, shared by the previews of a stroke and its fill.
+/// Always locked before the worker pool and the documents, never inside of them.
+static EASY_FILL_CACHE: std::sync::Mutex<Option<EasyFillCache>> = std::sync::Mutex::new(None);
+/// Counts the uses of the cache, so it is only freed when nobody needed it for a while.
+static EASY_FILL_USES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+const EASY_FILL_CACHE_IDLE: std::time::Duration = std::time::Duration::from_secs(20);
+
+fn with_easy_fill_cache<R>(op: impl FnOnce(&mut EasyFillCache) -> R) -> R {
+    let mut slot = EASY_FILL_CACHE.lock().unwrap_or_else(|poisoned| {
+        // A panic can leave it half built
+        let mut slot = poisoned.into_inner();
+        *slot = None;
+        EASY_FILL_CACHE.clear_poison();
+        slot
+    });
+    op(slot.get_or_insert_default())
+}
+
+/// It takes up to a few hundred MB on large pages, so it does not stay around.
+fn free_easy_fill_cache_later() {
+    use std::sync::atomic::Ordering;
+    let used = EASY_FILL_USES.fetch_add(1, Ordering::SeqCst) + 1;
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(EASY_FILL_CACHE_IDLE).await;
+        if EASY_FILL_USES.load(Ordering::SeqCst) == used {
+            let _ = tokio::task::spawn_blocking(|| with_easy_fill_cache(EasyFillCache::clear)).await;
+        }
+    });
+}
+
+/// The areas the Easy Fill Brush is going to fill, while it is still being dragged. Packed as
+/// `[serial, partial, x, y, width, height, mask width, mask height]` (i32 LE) and the mask bytes.
+#[tauri::command]
+pub async fn native_easy_fill_preview(
+    doc_id: Option<String>,
+    params: EasyFillParams,
+    options: EasyFillPreviewOptions,
+) -> Result<tauri::ipc::Response, String> {
+    let did = resolve_doc_id(doc_id.as_deref())?;
+    let preview = tokio::task::spawn_blocking(move || {
+        with_easy_fill_cache(|cache| {
+            native_engine::barrier_flush_active_stroke(true);
+            let (snap, scratch) = {
+                let docs = documents_handle();
+                let mgr = docs.read();
+                let doc = mgr
+                    .get_document(&did)
+                    .ok_or_else(|| format!("Document not found: {did}"))?;
+                (
+                    doc.clone_cow_snapshot_for_tool(),
+                    std::sync::Arc::clone(mgr.scratch_backend()),
+                )
+            };
+            crate::system_perf::run_on_worker_pool(|| {
+                easy_fill_preview(&snap, &params, &options, cache, Some(scratch.as_ref()))
+            })
+        })
+    })
+    .await
+    .map_err(|e| format!("Easy fill preview worker failed: {e}"))??;
+    free_easy_fill_cache_later();
+    let r = preview.rect;
+    let header = [
+        preview.serial as i32,
+        i32::from(preview.partial),
+        r.x,
+        r.y,
+        r.width as i32,
+        r.height as i32,
+        preview.width as i32,
+        preview.height as i32,
+    ];
+    let mut out = Vec::with_capacity(32 + preview.mask.len());
+    header.iter().for_each(|v| out.extend_from_slice(&v.to_le_bytes()));
+    out.extend_from_slice(&preview.mask);
+    Ok(tauri::ipc::Response::new(out))
+}
+
+#[tauri::command]
+pub async fn native_easy_fill_doc(
+    app: tauri::AppHandle,
+    doc_id: Option<String>,
+    params: EasyFillParams,
+) -> Result<FillOutcome, String> {
+    let did = resolve_doc_id(doc_id.as_deref())?;
+    let did_clone = did.clone();
+    let (res, collab) = tokio::task::spawn_blocking(move || -> Result<(FillOutcome, Option<CollabLocalPixelsPayload>), String> {
+        with_easy_fill_cache(|cache| {
+            // The operation may run twice, but never at the same time
+            let cache = std::sync::Mutex::new(cache);
+            run_off_lock_single_layer_op(
+                &did_clone,
+                |doc, scratch| {
+                    let mut cache = cache.lock().map_err(|e| e.to_string())?;
+                    easy_fill_document(doc, &params, &mut cache, scratch)
+                },
+                |r| r.modified.then_some(r.layer_id.as_str()),
+            )
+        })
+    })
+    .await
+    .map_err(|e| format!("Easy fill worker failed: {e}"))??;
+    free_easy_fill_cache_later();
+    if res.modified {
+        notify_after_doc_mutation(&app, &did, vec![res.layer_id.clone()]);
+    }
+    emit_collab_local_pixels(&app, collab);
+    Ok(res)
+}
+
 #[tauri::command]
 pub async fn native_pick_color(
     doc_id: Option<String>,
@@ -1685,7 +1867,7 @@ pub async fn native_image_op_preview(
                 (doc.clone_cow_snapshot_for_tool(), scratch)
             };
             let (lid, rect, rgba) = crate::system_perf::run_on_worker_pool(|| {
-                render_image_op_preview_rgba(
+                render_image_op_layer_preview_rgba(
                     &doc_snap,
                     layer_id.as_deref(),
                     &op,
@@ -1764,6 +1946,7 @@ pub async fn native_rasterize_vector_layer(
     doc_id: Option<String>,
     layer_id: String,
     strokes: Vec<VectorStrokePath>,
+    stroke_change: Option<ink_engine::history::StrokeListChange>,
     record_history: Option<bool>,
 ) -> Result<VectorRasterResult, String> {
     let did = resolve_doc_id(doc_id.as_deref())?;
@@ -1772,7 +1955,9 @@ pub async fn native_rasterize_vector_layer(
         let rec = record_history.unwrap_or(true);
         run_off_lock_single_layer_op(
             &did_clone,
-            |doc, scratch| rasterize_vector_layer(doc, &layer_id, &strokes, rec, scratch),
+            |doc, scratch| {
+                rasterize_vector_layer(doc, &layer_id, &strokes, stroke_change.clone(), rec, scratch)
+            },
             |r| r.modified.then_some(r.layer_id.as_str()),
         )
     })
@@ -2231,6 +2416,23 @@ pub async fn native_engine_export_image(
     Ok(tauri::ipc::Response::new(encoded))
 }
 
+/// Renders the document as a ProRes 4444 frame for a QuickTime file.
+#[tauri::command]
+pub async fn native_engine_render_prores_frame(
+    doc_id: Option<String>,
+    options: Option<FlattenOptions>,
+) -> Result<tauri::ipc::Response, String> {
+    let opts = options.unwrap_or_default();
+    let frame = tokio::task::spawn_blocking(move || {
+        native_engine::barrier_flush_active_stroke(true);
+        let (width, height, rgba) = native_docs::flatten_document_rgba(doc_id, opts)?;
+        crate::prores::encode_frame(&rgba, width, height)
+    })
+    .await
+    .map_err(|e| format!("ProRes worker failed: {e}"))??;
+    Ok(tauri::ipc::Response::new(frame))
+}
+
 #[tauri::command]
 pub async fn native_engine_import_image_layer(
     app: tauri::AppHandle,
@@ -2331,6 +2533,36 @@ pub async fn native_engine_read_layer_rgba(
     Ok(tauri::ipc::Response::new(bytes))
 }
 
+/// Smallest rectangle around everything painted on these layers together.
+#[tauri::command]
+pub async fn native_engine_layer_content_bounds(
+    doc_id: Option<String>,
+    layer_ids: Vec<String>,
+) -> Result<Option<RectI32>, String> {
+    let did = resolve_doc_id(doc_id.as_deref())?;
+    tokio::task::spawn_blocking(move || {
+        native_engine::barrier_flush_active_stroke(true);
+        native_docs::layers_content_bounds(&did, &layer_ids)
+    })
+    .await
+    .map_err(|e| format!("Layer bounds worker failed: {e}"))?
+}
+
+/// Which of these layers are painted at their point.
+#[tauri::command]
+pub async fn native_engine_painted_layers(
+    doc_id: Option<String>,
+    points: Vec<native_docs::LayerPoint>,
+) -> Result<Vec<String>, String> {
+    let did = resolve_doc_id(doc_id.as_deref())?;
+    tokio::task::spawn_blocking(move || {
+        native_engine::barrier_flush_active_stroke(true);
+        native_docs::painted_layers(&did, &points)
+    })
+    .await
+    .map_err(|e| format!("Layer hit test worker failed: {e}"))?
+}
+
 /// Returns layer mask as `[has: u8, default_val: u8, w: u32 LE, h: u32 LE, rgba8...]` for zero-canvas PSD export.
 #[tauri::command]
 pub async fn native_engine_read_layer_mask_rgba(
@@ -2354,4 +2586,67 @@ pub async fn native_engine_read_layer_mask_rgba(
     .await
     .map_err(|e| format!("Read layer mask worker failed: {e}"))??;
     Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ink_engine::document::{CanvasColorMode, CanvasDimensions, LayerNodeMeta, LayerType};
+
+    #[test]
+    fn vector_strokes_reach_the_live_document() {
+        let doc_id = "doc-vector-commit";
+        let size = CanvasDimensions { width: 64, height: 64, dpi: 300 };
+        let docs = documents_handle();
+        docs.write().create_document(doc_id, "Vector", size, CanvasColorMode::Color, "#ffffff", 60.0);
+        let mut meta = LayerNodeMeta::new_raster("vector", "Vector");
+        meta.layer_type = LayerType::Vector;
+        docs.write().get_document_mut(doc_id).unwrap().add_layer(meta, Some(0), false, false);
+
+        let add_stroke = |index: usize, id: &str| -> Option<ink_engine::history::StrokeListChange> {
+            let added = serde_json::json!({ "index": index, "key": [id, 0], "stroke": { "id": id } });
+            serde_json::from_value(serde_json::json!({ "removed": [], "added": [added] })).ok()
+        };
+        // A stroke off the canvas changes no pixels, but it still belongs to the layer
+        for (index, id, y) in [(0, "a", 32.0), (1, "off", 900.0)] {
+            let paths = [serde_json::from_value::<VectorStrokePath>(serde_json::json!({
+                "id": id, "points": [{ "x": 5, "y": y, "pressure": 1 }, { "x": 60, "y": y, "pressure": 1 }],
+                "color": "#000000", "size": 8
+            }))
+            .unwrap()];
+            run_off_lock_single_layer_op(
+                doc_id,
+                |doc, scratch| {
+                    rasterize_vector_layer(doc, "vector", &paths, add_stroke(index, id), true, scratch)
+                },
+                |r| r.modified.then_some(r.layer_id.as_str()),
+            )
+            .unwrap();
+            let mgr = docs.read();
+            let strokes = &mgr.get_document(doc_id).unwrap().layer("vector").unwrap().meta.vector_strokes;
+            let strokes = strokes.as_ref().unwrap().as_array().unwrap();
+            assert_eq!((strokes.len(), &strokes[index]["id"]), (index + 1, &serde_json::json!(id)));
+        }
+
+        // A list that got newer while a tool was running keeps its new strokes
+        let add = |id: &str| {
+            let mut mgr = docs.write();
+            let layer = mgr.get_document_mut(doc_id).unwrap().layer_mut("vector").unwrap();
+            let list = layer.meta.vector_strokes.as_mut().unwrap().as_array_mut().unwrap();
+            list.push(serde_json::json!({ "id": id }));
+        };
+        run_off_lock_single_layer_op(
+            doc_id,
+            |doc, scratch| {
+                add("peer");
+                rasterize_vector_layer(doc, "vector", &[], add_stroke(2, "c"), true, scratch)
+            },
+            |r| r.modified.then_some(r.layer_id.as_str()),
+        )
+        .unwrap();
+        let strokes = docs.read().get_document(doc_id).unwrap().layer("vector").unwrap().meta.vector_strokes.clone();
+        let ids: Vec<_> = strokes.unwrap().as_array().unwrap().iter().map(|s| s["id"].clone()).collect();
+        assert_eq!(ids, ["a", "off", "c", "peer"]);
+        docs.write().close_document(doc_id);
+    }
 }

@@ -3,8 +3,9 @@ import { AlertTriangle, Download, X } from 'lucide-react';
 import { isImeComposing, useI18n } from '../i18n';
 import { projectManager } from '../services/projectManager';
 import { useProjectStore } from '../stores/useProjectStore';
+import { useUiStore } from '../stores/useUiStore';
 import type { ComicProject, ExportContainer, ExportCrop, PageExportOptions } from '../types/project';
-import { parsePageRange } from '../utils/projectLayout';
+import { lastPageNumber, pageNumber, parsePageRange } from '../utils/projectLayout';
 import { ScrubSlider, SegmentedControl, SegmentedOption } from './ui';
 
 export interface ExportPagesModalProps {
@@ -34,7 +35,7 @@ const ExportPagesDialog: React.FC<ExportPagesModalProps & { project: ComicProjec
 
   // Opening a page selects it, so only a larger selection is taken as the wish to export it.
   const [source, setSource] = useState<PageSource>(selectedPageIds.length > 1 ? 'selected' : 'all');
-  const [range, setRange] = useState(`1-${pages.length}`);
+  const [range, setRange] = useState(`1-${lastPageNumber(pages)}`);
   const [container, setContainer] = useState<ExportContainer>('images');
   const [image, setImage] = useState<PageExportOptions['image']>('png');
   const [quality, setQuality] = useState(DEFAULT_JPEG_QUALITY);
@@ -44,7 +45,7 @@ const ExportPagesDialog: React.FC<ExportPagesModalProps & { project: ComicProjec
 
   // Pages to export, in reading order
   const selected = new Set(selectedPageIds);
-  const rangeIndexes = source === 'range' ? parsePageRange(range, pages.length) : null;
+  const rangeIndexes = source === 'range' ? parsePageRange(range, pages) : null;
   const chosen =
     source === 'all'
       ? pages
@@ -55,9 +56,9 @@ const ExportPagesDialog: React.FC<ExportPagesModalProps & { project: ComicProjec
 
   const problem =
     source === 'range' && !rangeIndexes
-      ? t('Enter pages from 1 to {max}, for example 1-4, 7.', { max: pages.length })
+      ? t('Enter pages from 1 to {max}, for example 1-4, 7.', { max: lastPageNumber(pages) })
       : missing
-        ? t('The file of page {n} is missing.', { n: pages.indexOf(missing) + 1 })
+        ? t('The file of page {n} is missing.', { n: pageNumber(pages, pages.indexOf(missing)) })
         : null;
 
   const handleExport = async () => {
@@ -76,8 +77,9 @@ const ExportPagesDialog: React.FC<ExportPagesModalProps & { project: ComicProjec
   handlersRef.current = { handleExport, onClose, isExporting };
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      // While exporting, the save or error dialog on top owns the keyboard.
+      // The save dialog, or a message on top, owns the keyboard.
       if (isImeComposing(e) || handlersRef.current.isExporting) return;
+      if (useUiStore.getState().appDialog.isOpen) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         handlersRef.current.onClose();

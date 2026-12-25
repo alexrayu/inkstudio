@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ProjectLayout, ProjectPage } from '../../types/project';
-import { arrangePages, movePages, parsePageRange } from '../projectLayout';
+import { arrangePages, findFacingPair, lastPageNumber, movePages, pageNumber, parsePageRange } from '../projectLayout';
 import { guidesFitPaper, mmToWholePixels, PROJECT_PRESETS } from '../projectPresets';
 import { findPageIndexOfDocument } from '../../stores/useProjectStore';
 import { MAX_CANVAS_DIM } from '../canvasResizeCrop';
@@ -43,6 +43,41 @@ describe('arrangePages', () => {
   });
 });
 
+describe('spreads', () => {
+  const manga: ProjectLayout = { facing: true, binding: 'right', startSide: 'left' };
+  const withSpreads = (count: number, ...spreads: number[]) =>
+    pages(count).map((p, i) => (spreads.includes(i + 1) ? { ...p, spread: true } : p));
+  const shape = (list: ProjectPage[]) =>
+    arrangePages(list, manga).map((r) => [r.left?.page.id ?? '', r.right?.page.id ?? '']);
+
+  it('gives a spread a row of its own and goes on with a full pair', () => {
+    expect(shape(withSpreads(4, 2))).toEqual([['p1', ''], ['p2', ''], ['p4', 'p3']]);
+  });
+
+  it('leaves the other side empty when a spread follows half a pair', () => {
+    expect(shape(withSpreads(4, 3))).toEqual([['p1', ''], ['', 'p2'], ['p3', ''], ['', 'p4']]);
+    expect(shape(withSpreads(2, 1))).toEqual([['p1', ''], ['', 'p2']]);
+  });
+
+  it('counts a spread as two pages', () => {
+    const list = withSpreads(4, 2);
+    expect(list.map((_, i) => pageNumber(list, i))).toEqual(['1', '2-3', '4', '5']);
+  });
+
+  it('finds the facing pages of a selection in reading order', () => {
+    const list = withSpreads(5, 4);
+    const pair = (...ids: string[]) => findFacingPair(list, manga, ids)?.map((p) => p.id) ?? null;
+    expect(pair('p2')).toEqual(['p2', 'p3']);
+    expect(pair('p3', 'p2')).toEqual(['p2', 'p3']);
+    expect(pair('p1')).toBeNull();
+    expect(pair('p1', 'p2')).toBeNull();
+    expect(pair('p4')).toBeNull();
+    expect(pair()).toBeNull();
+    list[2].missing = true;
+    expect(pair('p2')).toBeNull();
+  });
+});
+
 describe('movePages', () => {
   const ids = ['a', 'b', 'c', 'd'];
 
@@ -60,20 +95,31 @@ describe('movePages', () => {
 });
 
 describe('parsePageRange', () => {
+  const pages = (count: number) => Array.from({ length: count }, () => ({}));
+
+  it('counts a spread as two pages', () => {
+    const list = [{}, { spread: true }, {}];
+    expect(lastPageNumber(list)).toBe(4);
+    expect(parsePageRange('1-4', list)).toEqual([0, 1, 2]);
+    expect(parsePageRange('3', list)).toEqual([1]);
+    expect(parsePageRange('4', list)).toEqual([2]);
+    expect(parsePageRange('5', list)).toBeNull();
+  });
+
   it('reads single pages and ranges in reading order without repeats', () => {
-    expect(parsePageRange('1', 1)).toEqual([0]);
-    expect(parsePageRange(' 7, 1 - 3,2 ', 8)).toEqual([0, 1, 2, 6]);
-    expect(parsePageRange('8-8', 8)).toEqual([7]);
+    expect(parsePageRange('1', pages(1))).toEqual([0]);
+    expect(parsePageRange(' 7, 1 - 3,2 ', pages(8))).toEqual([0, 1, 2, 6]);
+    expect(parsePageRange('8-8', pages(8))).toEqual([7]);
   });
 
   it('accepts full-width input and an en dash', () => {
-    expect(parsePageRange('\uFF11\uFF0D\uFF13\u30015', 8)).toEqual([0, 1, 2, 4]);
-    expect(parsePageRange('1\u20132', 8)).toEqual([0, 1]);
+    expect(parsePageRange('\uFF11\uFF0D\uFF13\u30015', pages(8))).toEqual([0, 1, 2, 4]);
+    expect(parsePageRange('1\u20132', pages(8))).toEqual([0, 1]);
   });
 
   it('rejects everything else', () => {
     for (const text of ['', ' ', '0', '9', '3-1', '7-9', '1,', '1-', '-3', 'a', '1.5', '1 2']) {
-      expect(parsePageRange(text, 8), text).toBeNull();
+      expect(parsePageRange(text, pages(8)), text).toBeNull();
     }
   });
 });
