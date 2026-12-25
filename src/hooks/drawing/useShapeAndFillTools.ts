@@ -71,7 +71,9 @@ import {
   normalizeTextLayerForEditing,
   normalizeTextSettings,
 } from '../../utils/textSettings';
-import { useDocumentStore, useToolStore, toolStoreActions } from '../../stores';
+import { ensureTextFont } from '../../utils/privateFonts';
+import { deepEqualWireValue } from '../../utils/collabSyncUtils';
+import { interactiveToolBridge, useDocumentStore, useToolStore, toolStoreActions } from '../../stores';
 import { t } from '../../i18n';
 import { liquifyNeedsGpuMessage } from '../../utils/nativeGpuApi';
 import { PushHistoryStepFn } from './types';
@@ -381,6 +383,9 @@ function mapFillReferMode(mode: string | undefined): NativeFillReferMode {
   return 'refer-all';
 }
 
+/** Longest wait of the text editor for the font of its text. */
+const FONT_WAIT_MS = 3000;
+
 export function useShapeAndFillTools({
   dimensions,
   colorMode,
@@ -674,6 +679,7 @@ export function useShapeAndFillTools({
       x: Math.round(session.x),
       y: Math.round(session.y),
     };
+    interactiveToolBridge.textsStored += 1;
     return upsertTextLayerRef.current(textData, session.editingLayerId);
   }, []);
 
@@ -694,6 +700,65 @@ export function useShapeAndFillTools({
     return isUnchanged ? undefined : commitTextSession(session);
   }, [commitTextSession]);
 
+  useEffect(() => {
+    if (!textSession) interactiveToolBridge.openText = undefined;
+  }, [textSession]);
+
+  /**
+   * Opens the text editor, at once unless an added font has to be loaded first. Until then keys are
+   * held back; Escape or a click leaves the editor closed. `takeOver` runs when the editor opens.
+   */
+  const openTextSession = useCallback((session: TextPlacementSession, takeOver?: () => void) => {
+    interactiveToolBridge.cancelTextOpening?.();
+    const open = () => {
+      takeOver?.();
+      interactiveToolBridge.openText = { isNew: !session.editingLayerId };
+      // The style for new text may have changed during the wait
+      const style = session.editingLayerId
+        ? null
+        : extractPersistableTextStyle(useToolStore.getState().textSettings);
+      setTextSession({ ...session, settings: { ...session.settings, ...style } });
+    };
+    const font = ensureTextFont(session.settings.fontFamily);
+    if (!font) {
+      open();
+      return;
+    }
+    // A text that is still open is replaced now, not when the font is there
+    setTextSession(null);
+    const textOf = () => layersRef.current.find((l) => l.id === session.editingLayerId && !l.locked)?.textData;
+    const { tool } = useToolStore.getState();
+    const { activeDocumentId } = useDocumentStore.getState();
+    const text = textOf();
+    const cancel = () => {
+      interactiveToolBridge.cancelTextOpening = undefined;
+      clearTimeout(limit);
+      window.removeEventListener('pointerdown', cancel, true);
+      window.removeEventListener('keydown', holdKey, true);
+    };
+    const holdKey = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (e.key === 'Escape') cancel();
+    };
+    const finish = () => {
+      if (interactiveToolBridge.cancelTextOpening !== cancel) return;
+      cancel();
+      if (
+        useToolStore.getState().tool === tool &&
+        useDocumentStore.getState().activeDocumentId === activeDocumentId &&
+        deepEqualWireValue(textOf(), text)
+      ) {
+        open();
+      }
+    };
+    interactiveToolBridge.cancelTextOpening = cancel;
+    const limit = setTimeout(finish, FONT_WAIT_MS);
+    window.addEventListener('pointerdown', cancel, true);
+    window.addEventListener('keydown', holdKey, true);
+    void font.then(finish);
+  }, []);
+
   const openLayerForEditing = useCallback(
     (layer: LayerItem): boolean => {
       if (layer.locked) {
@@ -704,29 +769,27 @@ export function useShapeAndFillTools({
         const open = textSessionRef.current;
         const documentId = useDocumentStore.getState().activeDocumentId;
         const isOpen = open?.editingLayerId === layer.id && open.documentId === documentId;
-        if (!isOpen) finishOpenText();
-        setActiveLayerId(layer.id);
-        // The editor may hold newer text than the layer
-        if (isOpen) return true;
+        if (isOpen) {
+          // The editor may hold newer text than the layer
+          setActiveLayerId(layer.id);
+          return true;
+        }
+        finishOpenText();
         const td = layer.textData;
         const normalized = normalizeTextLayerForEditing(
           td,
           useToolStore.getState().textSettings.tateChuYoko
         );
-        toolStoreActions.updateTextSettings(extractPersistableTextStyle(normalized));
-        setTextSession({
-          x: td.x,
-          y: td.y,
-          editingLayerId: layer.id,
-          documentId,
-          settings: normalized,
-          original: { x: td.x, y: td.y, settings: normalized },
+        const original = { x: td.x, y: td.y, settings: normalized };
+        openTextSession({ ...original, editingLayerId: layer.id, documentId, original }, () => {
+          setActiveLayerId(layer.id);
+          toolStoreActions.updateTextSettings(extractPersistableTextStyle(normalized));
         });
         return true;
       }
       return false;
     },
-    [finishOpenText, setActiveLayerId, showToast]
+    [finishOpenText, openTextSession, setActiveLayerId, showToast]
   );
 
   useEffect(() => {
@@ -1981,7 +2044,7 @@ export function useShapeAndFillTools({
         const originY = isBoxDrag ? Math.min(drag.start.y, pt.y) : drag.start.y;
         const maxWidth = isBoxDrag ? Math.round(dragW) : null;
 
-        setTextSession({
+        openTextSession({
           x: Math.round(originX),
           y: Math.round(originY),
           editingLayerId: null,
@@ -2011,6 +2074,7 @@ export function useShapeAndFillTools({
       divideFrameFolder,
       showToast,
       drainLiquifyQueue,
+      openTextSession,
     ]
   );
 

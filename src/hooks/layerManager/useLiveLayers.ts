@@ -10,8 +10,8 @@ import {
   syncNativeLayers,
   type NativeDocumentMetaSnapshot,
 } from '../../utils/nativeEngineBridge';
-import { syncVectorObjectLayerToGrid } from '../../utils/vectorLayerRenderer';
 import { toNativeVectorStrokes } from '../drawing/useVectorDrawing';
+import { drawText } from './drawText';
 import type { LayerManagerContext } from './types';
 
 export interface LiveDocument {
@@ -61,7 +61,7 @@ export function useLiveLayers({
       if (!live || !layer) return;
       try {
         if (layer.type === 'text' && layer.textData) {
-          await syncVectorObjectLayerToGrid(layer, live.dimensions, docId);
+          await drawText({ layersRef, dimensionsRef, activeSessionIdRef }, layer, live.dimensions, docId);
         } else if (layer.type === 'vector') {
           const paths = toNativeVectorStrokes(layer.vectorStrokes ?? []);
           await nativeRasterizeVectorLayer(layerId, paths, false, docId);
@@ -70,7 +70,7 @@ export function useLiveLayers({
         console.warn(`[Layers] Drawing "${layer.name}" failed:`, err);
       }
     },
-    [liveDocument]
+    [activeSessionIdRef, dimensionsRef, layersRef, liveDocument]
   );
 
   /**

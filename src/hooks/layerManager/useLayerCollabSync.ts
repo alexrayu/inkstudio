@@ -25,8 +25,8 @@ import {
   runSerializedNativeCollabOp,
   syncNativeLayers,
 } from '../../utils/nativeEngineBridge';
-import { syncVectorObjectLayerToGrid } from '../../utils/vectorLayerRenderer';
 import { toNativeVectorStrokes } from '../drawing/useVectorDrawing';
+import { drawText } from './drawText';
 import { computeBatchDeleteLayers, isBackgroundLayerId } from './layerTreeOps';
 import { LayerManagerContext } from './types';
 import { useLiveLayers } from './useLiveLayers';
@@ -421,7 +421,7 @@ export function useLayerCollabSync(
         await syncNativeLayers(docId, hydratedLayers, resolvedActive);
         for (const layer of hydratedLayers) {
           if (layer.type === 'text' && layer.textData) {
-            syncVectorObjectLayerToGrid(layer, dims, docId);
+            drawText(ctx, layer, dims, docId);
           } else if (layer.type === 'vector' && layer.vectorStrokes?.length) {
             await nativeRasterizeVectorLayer(
               layer.id,

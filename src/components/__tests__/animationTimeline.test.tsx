@@ -3,6 +3,7 @@ import { createRoot, Root } from 'react-dom/client';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { AnimationTimeline } from '../AnimationTimeline';
 import {
+  interactiveToolBridge,
   uiStoreActions,
   useAnimationCameraStore,
   useLayerMotionStore,
@@ -1055,6 +1056,11 @@ describe('AnimationTimeline UI — Cel Rearrangement & Individual Frame Counts',
     press('animation-camera-key-13', 405);
     send('pointerup');
     expect(getLatest().currentFrame).toBe(13);
+    // The keys belong to a text that opens
+    interactiveToolBridge.cancelTextOpening = () => {};
+    send('keydown', { key: 'Delete' });
+    interactiveToolBridge.cancelTextOpening = undefined;
+    expect(frames()).toEqual([0, 13]);
     send('keydown', { key: 'Delete' });
     expect(frames()).toEqual([0]);
     press('animation-camera-key-0', 15);

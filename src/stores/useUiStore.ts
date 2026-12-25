@@ -178,6 +178,7 @@ export interface UiStoreState {
   isSearchCommandsOpen: boolean;
   isAppearanceStudioOpen: boolean;
   isAboutModalOpen: boolean;
+  isFontsModalOpen: boolean;
   isToneModalOpen: boolean;
   /** View > Show Tone Area */
   toneArea: ToneAreaDisplay;
@@ -258,6 +259,7 @@ const createInitialUiState = (): UiStoreState => {
     isSearchCommandsOpen: false,
     isAppearanceStudioOpen: false,
     isAboutModalOpen: false,
+    isFontsModalOpen: false,
     isToneModalOpen: false,
     toneArea: 'off',
     isTimelapseExportModalOpen: false,
@@ -622,6 +624,10 @@ export const uiStoreActions = {
     useUiStore.setState({ isAboutModalOpen: open });
   },
 
+  setFontsModalOpen(open: boolean): void {
+    useUiStore.setState({ isFontsModalOpen: open });
+  },
+
   setToneArea(toneArea: ToneAreaDisplay): void {
     useUiStore.setState({ toneArea });
   },
@@ -827,6 +833,7 @@ export function selectIsAnyModalOpen(
     state.isSettingsModalOpen ||
     state.isSearchCommandsOpen ||
     state.isAboutModalOpen ||
+    state.isFontsModalOpen ||
     state.isToneModalOpen ||
     state.isTimelapseExportModalOpen ||
     state.isRecoveryModalOpen ||

@@ -55,6 +55,7 @@ import {
   CspBrushCombineMode,
 } from '../types/editor';
 import { isOpenShape } from '../utils/shapeEngine';
+import { FontFamilySelect } from './FontFamilySelect';
 import {
   FILL_METHOD_LABELS,
   LIQUIFY_MODE_OPTIONS,
@@ -65,11 +66,7 @@ import {
   formatBrushSize,
   getRetouchStrengthLabel,
 } from '../utils/toolParams';
-import {
-  getTextFontOptions,
-  queryInstalledSystemFonts,
-  TEXT_QUICK_COLORS,
-} from '../utils/textSettings';
+import { TEXT_QUICK_COLORS } from '../utils/textSettings';
 import {
   GRADIENT_PRESETS,
   getSelectedMeshNodeIndices,
@@ -369,7 +366,6 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
 
     const [openAccordion, setOpenAccordion] = useState<InspectorAccordionId | null>(null);
     const [warningsExpanded, setWarningsExpanded] = useState<boolean>(false);
-    const [systemFonts, setSystemFonts] = useState<string[]>([]);
     const [nativeCanvasActive, setNativeCanvasActive] = useState<boolean>(() =>
       isNativeCanvasActive()
     );
@@ -2213,7 +2209,6 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
       }
 
       if (currentTool === 'text') {
-        const fontOptions = getTextFontOptions(textSettings.fontFamily, systemFonts);
         return (
           <div className="p-2.5 space-y-3 overflow-y-auto flex-1">
             <div className="flex items-center justify-between gap-2">
@@ -2229,30 +2224,13 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
               </button>
             </div>
 
-            <select
-              aria-label={t('Font Family')}
-              value={textSettings.fontFamily}
-              onFocus={() => {
-                if (systemFonts.length > 0) return;
-                void queryInstalledSystemFonts().then((fonts) => {
-                  if (fonts.length > 0) setSystemFonts(fonts);
-                });
-              }}
-              onChange={(e) => toolStoreActions.updateTextSettings({ fontFamily: e.target.value })}
-              className="w-full px-2 py-1 text-[11px] bg-ui-input border border-ui-subtle text-ui-primary rounded-ui-sm cursor-pointer"
-              style={{ fontFamily: textSettings.fontFamily }}
-            >
-              {fontOptions.map((f) => (
-                <option
-                  key={f.value}
-                  value={f.value}
-                  className="bg-ui-elevated text-ui-primary"
-                  style={{ fontFamily: f.value }}
-                >
-                  {td(f.label)}
-                </option>
-              ))}
-            </select>
+            <div className="flex items-center gap-1">
+              <FontFamilySelect
+                value={textSettings.fontFamily}
+                onChange={(fontFamily) => toolStoreActions.updateTextSettings({ fontFamily })}
+                className="flex-1 min-w-0 px-2 py-1 text-[11px] bg-ui-input border border-ui-subtle text-ui-primary rounded-ui-sm cursor-pointer"
+              />
+            </div>
 
             <SegmentedControl
               size="xs"

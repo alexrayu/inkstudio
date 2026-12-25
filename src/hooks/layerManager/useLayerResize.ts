@@ -16,6 +16,8 @@ import {
   requestNativeThumbnails,
   resizeNativeCanvas,
 } from '../../utils/nativeEngineBridge';
+import { ensureTextFont, isTextFontReady } from '../../utils/privateFonts';
+import { isFontFamilyMissing } from '../../utils/textSettings';
 import { createLayerTreeSnapshotDelta } from './layerTreeOps';
 import { LayerManagerContext } from './types';
 import { useLiveLayers } from './useLiveLayers';
@@ -336,7 +338,14 @@ export function useLayerResize(ctx: LayerManagerContext) {
             if (activeSessionIdRef.current !== docId) return;
             await syncLiveLayers(docId);
             for (const layer of nextLayers) {
-              if (layer.textData || layer.vectorStrokes?.length) {
+              const font = layer.textData?.fontFamily;
+              // The engine has moved the pixels: they still show a font that is not here
+              if (font && isFontFamilyMissing(font)) continue;
+              if (font && !isTextFontReady(font)) {
+                void ensureTextFont(font)?.then(() =>
+                  isTextFontReady(font) ? drawLiveLayer(docId, layer.id) : undefined
+                );
+              } else if (layer.textData || layer.vectorStrokes?.length) {
                 await drawLiveLayer(docId, layer.id);
               }
             }
