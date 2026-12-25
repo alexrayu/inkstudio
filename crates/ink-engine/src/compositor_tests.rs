@@ -910,26 +910,18 @@ fn test_gpu_comic_frame_folder_clipping_fill_and_border() {
 }
 
 #[test]
-fn test_engine_flattens_a_page_that_is_not_open_and_frees_its_tiles() {
+fn test_gpu_comic_frame_without_clipping_keeps_break_out_art() {
     let _dx12_guard = crate::lock_dx12_test();
-    let (handle, _producers) = match EngineHandle::spawn(
-        SurfaceTarget::Headless { width: 160, height: 160 },
-        EngineConfig { doc_width: 160, doc_height: 160, ..Default::default() },
-    ) {
-        Ok(pair) => pair,
-        Err(e) => {
-            eprintln!("Skipping page flatten test (no adapter available): {e}");
-            return;
-        }
+    let Some(mut renderer) = try_headless_renderer(160, 160) else {
+        return;
     };
 
-    let mut page = make_empty_doc("page", 160, 160);
-    let mut folder = LayerNodeMeta::new_folder("panel", "Panel");
+    let mut doc = make_empty_doc("doc-unclipped-frame", 160, 160);
+    let mut folder = LayerNodeMeta::new_folder("ff-1", "Panel");
     folder.layer_type = LayerType::FrameFolder;
-    folder.blend_mode = BlendMode::Normal;
     folder.comic_frames = Some(vec![ComicFrame {
-        id: "frame".into(),
-        layer_id: "panel".into(),
+        id: "frame-1".into(),
+        layer_id: "ff-1".into(),
         polygon: vec![
             Point2D { x: 40.0, y: 40.0 },
             Point2D { x: 120.0, y: 40.0 },
@@ -937,48 +929,31 @@ fn test_engine_flattens_a_page_that_is_not_open_and_frees_its_tiles() {
             Point2D { x: 40.0, y: 120.0 },
         ],
         border_width: 6.0,
-        gutter_vertical: 0.0,
-        gutter_horizontal: 0.0,
-        clip_children: true,
-        fill_background: None,
+        gutter_vertical: 10.0,
+        gutter_horizontal: 10.0,
+        clip_children: false,
+        fill_background: Some(false),
         fill_color: None,
         stroke_color: Some("#000000".into()),
     }]);
     let mut art = LayerNodeMeta::new_raster("art", "Art");
-    art.parent_id = Some("panel".into());
+    art.parent_id = Some("ff-1".into());
     for meta in [folder, art] {
-        page.layers.push(LayerNode { meta, grid: SparseLayerGrid::new(TileFormat::Color32Bit) });
-    }
-    fill_layer_rect(&mut page, "art", RectI32::new(0, 0, 160, 160), [0, 128, 255, 255]);
-    let page = std::sync::Arc::new(page);
-
-    let open_documents = handle.documents().read().active_document().map(|d| d.id.clone());
-    let mut slots = Vec::new();
-    for _ in 0..3 {
-        let (tx, rx) = crossbeam_channel::bounded(1);
-        handle.send_command(EngineCommand::RenderSnapshotFlattened {
-            doc: page.clone(),
-            options: FlattenOptions {
-                region: Some(RectI32::new(20, 20, 100, 80)),
-                fill_white_background: true,
-                ..Default::default()
-            },
-            reply: tx,
+        doc.layers.push(LayerNode {
+            meta,
+            grid: SparseLayerGrid::new(TileFormat::Color32Bit),
         });
-        let (w, h, rgba) = rx
-            .recv_timeout(std::time::Duration::from_secs(30))
-            .expect("reply")
-            .expect("page flatten");
-        slots.push(handle.gpu_pool_stats().slots_used);
-        assert_eq!((w, h), (100, 80));
-        assert_eq!(pixel_at(&rgba, w, 5, 5), [255; 4], "clipped outside the panel");
-        assert_eq!(pixel_at(&rgba, w, 60, 50), [0, 128, 255, 255], "art inside the panel");
-        let border = pixel_at(&rgba, w, 20, 50);
-        assert!(border[0] < 15 && border[2] < 15, "panel border: {border:?}");
     }
-    assert_eq!(slots, [0; 3], "tiles of the page are freed");
-    assert_eq!(handle.documents().read().active_document().map(|d| d.id.clone()), open_documents);
-    handle.shutdown();
+    fill_layer_rect(&mut doc, "art", RectI32::new(0, 0, 160, 160), [0, 128, 255, 255]);
+
+    let (w, _, rgba) = renderer
+        .render_document_flattened(&doc, None, &FlattenOptions::default())
+        .unwrap();
+    // Art reaches past the panel, and the border still lies on top of it
+    assert_eq!(pixel_at(&rgba, w, 10, 10), [0, 128, 255, 255]);
+    assert_eq!(pixel_at(&rgba, w, 80, 80), [0, 128, 255, 255]);
+    let border = pixel_at(&rgba, w, 40, 80);
+    assert!(border[..3].iter().all(|&c| c < 15), "got {border:?}");
 }
 
 #[test]
@@ -1039,6 +1014,35 @@ fn test_gpu_thin_frame_border_stays_visible_when_zoomed_out() {
         assert!((60..230).contains(&v), "{edge} edge must be partly dark, got {v}");
     }
     assert_eq!(pixel_at(&rgba, w, 100, 100), [255, 255, 255, 255]);
+}
+
+#[test]
+fn test_canvas_has_no_border_and_drop_shadow_is_opt_in() {
+    let _dx12_guard = crate::lock_dx12_test();
+    let Some(mut renderer) = try_headless_renderer(200, 200) else {
+        return;
+    };
+    let doc = make_empty_doc("doc-canvas-shadow", 100, 100);
+    let vp = ViewportRect { x_px: 0, y_px: 0, width_px: 200, height_px: 200, dpr: 1.0 };
+    let cam = CameraState { pan_x: 100.0, pan_y: 100.0, zoom: 1.0, ..Default::default() };
+    let mut sample = |show_canvas_shadow: Option<bool>, y: u32| {
+        let mut display = CompositorDisplayConfig { matte_color: [0.8, 0.8, 0.8, 1.0], ..Default::default() };
+        if let Some(show) = show_canvas_shadow {
+            display.show_canvas_shadow = show;
+        }
+        renderer.render_document_frame(&doc, None, &display, &vp, &cam, &[], false, false, &CursorConfig::default(), None, true);
+        let (w, _, rgba) = renderer.readback_headless_rgba8().unwrap();
+        pixel_at(&rgba, w, 100, y)
+    };
+
+    assert_eq!(sample(None, 158), [204, 204, 204, 255], "plain matte by default");
+    // Rows 49 and 150 touch the canvas edge
+    for y in [49, 150] {
+        assert_eq!(sample(None, y), [204, 204, 204, 255], "no border line at row {y}");
+    }
+    let shaded = sample(Some(true), 158);
+    assert!(shaded[0] < 150, "shadow must darken the matte, got {shaded:?}");
+    assert_eq!(sample(Some(false), 158), [204, 204, 204, 255], "turning it off restores the matte");
 }
 
 #[test]
@@ -1245,6 +1249,155 @@ fn test_gpu_screentone_all_shapes_and_textures_match_cpu_reference() {
     }
 }
 
+/// Dots that follow the paint: the darkness of the paint, its posterization, and round holes
+/// instead of dots above 50 %.
+#[test]
+fn test_gpu_tones_follow_the_paint_like_the_cpu_reference() {
+    use crate::compositor::tone_maps::{ToneEvaluator, ToneParams};
+    let _dx12_guard = crate::lock_dx12_test();
+    let Some(mut renderer) = try_headless_renderer(128, 128) else {
+        return;
+    };
+    // Bands of paint, 32 px each, and how dark they are
+    let paint = [([204u8, 204, 204, 255], 0.2f32), ([102, 102, 102, 255], 0.6), ([26, 26, 26, 255], 0.898), ([0, 0, 255, 255], 0.413)];
+    for shape in [ToneDotShape::Circle, ToneDotShape::Square, ToneDotShape::Line, ToneDotShape::Heart] {
+        for steps in [None, Some(vec![[77.0f32, 50.0], [54.0, 30.0]])] {
+            let mut meta = LayerNodeMeta::new_raster("tone", "Tone");
+            meta.tone_enabled = Some(true);
+            meta.tone_frequency = Some(25.0);
+            meta.tone_angle = Some(30.0);
+            meta.tone_dot_shape = Some(shape);
+            meta.tone_density_type = Some(ToneDensityType::Image);
+            meta.tone_white = Some(false);
+            meta.tone_posterize = steps.clone();
+            let cpu = ToneEvaluator::new(&ToneParams::from_meta(&meta), 300.0);
+            let mut doc = make_empty_doc(&format!("doc-tone-paint-{shape:?}-{}", steps.is_some()), 128, 128);
+            let grid = SparseLayerGrid::new(TileFormat::Color32Bit);
+            doc.layers.push(LayerNode { meta, grid });
+            for (i, (color, _)) in paint.iter().enumerate() {
+                fill_layer_rect(&mut doc, "tone", RectI32::new(i as i32 * 32, 0, 32, 128), *color);
+            }
+            let (w, _, rgba) = renderer
+                .render_document_flattened(&doc, None, &FlattenOptions::default())
+                .unwrap();
+            for (i, (_, dark)) in paint.iter().enumerate() {
+                let drawn = match (&steps, dark) {
+                    (None, dark) => *dark,
+                    (Some(_), dark) if *dark >= 0.77 => 0.5,
+                    (Some(_), dark) if *dark >= 0.54 => 0.3,
+                    _ => 0.0,
+                };
+                let differ = (0..32 * 128u32)
+                    .map(|n| (i as u32 * 32 + n % 32, n / 32))
+                    .filter(|&(x, y)| {
+                        (pixel_at(&rgba, w, x, y)[3] > 127) != cpu.ink(i64::from(x), i64::from(y), drawn)
+                    })
+                    .count();
+                assert!(differ < 41, "{shape:?} {steps:?} band {i}: {differ} of 4096 pixels differ");
+            }
+        }
+    }
+}
+
+/// The view shows the area of a tone between its dots, the export does not.
+#[test]
+fn test_tone_area_is_shown_in_the_view_only() {
+    use crate::compositor::ToneAreaDisplay::{All, Off, Selected};
+    let _dx12_guard = crate::lock_dx12_test();
+    let Some(mut renderer) = try_headless_renderer(128, 128) else {
+        return;
+    };
+    let mut doc = make_empty_doc("doc-tone-area", 128, 128);
+    for id in ["left", "right", "bg"] {
+        let mut meta = LayerNodeMeta::new_raster(id, id);
+        meta.tone_enabled = Some(id != "bg");
+        meta.tone_density_type = Some(ToneDensityType::Specified);
+        let grid = SparseLayerGrid::new(TileFormat::Color32Bit);
+        doc.layers.push(LayerNode { meta, grid });
+    }
+    doc.active_layer_id = Some("left".into());
+    fill_layer_rect(&mut doc, "bg", RectI32::new(0, 0, 128, 128), [255, 255, 255, 255]);
+    fill_layer_rect(&mut doc, "left", RectI32::new(0, 0, 50, 128), [0, 0, 0, 255]);
+    fill_layer_rect(&mut doc, "right", RectI32::new(78, 0, 50, 128), [0, 0, 0, 255]);
+
+    let vp = ViewportRect { x_px: 0, y_px: 0, width_px: 128, height_px: 128, dpr: 1.0 };
+    let cam = CameraState { pan_x: 64.0, pan_y: 64.0, zoom: 1.0, ..Default::default() };
+    // The same renderer throughout, so the cached layers have to follow the setting
+    for (tone_area, active, expected) in [
+        (Off, "left", [false, false]),
+        (All, "left", [true, true]),
+        (Selected, "left", [true, false]),
+        (Selected, "right", [false, true]),
+        (Selected, "bg", [false, false]),
+        (Off, "bg", [false, false]),
+    ] {
+        doc.active_layer_id = Some(active.into());
+        let display = CompositorDisplayConfig { tone_area, show_pixel_grid: false, ..Default::default() };
+        renderer.render_document_frame(&doc, None, &display, &vp, &cam, &[], false, false, &CursorConfig::default(), None, true);
+        let (w, _, rgba) = renderer.readback_headless_rgba8().unwrap();
+        let count = |x0: u32, wanted: [u8; 3]| {
+            (0..40 * 100u32)
+                .filter(|n| pixel_at(&rgba, w, x0 + n % 40, 10 + n / 40)[..3] == wanted)
+                .count()
+        };
+        for (x0, is_shown) in [5, 83].into_iter().zip(expected) {
+            let (blue, white, black) =
+                (count(x0, [160, 208, 255]), count(x0, [255; 3]), count(x0, [0; 3]));
+            assert!((1400..1800).contains(&black), "{tone_area:?} {active} {x0}: {black} black");
+            let (gaps, none) = if is_shown { (blue, white) } else { (white, blue) };
+            assert_eq!((gaps + black, none), (4000, 0), "{tone_area:?} {active} {x0}");
+        }
+        assert_eq!(count(54, [255; 3]).min(1), 1);
+    }
+}
+
+/// White between the dots hides the layers below as far as the paint of the layer is opaque.
+#[test]
+fn test_tone_white_covers_the_layers_below() {
+    let _dx12_guard = crate::lock_dx12_test();
+    let Some(mut renderer) = try_headless_renderer(64, 64) else {
+        return;
+    };
+    let mut shares = |white: Option<bool>, color: [u8; 4], max_dim: Option<u32>| {
+        let mut doc = make_empty_doc(&format!("doc-tone-white-{white:?}-{color:?}"), 256, 256);
+        let mut tone = LayerNodeMeta::new_raster("tone", "Tone");
+        tone.tone_enabled = Some(true);
+        tone.tone_frequency = Some(30.0);
+        tone.tone_white = white;
+        for meta in [tone, LayerNodeMeta::new_raster("base", "Base")] {
+            let grid = SparseLayerGrid::new(TileFormat::Color32Bit);
+            doc.layers.push(LayerNode { meta, grid });
+        }
+        fill_layer_rect(&mut doc, "base", RectI32::new(0, 0, 256, 256), [255, 0, 0, 255]);
+        fill_layer_rect(&mut doc, "tone", RectI32::new(0, 0, 256, 256), color);
+        let options = FlattenOptions { max_dim, ..Default::default() };
+        let (w, h, rgba) = renderer.render_document_flattened(&doc, None, &options).unwrap();
+        let mean = |c: usize| {
+            rgba.chunks_exact(4).map(|p| f64::from(p[c])).sum::<f64>() / 255.0 / f64::from(w * h)
+        };
+        // White is the only one with green, black the only one without red
+        [1.0 - mean(0), mean(1), mean(0) - mean(1)]
+    };
+    // Full size and a zoomed-out view, where the dots blur into a gray
+    for max_dim in [None, Some(16)] {
+        for (white, color, want) in [
+            (None, [128, 128, 128, 255], [0.5, 0.0, 0.5]),
+            (Some(false), [255, 255, 255, 255], [0.0, 0.0, 1.0]),
+            (Some(true), [128, 128, 128, 255], [0.5, 0.5, 0.0]),
+            (Some(true), [255, 255, 255, 255], [0.0, 1.0, 0.0]),
+            (Some(true), [0, 0, 0, 255], [1.0, 0.0, 0.0]),
+            (Some(true), [128, 128, 128, 128], [0.25, 0.25, 0.5]),
+            (Some(true), [0, 0, 0, 0], [0.0, 0.0, 1.0]),
+        ] {
+            let got = shares(white, color, max_dim);
+            assert!(
+                got.iter().zip(want).all(|(a, b): (&f64, f64)| (a - b).abs() < 0.06),
+                "white {white:?}, {color:?}, {max_dim:?}: {got:?}, expected {want:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn test_gpu_adjustment_layers_all_4_types() {
     let _dx12_guard = crate::lock_dx12_test();
@@ -1329,6 +1482,236 @@ fn test_gpu_adjustment_layers_all_4_types() {
     assert!(cb_px[0] > cb_px[2] + 60, "ColorBalance warm shift got {cb_px:?}");
     let lum = 0.299 * cb_px[0] as f32 + 0.587 * cb_px[1] as f32 + 0.114 * cb_px[2] as f32;
     assert!((lum - 128.0).abs() < 4.0, "ColorBalance preserveLuminosity got lum={lum}, px={cb_px:?}");
+}
+
+/// Masks of a large page keep to their own layers when the mask atlas has to grow within a frame,
+/// and when it cannot hold all of them at once.
+#[test]
+fn test_more_mask_tiles_than_the_atlas_holds() {
+    let _dx12_guard = crate::lock_dx12_test();
+    const W: u32 = 4 * 256;
+    const H: u32 = 6 * 256;
+    let quarter = |x: u32, y: u32| x / (W / 2) + y / (H / 2) * 2;
+
+    // Every mask shows its own quarter, and no mask tile is uniform
+    let make_doc = |masked_folders: bool| {
+        let mut doc = make_empty_doc("doc-many-masks", W, H);
+        for i in 0..4u32 {
+            let gray: Vec<u8> = (0..W * H)
+                .map(|n| (n % W, n / W))
+                .map(|(x, y)| if (quarter(x, y) == i) != ((x % 256, y % 256) == (0, 0)) { 255 } else { 0 })
+                .collect();
+            let add_mask = |meta: &mut LayerNodeMeta, grid: &mut SparseLayerGrid| {
+                meta.has_mask = true;
+                meta.mask_enabled = Some(true);
+                grid.init_mask(0);
+                grid.write_mask8_rect(&gray, RectI32::new(0, 0, W, H), None).unwrap();
+            };
+            let mut art = LayerNodeMeta::new_raster(format!("art{i}"), "Art");
+            let mut art_grid = SparseLayerGrid::new(TileFormat::Color32Bit);
+            art_grid.fill_solid_layer(W, H, [40 + i as u8 * 60, 0, 0, 255]);
+            if masked_folders {
+                let mut meta = LayerNodeMeta::new_folder(format!("f{i}"), "Folder");
+                let mut grid = SparseLayerGrid::new(TileFormat::Color32Bit);
+                add_mask(&mut meta, &mut grid);
+                art.parent_id = Some(meta.id.clone());
+                doc.layers.push(LayerNode { meta, grid });
+            } else {
+                add_mask(&mut art, &mut art_grid);
+            }
+            doc.layers.push(LayerNode { meta: art, grid: art_grid });
+        }
+        doc
+    };
+
+    // The first budget has room for all tiles after growing, the second for 16 of 96,
+    // fewer than the 24 of one mask
+    for (budget, masked_folders) in
+        [(1u64 << 30, true), (1 << 30, false), (16 << 20, true), (16 << 20, false)]
+    {
+        let doc = make_doc(masked_folders);
+        let check = |rgba: &[u8], w: u32, scale: u32, view: &str| {
+            for (x, y) in (0..24).map(|n| (n % 4 * 256 + 128, n / 4 * 256 + 128)) {
+                let [r, g, b, _] = pixel_at(rgba, w, x / scale, y / scale);
+                let want = 40 + quarter(x, y) as u8 * 60;
+                assert!(
+                    r.abs_diff(want) <= 1 && [g, b] == [0, 0],
+                    "{view}, budget {budget}, folders {masked_folders}, ({x}, {y}): {r} for {want}"
+                );
+            }
+        };
+        let renderer = || {
+            let target = SurfaceTarget::Headless { width: W / 4, height: H / 4 };
+            GpuRenderer::new_with_vram(target, W / 4, H / 4, budget).ok()
+        };
+
+        let Some(mut r) = renderer() else { return };
+        let (w, _, rgba) = r.render_document_flattened(&doc, None, &FlattenOptions::default()).unwrap();
+        check(&rgba, w, 1, "flattened");
+
+        let Some(mut r) = renderer() else { return };
+        let vp = ViewportRect { x_px: 0, y_px: 0, width_px: W / 4, height_px: H / 4, dpr: 1.0 };
+        let cam = CameraState { pan_x: 128.0, pan_y: 192.0, zoom: 0.25, ..Default::default() };
+        let display = CompositorDisplayConfig { show_checkerboard: false, ..Default::default() };
+        r.render_document_frame(&doc, None, &display, &vp, &cam, &[], false, false, &CursorConfig::default(), None, true);
+        let (w, _, rgba) = r.readback_headless_rgba8().unwrap();
+        check(&rgba, w, 4, "zoomed out");
+    }
+}
+
+/// A correction layer gives the same colors as the menu command, on the CPU and on the GPU.
+#[test]
+fn test_correction_layers_match_the_tonal_commands() {
+    use crate::io::compositor_cpu::CompiledAdjustment;
+    use crate::tools::filters::{apply_tonal_rgba8, TonalSpec};
+
+    let cases = [
+        (
+            serde_json::json!({ "type": "brightness-contrast", "brightness": -20, "contrast": 40 }),
+            TonalSpec::BrightnessContrast { brightness: -20.0, contrast: 40.0 },
+        ),
+        (
+            serde_json::json!({ "type": "hue-saturation", "hue": 75, "saturation": 30, "luminosity": -15 }),
+            TonalSpec::HueSaturation { hue: 75.0, saturation: 30.0, luminosity: -15.0 },
+        ),
+        (
+            serde_json::json!({ "type": "hue-saturation", "hue": -120, "saturation": -40, "luminosity": 25 }),
+            TonalSpec::HueSaturation { hue: -120.0, saturation: -40.0, luminosity: 25.0 },
+        ),
+        (
+            serde_json::json!({ "type": "posterization", "levels": 5 }),
+            TonalSpec::Posterization { levels: 5 },
+        ),
+        (
+            serde_json::json!({ "type": "binarization", "threshold": 128 }),
+            TonalSpec::Binarization { threshold: 128 },
+        ),
+        (serde_json::json!({ "type": "reverse-gradient" }), TonalSpec::ReverseGradient),
+    ];
+    // Grays around the threshold, primaries, black, white and mixed colors
+    let colors: [[u8; 4]; 10] = [
+        [0, 0, 0, 255],
+        [255, 255, 255, 255],
+        [127, 127, 127, 255],
+        [128, 128, 128, 255],
+        [255, 0, 0, 255],
+        [0, 255, 0, 255],
+        [0, 0, 255, 255],
+        [200, 120, 40, 255],
+        [40, 90, 210, 255],
+        [250, 233, 217, 255],
+    ];
+    let src: Vec<u8> = colors.concat();
+
+    let _dx12_guard = crate::lock_dx12_test();
+    let mut renderer = try_headless_renderer(64, 64);
+    for (i, (data, spec)) in cases.into_iter().enumerate() {
+        let expected = apply_tonal_rgba8(&src, colors.len(), 1, &spec);
+        let mut meta = LayerNodeMeta::new_raster("adj", "Adj");
+        meta.layer_type = LayerType::Adjustment;
+        meta.adjustment_data = Some(data.clone());
+
+        let mut cpu = src.clone();
+        let compiled = CompiledAdjustment::from_meta(&meta).expect("known kind");
+        compiled.apply_to_tile(&mut cpu, 1.0, BlendMode::Normal, None, None);
+        assert_eq!(cpu, expected, "CPU {data}");
+
+        let Some(renderer) = renderer.as_mut() else {
+            continue;
+        };
+        let mut doc = make_empty_doc(&format!("doc-correction-{i}"), 80, 8);
+        for meta in [meta, LayerNodeMeta::new_raster("base", "Base")] {
+            let grid = SparseLayerGrid::new(TileFormat::Color32Bit);
+            doc.layers.push(LayerNode { meta, grid });
+        }
+        for (x, color) in colors.iter().enumerate() {
+            fill_layer_rect(&mut doc, "base", RectI32::new(x as i32 * 8, 0, 8, 8), *color);
+        }
+        let (w, _, rgba) =
+            renderer.render_document_flattened(&doc, None, &FlattenOptions::default()).unwrap();
+        for (x, want) in expected.chunks_exact(4).enumerate() {
+            let got = pixel_at(&rgba, w, x as u32 * 8 + 4, 4);
+            assert!(
+                got.iter().zip(want).all(|(a, b)| a.abs_diff(*b) <= 2),
+                "GPU {data} on {:?}: {got:?}, expected {want:?}",
+                colors[x]
+            );
+        }
+    }
+}
+
+/// Corrections with hard steps give only their own colors, also on values between two 8-bit steps.
+#[test]
+fn test_stepped_corrections_have_no_colors_in_between() {
+    use crate::io::compositor_cpu::CompiledAdjustment;
+
+    for v in 0..=255u8 {
+        assert_eq!(crate::tools::filters::binarize_pixel([v; 3], v), [255; 3], "gray {v}");
+    }
+
+    let _dx12_guard = crate::lock_dx12_test();
+    let Some(mut renderer) = try_headless_renderer(64, 64) else {
+        return;
+    };
+    for data in [
+        serde_json::json!({ "type": "posterization", "levels": 2 }),
+        serde_json::json!({ "type": "binarization", "threshold": 128 }),
+        serde_json::json!({ "type": "binarization", "threshold": 74 }),
+    ] {
+        let mut adjustment = LayerNodeMeta::new_raster("adj", "Adj");
+        adjustment.layer_type = LayerType::Adjustment;
+        adjustment.adjustment_data = Some(data.clone());
+        let compiled = CompiledAdjustment::from_meta(&adjustment).unwrap();
+        let mut doc = make_empty_doc("doc-steps", 256, 24);
+        let mut half = LayerNodeMeta::new_raster("half", "Half");
+        half.opacity = 0.5;
+        for meta in [adjustment, half, LayerNodeMeta::new_raster("base", "Base")] {
+            let grid = SparseLayerGrid::new(TileFormat::Color32Bit);
+            doc.layers.push(LayerNode { meta, grid });
+        }
+        // All grays, colors just around the threshold, and grays under half transparent white
+        for x in 0..256 {
+            let v = x as u8;
+            fill_layer_rect(&mut doc, "base", RectI32::new(x, 0, 1, 8), [v, v, v, 255]);
+            let near = [v, v, v.saturating_sub(1), 255];
+            fill_layer_rect(&mut doc, "base", RectI32::new(x, 8, 1, 8), near);
+            fill_layer_rect(&mut doc, "base", RectI32::new(x, 16, 1, 8), [v, v, v, 255]);
+        }
+        fill_layer_rect(&mut doc, "half", RectI32::new(0, 16, 256, 8), [255; 4]);
+        let (w, _, rgba) =
+            renderer.render_document_flattened(&doc, None, &FlattenOptions::default()).unwrap();
+        for x in 0..256u32 {
+            let v = x as u8;
+            for (y, color) in [(4, [v, v, v, 255]), (12, [v, v, v.saturating_sub(1), 255])] {
+                let mut want = color;
+                compiled.apply_to_tile(&mut want, 1.0, BlendMode::Normal, None, None);
+                assert_eq!(pixel_at(&rgba, w, x, y), want, "{data} on {color:?}");
+            }
+            let mixed = pixel_at(&rgba, w, x, 20);
+            assert!(mixed[..3].iter().all(|c| [0, 255].contains(c)), "{data} at {x}: {mixed:?}");
+        }
+    }
+}
+
+#[test]
+fn test_correction_settings_are_kept_in_range() {
+    // Values from a file or a collaborator: missing, of the wrong type, far out of range
+    for data in [
+        serde_json::json!({ "type": "posterization" }),
+        serde_json::json!({ "type": "posterization", "levels": -5 }),
+        serde_json::json!({ "type": "posterization", "levels": 1e300 }),
+        serde_json::json!({ "type": "brightness-contrast", "brightness": "x", "contrast": 9999 }),
+        serde_json::json!({ "type": "hue-saturation", "hue": 1e300, "saturation": null }),
+        serde_json::json!({ "type": "binarization", "threshold": -1 }),
+    ] {
+        let mut meta = LayerNodeMeta::new_raster("adj", "Adj");
+        meta.adjustment_data = Some(data);
+        let compiled = crate::io::compositor_cpu::CompiledAdjustment::from_meta(&meta).unwrap();
+        let mut px = [10u8, 128, 240, 255];
+        compiled.apply_to_tile(&mut px, 1.0, BlendMode::Normal, None, None);
+        assert_eq!(px[3], 255);
+    }
+    assert!(parse_adjustment_data(&serde_json::json!({ "type": "unknown" })).is_none());
 }
 
 #[test]
@@ -2282,9 +2665,9 @@ fn test_wave2a_unit_cursor_tilt_extent_tree_cache_and_ants_throttle() {
     let mut tracker = LayerStackCacheTracker::new();
     let display = CompositorDisplayConfig::default();
     let cam = CameraState::default();
-    let _ = tracker.evaluate_cached(&doc, &display, 256, 256, 1.0, &cam);
-    let _ = tracker.evaluate_cached(&doc, &display, 256, 256, 1.0, &cam);
-    let _ = tracker.evaluate_cached(&doc, &display, 256, 256, 1.0, &cam);
+    let _ = tracker.evaluate_cached(&doc, &display, &Default::default(), 256, 256, 1.0, &cam);
+    let _ = tracker.evaluate_cached(&doc, &display, &Default::default(), 256, 256, 1.0, &cam);
+    let _ = tracker.evaluate_cached(&doc, &display, &Default::default(), 256, 256, 1.0, &cam);
     let (hits, misses) = tracker.tree_cache_stats();
     assert_eq!(misses, 1, "Unchanged topology must compile tree only once");
     assert_eq!(hits, 2, "Repeated unchanged frames must hit compiled tree cache");
@@ -4787,4 +5170,662 @@ fn test_8bit_compositor_targets_quantize_cleanly_and_halve_surface_vram() {
         }
     }
     renderer.tile_pool_mut().invalidate_document(&doc.id);
+}
+
+/// Layers of the folder tests, top to bottom. Every layer is 64x64 on a 300x300 page, spread over
+/// the edge between tiles.
+struct FolderCase {
+    doc: Document,
+}
+
+impl FolderCase {
+    fn new() -> Self {
+        Self { doc: make_empty_doc("doc-cpu-folders", 300, 300) }
+    }
+
+    fn add(mut self, meta: LayerNodeMeta, parent: Option<&str>) -> Self {
+        let grid = SparseLayerGrid::new(TileFormat::Color32Bit);
+        self.doc.layers.push(LayerNode { meta, grid });
+        self.doc.layers.last_mut().unwrap().meta.parent_id = parent.map(Into::into);
+        self
+    }
+
+    fn layer(self, id: &str, parent: Option<&str>, at: (i32, i32), color: [u8; 4], set: fn(&mut LayerNodeMeta)) -> Self {
+        let mut meta = LayerNodeMeta::new_raster(id, id);
+        set(&mut meta);
+        let mut case = self.add(meta, parent);
+        fill_layer_rect(&mut case.doc, id, RectI32::new(at.0, at.1, 64, 64), color);
+        case
+    }
+
+    fn folder(self, id: &str, parent: Option<&str>, set: fn(&mut LayerNodeMeta)) -> Self {
+        let mut meta = LayerNodeMeta::new_raster(id, id);
+        meta.layer_type = LayerType::Folder;
+        set(&mut meta);
+        self.add(meta, parent)
+    }
+
+    /// Hides everything right of x = 250.
+    fn masked(mut self, id: &str) -> Self {
+        let layer = self.doc.layers.iter_mut().find(|l| l.meta.id == id).unwrap();
+        let mask: Vec<u8> = (0..300 * 300).map(|i| if i % 300 < 250 { 255 } else { 0 }).collect();
+        layer.grid.write_mask8_rect(&mask, RectI32::new(0, 0, 300, 300), None).unwrap();
+        layer.grid.has_mask = true;
+        layer.meta.has_mask = true;
+        self
+    }
+}
+
+const RED: [u8; 4] = [255, 0, 0, 255];
+const GREEN: [u8; 4] = [0, 255, 0, 255];
+const BLUE: [u8; 4] = [0, 0, 255, 255];
+const GRAY: [u8; 4] = [128, 128, 128, 255];
+
+fn folder_cases() -> Vec<(&'static str, FolderCase)> {
+    let plain: fn(&mut LayerNodeMeta) = |_| {};
+    let base = |c: FolderCase| c.layer("bottom", None, (200, 200), GRAY, |_| {});
+    let children = |c: FolderCase| {
+        c.layer("a", Some("f"), (210, 210), RED, |_| {}).layer("b", Some("f"), (230, 230), GREEN, |_| {})
+    };
+    let invert = |m: &mut LayerNodeMeta| {
+        m.layer_type = LayerType::Adjustment;
+        m.adjustment_data = Some(serde_json::json!({
+            "type": "levels", "blackPoint": 0, "gamma": 1.0, "whitePoint": 255,
+            "outputMin": 255, "outputMax": 0, "channel": "rgb"
+        }));
+    };
+    vec![
+        ("plain folder", base(children(FolderCase::new().folder("f", None, plain)))),
+        ("pass through", base(FolderCase::new()
+            .folder("f", None, |m| m.blend_mode = BlendMode::PassThrough)
+            .layer("a", Some("f"), (210, 210), RED, |m| m.blend_mode = BlendMode::Multiply))),
+        ("blend inside an isolated folder", base(FolderCase::new()
+            .folder("f", None, plain)
+            .layer("a", Some("f"), (210, 210), RED, |m| m.blend_mode = BlendMode::Multiply))),
+        ("mask", base(children(FolderCase::new().folder("f", None, plain)).masked("f"))),
+        ("masked pass through", base(children(
+            FolderCase::new().folder("f", None, |m| m.blend_mode = BlendMode::PassThrough)).masked("f"))),
+        ("disabled mask", base(children(
+            FolderCase::new().folder("f", None, |m| m.mask_enabled = Some(false))).masked("f"))),
+        ("multiply", base(children(FolderCase::new().folder("f", None, |m| m.blend_mode = BlendMode::Multiply)))),
+        ("half opacity", base(children(FolderCase::new().folder("f", None, |m| m.opacity = 0.5)))),
+        ("hidden folder", base(children(FolderCase::new().folder("f", None, |m| m.visible = false)))),
+        ("clipped folder", base(children(FolderCase::new().folder("f", None, |m| m.clipped = Some(true))))),
+        ("layer clipped to a folder", base(children(FolderCase::new()
+            .layer("c", None, (190, 220), BLUE, |m| m.clipped = Some(true))
+            .folder("f", None, plain)))),
+        ("layer clipped to a pass through folder", base(children(FolderCase::new()
+            .layer("c", None, (190, 220), BLUE, |m| m.clipped = Some(true))
+            .folder("f", None, |m| m.blend_mode = BlendMode::PassThrough)))),
+        ("clipped to a multiply layer", base(FolderCase::new()
+            .layer("c", None, (190, 220), BLUE, |m| { m.clipped = Some(true); m.opacity = 0.5; })
+            .layer("a", None, (210, 210), RED, |m| m.blend_mode = BlendMode::Multiply))),
+        ("clipped to a translucent layer", base(FolderCase::new()
+            .layer("c", None, (190, 220), BLUE, |m| m.clipped = Some(true))
+            .layer("a", None, (210, 210), RED, |m| m.opacity = 0.5))),
+        ("clipped to a hidden layer", base(FolderCase::new()
+            .layer("c", None, (190, 220), BLUE, |m| m.clipped = Some(true))
+            .layer("a", None, (210, 210), RED, |m| m.visible = false))),
+        ("nested folders", base(FolderCase::new()
+            .folder("f", None, |m| { m.opacity = 0.5; m.blend_mode = BlendMode::Multiply; })
+            .layer("top", Some("f"), (180, 240), BLUE, |_| {})
+            .folder("g", Some("f"), |m| m.opacity = 0.5)
+            .layer("a", Some("g"), (210, 210), RED, |_| {})
+            .layer("b", Some("g"), (230, 230), GREEN, |_| {})).masked("g")),
+        ("correction layer", base(FolderCase::new().folder("x", None, invert).layer("a", None, (210, 210), RED, plain))),
+        ("correction layer in a folder", base(children(FolderCase::new()
+            .folder("f", None, plain).folder("x", Some("f"), invert)).masked("x"))),
+        ("clipped correction layer", base(FolderCase::new()
+            .folder("x", None, |m| m.clipped = Some(true))
+            .layer("a", None, (210, 210), RED, plain))),
+        ("empty layer clipped to a pass through folder", base(FolderCase::new()
+            .add(LayerNodeMeta { clipped: Some(true), ..LayerNodeMeta::new_raster("c", "c") }, None)
+            .folder("f", None, |m| m.blend_mode = BlendMode::PassThrough)
+            .layer("a", Some("f"), (210, 210), RED, |m| m.blend_mode = BlendMode::Multiply))),
+        ("empty layer clipped to a correction layer", base(FolderCase::new()
+            .add(LayerNodeMeta { clipped: Some(true), ..LayerNodeMeta::new_raster("c", "c") }, None)
+            .folder("x", None, invert))),
+        ("empty folder", base(FolderCase::new().folder("f", None, |m| m.blend_mode = BlendMode::Multiply))),
+    ]
+    .into_iter()
+    .map(|(name, mut case)| {
+        if name == "clipped correction layer" {
+            let x = case.doc.layers.iter_mut().find(|l| l.meta.id == "x").unwrap();
+            invert(&mut x.meta);
+        }
+        (name, case)
+    })
+    .collect()
+}
+
+fn assert_same_picture(name: &str, path: &str, gpu: &[u8], cpu: &[u8]) {
+    assert_eq!(gpu.len(), cpu.len(), "{name}, {path}");
+    for (i, (g, c)) in gpu.chunks_exact(4).zip(cpu.chunks_exact(4)).enumerate() {
+        // The color of a transparent pixel does not matter
+        let same = if g[3] == 0 { c[3] == 0 } else { g.iter().zip(c).all(|(a, b)| a.abs_diff(*b) <= 2) };
+        assert!(same, "{name}, {path}, pixel {},{}: GPU {g:?}, CPU {c:?}", i % 300, i / 300);
+    }
+}
+
+/// Folder masks, blend modes, opacity and clipping look the same in all CPU pictures and on the GPU.
+#[test]
+fn test_cpu_draws_folders_and_clipping_like_the_gpu() {
+    use crate::cpu::viewport::{CpuViewParams, CpuViewportRenderer, SampleQuality};
+    use crate::io::compositor_cpu::{composite_document_downscaled_rgba, composite_document_full_rgba};
+    let _dx12_guard = crate::lock_dx12_test();
+    let Some(mut renderer) = try_headless_renderer(300, 300) else {
+        return;
+    };
+    for (name, FolderCase { mut doc }) in folder_cases() {
+        doc.id = format!("doc-cpu-folders-{name}");
+        let (_, _, gpu) =
+            renderer.render_document_flattened(&doc, None, &FlattenOptions::default()).unwrap();
+        assert_same_picture(name, "full image", &gpu, &composite_document_full_rgba(&doc, None).unwrap());
+        let (w, _, preview) = composite_document_downscaled_rgba(&doc, 300, false, None).unwrap();
+        assert_eq!(w, 300);
+        assert_same_picture(name, "preview", &gpu, &preview);
+        let on_paper = FlattenOptions { fill_white_background: true, ..Default::default() };
+        let (_, _, gpu_on_paper) = renderer.render_document_flattened(&doc, None, &on_paper).unwrap();
+        let (_, _, preview) = composite_document_downscaled_rgba(&doc, 300, true, None).unwrap();
+        assert_same_picture(name, "preview on paper", &gpu_on_paper, &preview);
+
+        // The viewport shows the page on a white ground
+        let camera = CameraState { pan_x: 150.0, pan_y: 150.0, zoom: 1.0, ..Default::default() };
+        let params = CpuViewParams {
+            camera,
+            width_px: 300,
+            height_px: 300,
+            dpr: 1.0,
+            show_checkerboard: false,
+            matte_rgb: [0; 3],
+            quality: SampleQuality::Fast,
+        };
+        let mut view = CpuViewportRenderer::new();
+        view.render(Some(&doc), None, &params);
+        let shown: Vec<u8> =
+            view.canvas.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8, 255]).collect();
+        let on_white: Vec<u8> = gpu
+            .chunks_exact(4)
+            .flat_map(|p| {
+                let over = |c: u8| ((u32::from(c) * u32::from(p[3]) + 255 * (255 - u32::from(p[3])) + 127) / 255) as u8;
+                [over(p[0]), over(p[1]), over(p[2]), 255]
+            })
+            .collect();
+        assert_same_picture(name, "viewport", &on_white, &shown);
+    }
+}
+
+/// Rounding must not make the masks smaller than the preview.
+#[test]
+fn test_cpu_preview_of_long_pages_with_a_masked_correction_layer() {
+    for (w, h) in [(800, 12000), (12000, 800), (1000, 332), (333, 1000)] {
+        let mut doc = make_empty_doc("doc-cpu-long", w, h);
+        let mut meta = LayerNodeMeta::new_raster("x", "x");
+        meta.layer_type = LayerType::Adjustment;
+        meta.adjustment_data = Some(serde_json::json!({
+            "type": "levels", "blackPoint": 0, "gamma": 1.0, "whitePoint": 255,
+            "outputMin": 255, "outputMax": 0, "channel": "rgb"
+        }));
+        let mut grid = SparseLayerGrid::new(TileFormat::Color32Bit);
+        grid.has_mask = true;
+        grid.mask_default_value = 255;
+        doc.layers.push(LayerNode { meta, grid });
+        doc.layers.push(LayerNode {
+            meta: LayerNodeMeta::new_raster("a", "a"),
+            grid: SparseLayerGrid::new(TileFormat::Color32Bit),
+        });
+        fill_layer_rect(&mut doc, "a", RectI32::new(0, 0, w, h), RED);
+        let preview = crate::io::compositor_cpu::composite_document_downscaled_rgba(&doc, 320, true, None);
+        let (_, _, rgba) = preview.unwrap();
+        assert!(rgba.chunks_exact(4).all(|p| p == [0, 255, 255, 255]), "{w}x{h}");
+    }
+}
+
+/// Changing a folder redraws the cached tiles of the CPU viewport.
+#[test]
+fn test_cpu_viewport_redraws_after_folder_changes() {
+    use crate::cpu::viewport::{CpuViewParams, CpuViewportRenderer, SampleQuality};
+    let mut doc = FolderCase::new()
+        .folder("f", None, |_| {})
+        .layer("a", Some("f"), (210, 210), RED, |_| {})
+        .layer("bottom", None, (200, 200), GRAY, |_| {})
+        .masked("f")
+        .doc;
+    for zoom in [1.0, 0.25] {
+        let camera = CameraState { pan_x: 150.0, pan_y: 150.0, zoom, ..Default::default() };
+        let params = CpuViewParams {
+            camera,
+            width_px: 300,
+            height_px: 300,
+            dpr: 1.0,
+            show_checkerboard: false,
+            matte_rgb: [0; 3],
+            quality: SampleQuality::Fast,
+        };
+        let mut view = CpuViewportRenderer::new();
+        view.render(Some(&doc), None, &params);
+        let changes: [fn(&mut LayerNodeMeta); 5] = [
+            |m| m.opacity = 0.5,
+            |m| m.blend_mode = BlendMode::Multiply,
+            |m| m.mask_enabled = Some(false),
+            |m| m.clipped = Some(true),
+            |m| *m = LayerNodeMeta { layer_type: LayerType::Folder, has_mask: true, ..LayerNodeMeta::new_raster("f", "f") },
+        ];
+        for (i, change) in changes.iter().enumerate() {
+            let before = view.canvas.clone();
+            assert_eq!(view.render(Some(&doc), None, &params).rebuilt_flat_tiles, 0);
+            change(&mut doc.layers[0].meta);
+            view.render(Some(&doc), None, &params);
+            assert!(before != view.canvas, "change {i} at zoom {zoom}");
+            let mut fresh = CpuViewportRenderer::new();
+            fresh.render(Some(&doc), None, &params);
+            assert!(fresh.canvas == view.canvas, "change {i} at zoom {zoom}");
+        }
+        // The mask of the folder itself
+        let before = view.canvas.clone();
+        doc.layers[0].grid.write_mask8_rect(&[0; 400], RectI32::new(210, 210, 20, 20), None).unwrap();
+        view.render(Some(&doc), None, &params);
+        assert!(before != view.canvas, "mask at zoom {zoom}");
+        doc = FolderCase { doc }.masked("f").doc;
+    }
+}
+
+/// Frames of a 2D camera (`FlattenOptions::view`)
+mod camera_picture {
+    use super::*;
+    use crate::compositor::FlattenView;
+    use crate::io::camera_view::sample_view_rgba;
+
+    const RED: [u8; 4] = [255, 0, 0, 255];
+    const BLUE: [u8; 4] = [0, 0, 255, 255];
+
+    /// Red with a blue top left quarter
+    fn quarter_doc(w: u32, h: u32) -> Document {
+        let mut doc = make_empty_doc("doc-camera", w, h);
+        doc.layers.push(LayerNode {
+            meta: LayerNodeMeta::new_raster("art", "Art"),
+            grid: SparseLayerGrid::new(TileFormat::Color32Bit),
+        });
+        fill_layer_rect(&mut doc, "art", RectI32::new(0, 0, w, h), RED);
+        fill_layer_rect(&mut doc, "art", RectI32::new(0, 0, w / 2, h / 2), BLUE);
+        doc
+    }
+
+    fn view(width: u32, height: u32, zoom: f32, rotation: f32) -> FlattenView {
+        let (pan_x, pan_y) = (width as f32 / 2.0, height as f32 / 2.0);
+        let camera = CameraState { pan_x, pan_y, zoom, rotation, ..Default::default() };
+        FlattenView { width, height, camera }
+    }
+
+    #[test]
+    fn shows_what_the_camera_sees() {
+        let _dx12_guard = crate::lock_dx12_test();
+        let Some(mut renderer) = try_headless_renderer(64, 64) else {
+            return;
+        };
+        let doc = quarter_doc(200, 100);
+        let mut shot = |view: FlattenView, fill_white_background: bool| {
+            let options = FlattenOptions {
+                view: Some(view),
+                fill_white_background,
+                // Only for pictures of the whole canvas
+                max_dim: Some(10),
+                ..Default::default()
+            };
+            let (w, h, rgba) = renderer.render_document_flattened(&doc, None, &options).unwrap();
+            assert_eq!((w, h), (view.width, view.height));
+            rgba
+        };
+
+        // The whole canvas is exactly the usual picture
+        let whole = shot(view(200, 100, 1.0, 0.0), false);
+        for (x, y, color) in [(0, 0, BLUE), (99, 49, BLUE), (100, 49, RED), (99, 50, RED), (199, 99, RED)] {
+            assert_eq!(pixel_at(&whole, 200, x, y), color, "{x},{y}");
+        }
+
+        // Turned clockwise by a quarter: the top left quarter is now at the top right
+        let turned = shot(view(100, 200, 1.0, 90.0), false);
+        assert_eq!(pixel_at(&turned, 100, 75, 50), BLUE);
+        assert_eq!(pixel_at(&turned, 100, 25, 50), RED);
+        assert_eq!(pixel_at(&turned, 100, 75, 150), RED);
+
+        // Zoomed out: nothing next to the canvas, or white
+        let small = view(200, 100, 0.5, 0.0);
+        let far = shot(small, false);
+        assert_eq!(pixel_at(&far, 200, 49, 50), [0; 4]);
+        assert_eq!(pixel_at(&far, 200, 75, 40), BLUE);
+        assert_eq!(pixel_at(&shot(small, true), 200, 40, 50), [255; 4]);
+
+        // Zoomed in
+        let near = shot(view(200, 100, 4.0, 0.0), false);
+        assert_eq!(pixel_at(&near, 200, 90, 40), BLUE);
+        assert_eq!(pixel_at(&near, 200, 110, 40), RED);
+
+        assert!(renderer
+            .render_document_flattened(
+                &doc,
+                None,
+                &FlattenOptions { view: Some(view(0, 100, 1.0, 0.0)), ..Default::default() },
+            )
+            .is_err());
+    }
+
+    /// Paint that reaches past the canvas is not part of the picture.
+    #[test]
+    fn cuts_the_picture_at_the_canvas_edge() {
+        let _dx12_guard = crate::lock_dx12_test();
+        let Some(mut renderer) = try_headless_renderer(64, 64) else {
+            return;
+        };
+        let mut doc = quarter_doc(100, 100);
+        let paint = vec![255u8; 300 * 300 * 4];
+        doc.layers[0]
+            .grid
+            .write_rgba8_rect(&paint, RectI32::new(-100, -100, 300, 300), 0, None)
+            .unwrap();
+        for rotation in [0.0, 30.0] {
+            let options = FlattenOptions {
+                view: Some(view(300, 300, 1.0, rotation)),
+                ..Default::default()
+            };
+            let (w, _, rgba) = renderer.render_document_flattened(&doc, None, &options).unwrap();
+            assert_eq!(pixel_at(&rgba, w, 150, 150)[3], 255);
+            assert_eq!(pixel_at(&rgba, w, 60, 150)[3], 0);
+            let covered = rgba.chunks_exact(4).map(|p| f64::from(p[3])).sum::<f64>() / 255.0;
+            assert!((covered - 10_000.0).abs() < 60.0, "{rotation}°: {covered} px");
+        }
+    }
+
+    /// Large pictures are put together from several parts.
+    #[test]
+    fn has_no_seams_and_matches_the_cpu_version() {
+        let _dx12_guard = crate::lock_dx12_test();
+        let Some(mut renderer) = try_headless_renderer(64, 64) else {
+            return;
+        };
+        let doc = quarter_doc(1200, 600);
+        let canvas = crate::io::compositor_cpu::composite_document_full_rgba(&doc, None).unwrap();
+        for (zoom, rotation) in [(2.0, 17.0), (1.0, -45.0), (0.6, 200.0)] {
+            let mut view = view(2400, 900, zoom, rotation);
+            view.camera.pan_x += 33.3;
+            let options = FlattenOptions { view: Some(view), ..Default::default() };
+            let (_, _, gpu) = renderer.render_document_flattened(&doc, None, &options).unwrap();
+            let cpu = sample_view_rgba(&canvas, 1200, 600, &view, false);
+            let differing = gpu
+                .chunks_exact(4)
+                .zip(cpu.chunks_exact(4))
+                .filter(|(a, b)| a[3].abs_diff(b[3]) > 60 || (b[3] == 255 && a[0].abs_diff(b[0]) > 60))
+                .count();
+            // Only edges are smoothed a little differently
+            assert!(differing < 2_500, "zoom {zoom}, {rotation}°: {differing} px differ");
+        }
+    }
+}
+
+/// Layers moved by an animation (`layer_poses`)
+mod posed_layers {
+    use super::*;
+    use crate::camera::viewport_css_to_doc;
+    use crate::compositor::layer_pose::LayerPlacements;
+    use crate::compositor::{FlattenView, LayerPose};
+
+    fn pose(x: f64, y: f64, scale: f64, rotation: f64) -> LayerPose {
+        LayerPose { x, y, scale, rotation, pivot_x: 210.0, pivot_y: 190.0 }
+    }
+
+
+    /// Moving every layer looks the same as moving the camera, with masks, clipping and folders.
+    #[test]
+    fn look_like_the_canvas_seen_by_another_camera() {
+        let _dx12_guard = crate::lock_dx12_test();
+        let Some(mut renderer) = try_headless_renderer(300, 300) else {
+            return;
+        };
+        for (name, FolderCase { mut doc }) in folder_cases() {
+            doc.id = format!("doc-posed-{name}");
+            for pose in [
+                pose(-60.0, 25.0, 1.0, 0.0),
+                pose(-20.5, 0.0, 1.0, 0.0),
+                pose(-40.0, -30.0, 1.6, 35.0),
+                pose(0.0, 0.0, 0.4, -120.0),
+            ] {
+                let roots = doc.layers.iter().filter(|l| l.meta.parent_id.is_none());
+                // What is clipped to another layer moves with it already
+                let layer_poses: HashMap<String, LayerPose> = roots
+                    .filter(|l| !l.meta.clipped.unwrap_or(false))
+                    .map(|l| (l.meta.id.clone(), pose))
+                    .collect();
+                let placements = LayerPlacements::resolve(&doc.layers, &layer_poses);
+                assert_eq!(placements.iter().count(), doc.layers.len(), "{name}");
+
+                let whole = CameraState { pan_x: 150.0, pan_y: 150.0, ..Default::default() };
+                let camera = placements.get(0).unwrap().camera(&whole, doc.dimensions);
+                let view = Some(FlattenView { width: 300, height: 300, camera });
+                let seen = FlattenOptions { view, ..Default::default() };
+                let (_, _, expected) = renderer.render_document_flattened(&doc, None, &seen).unwrap();
+                let posed = FlattenOptions { layer_poses, ..Default::default() };
+                let (_, _, actual) = renderer.render_document_flattened(&doc, None, &posed).unwrap();
+                assert!(expected.iter().any(|&v| v > 0), "{name}, {pose:?}: nothing to see");
+                for (i, (a, b)) in expected.chunks_exact(4).zip(actual.chunks_exact(4)).enumerate() {
+                    // Only the camera smooths the edge of the canvas itself
+                    let (x, y) = ((i % 300) as f32 + 0.5, (i / 300) as f32 + 0.5);
+                    let (x, y) = viewport_css_to_doc(x, y, 300.0, 300.0, &camera);
+                    let to_edge = x.min(y).min(300.0 - x).min(300.0 - y).abs() * camera.zoom;
+                    let is_same = a.iter().zip(b).all(|(a, b)| a.abs_diff(*b) <= 3);
+                    assert!(is_same || to_edge < 1.0, "{name}, {pose:?} at {i}: {a:?}, {b:?}");
+                }
+            }
+        }
+    }
+
+    fn walk_doc() -> Document {
+        let mut doc = make_empty_doc("doc-walk", 256, 256);
+        let mut add = |id: &str, parent: Option<&str>, layer_type: LayerType| {
+            let mut meta = LayerNodeMeta::new_raster(id, id);
+            meta.layer_type = layer_type;
+            meta.parent_id = parent.map(str::to_string);
+            doc.layers.push(LayerNode { meta, grid: SparseLayerGrid::new(TileFormat::Color32Bit) });
+        };
+        add("figure", None, LayerType::Folder);
+        add("cel-2", Some("figure"), LayerType::Raster);
+        add("cel-1", Some("figure"), LayerType::Raster);
+        add("layer-bg-walk", None, LayerType::Raster);
+        fill_layer_rect(&mut doc, "cel-1", RectI32::new(20, 20, 40, 40), [255, 0, 0, 255]);
+        fill_layer_rect(&mut doc, "cel-2", RectI32::new(20, 80, 40, 40), [0, 0, 255, 255]);
+        fill_layer_rect(&mut doc, "layer-bg-walk", RectI32::new(0, 0, 256, 256), [255, 255, 255, 255]);
+        doc
+    }
+
+    /// The canvas follows every change of a pose, whatever layer is active.
+    #[test]
+    fn are_redrawn_on_the_canvas_when_they_move() {
+        const RED: [u8; 4] = [255, 0, 0, 255];
+        const WHITE: [u8; 4] = [255; 4];
+        let _dx12_guard = crate::lock_dx12_test();
+        let Some(mut renderer) = try_headless_renderer(256, 256) else {
+            return;
+        };
+        let mut doc = walk_doc();
+        let vp = ViewportRect { x_px: 0, y_px: 0, width_px: 256, height_px: 256, dpr: 1.0 };
+        let cam = CameraState { pan_x: 128.0, pan_y: 128.0, ..Default::default() };
+        for active in ["layer-bg-walk", "cel-1", "cel-2"] {
+            doc.active_layer_id = Some(active.into());
+            for layer_stack_caching in [true, false] {
+                let mut display = CompositorDisplayConfig {
+                    show_checkerboard: false,
+                    layer_stack_caching,
+                    cel_visibility_overrides: HashMap::from([("cel-2".into(), false)]),
+                    onion_skin_frames: vec![OnionSkinFrame {
+                        layer_id: "cel-2".into(),
+                        tint: [0.0, 0.8, 0.9],
+                        opacity: 0.6,
+                    }],
+                    ..Default::default()
+                };
+                for x in [0.0, 100.0, 150.0, 0.0] {
+                    display.layer_poses.insert("figure".into(), pose(x, 0.0, 1.0, 0.0));
+                    renderer.render_document_frame(
+                        &doc, None, &display, &vp, &cam, &[], false, false,
+                        &CursorConfig::default(), None, true,
+                    );
+                    let (w, _, rgba) = renderer.readback_headless_rgba8().unwrap();
+                    let context = format!("{active}, caching {layer_stack_caching}, x {x}");
+                    for column in [0.0, 100.0, 150.0] {
+                        let at = |y: u32| pixel_at(&rgba, w, 40 + column as u32, y);
+                        let is_here = column == x;
+                        assert_eq!(at(40), if is_here { RED } else { WHITE }, "{context}, at {column}");
+                        // The onion skin of the other drawing moves along
+                        assert_eq!(at(100) != WHITE, is_here, "{context}, onion at {column}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Every masked layer of a 4420x3595 px page keeps its own tiles on the zoomed-out canvas and in
+/// the Navigator thumbnail. One such mask already has more tiles than a 256 MB cache holds.
+#[test]
+fn test_large_masked_page_on_canvas_and_in_navigator() {
+    let _dx12_guard = crate::lock_dx12_test();
+    const W: u32 = 4420;
+    const H: u32 = 3595;
+    let owner = |x: u32, y: u32| (x / 256 + y / 256) % 3;
+    let color = |i: u32| [30 + i as u8 * 90, 200 - i as u8 * 70, 90];
+    let tile_corner = |x: u32, y: u32| (x % 256, y % 256) == (0, 0);
+    let pixels = || (0..W * H).map(|n| (n % W, n / W));
+
+    let mut doc = make_empty_doc("doc-large-masked", W, H);
+    let page = RectI32::new(0, 0, W, H);
+    for i in 0..3 {
+        let [r, g, b] = color(i);
+        // The corner pixels keep tiles from being stored as one uniform color
+        let art: Vec<u8> = pixels()
+            .flat_map(|(x, y)| if tile_corner(x, y) { [0, 0, 0, 255] } else { [r, g, b, 255] })
+            .collect();
+        let mask: Vec<u8> = pixels()
+            .map(|(x, y)| if (owner(x, y) == i) != tile_corner(x, y) { 255 } else { 0 })
+            .collect();
+        let mut meta = LayerNodeMeta::new_raster(format!("art{i}"), "Art");
+        meta.has_mask = true;
+        meta.mask_enabled = Some(true);
+        let mut grid = SparseLayerGrid::new(TileFormat::Color32Bit);
+        grid.write_rgba8_rect(&art, page, 128, None).unwrap();
+        grid.init_mask(0);
+        grid.write_mask8_rect(&mask, page, None).unwrap();
+        doc.layers.push(LayerNode { meta, grid });
+    }
+
+    // `offset` is the page's top left corner in the picture, in pixels
+    let check = |(w, h, rgba): (u32, u32, Vec<u8>), scale: f32, offset: f32, view: &str| {
+        let mut checked = 0;
+        for (tx, ty) in (0..H / 256).flat_map(|ty| (0..W / 256).map(move |tx| (tx, ty))) {
+            let (x, y) = (tx * 256 + 128, ty * 256 + 128);
+            let px = (x as f32 * scale + offset) as i32;
+            let py = (y as f32 * scale + offset) as i32;
+            if px < 0 || py < 0 || px >= w as i32 || py >= h as i32 {
+                continue;
+            }
+            let got = pixel_at(&rgba, w, px as u32, py as u32);
+            let want = color(owner(x, y));
+            assert!((0..3).all(|c| got[c].abs_diff(want[c]) <= 2), "{view}, tile ({tx}, {ty}): {got:?} for {want:?}");
+            checked += 1;
+        }
+        assert!(checked > 100, "{view}: only {checked} tiles in view");
+    };
+
+    let target = SurfaceTarget::Headless { width: 1414, height: 1150 };
+    let Ok(mut r) = GpuRenderer::new_with_vram(target, 1414, 1150, 256 << 20) else { return };
+    let options = FlattenOptions { max_dim: Some(256), ..Default::default() };
+    let thumbnail = r.render_document_flattened(&doc, None, &options).unwrap();
+    check(thumbnail, 256.0 / W as f32, 0.0, "navigator");
+
+    let display = CompositorDisplayConfig { show_checkerboard: false, ..Default::default() };
+    for (dpr, zoom, pan) in [(1.0, 0.32, 0.0), (1.0, 0.32, -90.0), (1.0, 0.497, 0.0), (2.0, 0.32, 0.0)] {
+        let size = |doc_px: u32| (doc_px as f32 * zoom * dpr) as u32;
+        let (width_px, height_px) = (size(W), size(H));
+        r.resize_surface(width_px, height_px);
+        let vp = ViewportRect { x_px: 0, y_px: 0, width_px, height_px, dpr };
+        let cam = CameraState {
+            pan_x: W as f32 * zoom * 0.5 + pan,
+            pan_y: H as f32 * zoom * 0.5 + pan,
+            zoom,
+            ..Default::default()
+        };
+        r.render_document_frame(&doc, None, &display, &vp, &cam, &[], false, false, &CursorConfig::default(), None, true);
+        let view = format!("canvas, dpr {dpr}, zoom {zoom}, pan {pan}");
+        check(r.readback_headless_rgba8().unwrap(), zoom * dpr, pan * dpr, &view);
+    }
+}
+
+#[test]
+fn test_engine_flattens_a_page_that_is_not_open_and_frees_its_tiles() {
+    let _dx12_guard = crate::lock_dx12_test();
+    let (handle, _producers) = match EngineHandle::spawn(
+        SurfaceTarget::Headless { width: 160, height: 160 },
+        EngineConfig { doc_width: 160, doc_height: 160, ..Default::default() },
+    ) {
+        Ok(pair) => pair,
+        Err(e) => {
+            eprintln!("Skipping page flatten test (no adapter available): {e}");
+            return;
+        }
+    };
+
+    let mut page = make_empty_doc("page", 160, 160);
+    let mut folder = LayerNodeMeta::new_folder("panel", "Panel");
+    folder.layer_type = LayerType::FrameFolder;
+    folder.blend_mode = BlendMode::Normal;
+    folder.comic_frames = Some(vec![ComicFrame {
+        id: "frame".into(),
+        layer_id: "panel".into(),
+        polygon: vec![
+            Point2D { x: 40.0, y: 40.0 },
+            Point2D { x: 120.0, y: 40.0 },
+            Point2D { x: 120.0, y: 120.0 },
+            Point2D { x: 40.0, y: 120.0 },
+        ],
+        border_width: 6.0,
+        gutter_vertical: 0.0,
+        gutter_horizontal: 0.0,
+        clip_children: true,
+        fill_background: None,
+        fill_color: None,
+        stroke_color: Some("#000000".into()),
+    }]);
+    let mut art = LayerNodeMeta::new_raster("art", "Art");
+    art.parent_id = Some("panel".into());
+    for meta in [folder, art] {
+        page.layers.push(LayerNode { meta, grid: SparseLayerGrid::new(TileFormat::Color32Bit) });
+    }
+    fill_layer_rect(&mut page, "art", RectI32::new(0, 0, 160, 160), [0, 128, 255, 255]);
+    let page = std::sync::Arc::new(page);
+
+    let open_documents = handle.documents().read().active_document().map(|d| d.id.clone());
+    let mut slots = Vec::new();
+    for _ in 0..3 {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        handle.send_command(EngineCommand::RenderSnapshotFlattened {
+            doc: page.clone(),
+            options: FlattenOptions {
+                region: Some(RectI32::new(20, 20, 100, 80)),
+                fill_white_background: true,
+                ..Default::default()
+            },
+            reply: tx,
+        });
+        let (w, h, rgba) = rx
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("reply")
+            .expect("page flatten");
+        slots.push(handle.gpu_pool_stats().slots_used);
+        assert_eq!((w, h), (100, 80));
+        assert_eq!(pixel_at(&rgba, w, 5, 5), [255; 4], "clipped outside the panel");
+        assert_eq!(pixel_at(&rgba, w, 60, 50), [0, 128, 255, 255], "art inside the panel");
+        let border = pixel_at(&rgba, w, 20, 50);
+        assert!(border[0] < 15 && border[2] < 15, "panel border: {border:?}");
+    }
+    assert_eq!(slots, [0; 3], "tiles of the page are freed");
+    assert_eq!(handle.documents().read().active_document().map(|d| d.id.clone()), open_documents);
+    handle.shutdown();
 }

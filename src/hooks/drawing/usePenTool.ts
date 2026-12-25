@@ -213,7 +213,8 @@ export function usePenTool({
         activeLayerId,
         toNativeVectorStrokes(updatedStrokes),
         true,
-        docId
+        docId,
+        { before: prevStrokes, after: updatedStrokes }
       )
         .then(() => updateLayerThumbnail(activeLayerId, true))
         .catch(() => {});

@@ -3,6 +3,7 @@ export type { StoreApi, UseBoundStore, StoreListener, StateUpdater, EqualityFn }
 
 export {
   useToolStore,
+  selectActiveSubToolPresetId,
   toolStoreActions,
   hydrateMissingBrushImages,
   hydrateStartupActiveBrush,
@@ -49,6 +50,9 @@ export type {
 
 export { useWorkspaceStore, workspaceStoreActions } from './useWorkspaceStore';
 export type { WorkspaceStoreState } from './useWorkspaceStore';
+
+export { useAnimationCameraStore } from './useAnimationCameraStore';
+export { selectLayerMotion, useLayerMotionStore } from './useLayerMotionStore';
 
 export { useSubToolGroupStore, subToolGroupStoreActions } from './useSubToolGroupStore';
 export type { SubToolGroupStoreState } from './useSubToolGroupStore';

@@ -3,12 +3,14 @@ import type {
   ComicProject,
   NumberStamp,
   PageNumbers,
+  PageSide,
   PrintGuides,
   ProjectLayout,
-  ProjectPageSpec,
+  ProjectPage,
 } from '../types/project';
 import { mmToPixels } from './frameEngine';
 import { buildCanvasFontString } from './mangaTextEngine';
+import { arrangePages } from './projectLayout';
 import { TEXT_FONT_PRESETS } from './textSettings';
 
 // Same limits as in src-tauri/src/project.rs.
@@ -32,8 +34,6 @@ export const DEFAULT_PAGE_NUMBERS: PageNumbers = {
 
 /** Font size the digits are measured at. */
 const MEASURE_PX = 100;
-/** Width in project pages from which a page counts as a spread. */
-const SPREAD_MIN_PAGES = 1.5;
 /** Outline width in digit heights. */
 const OUTLINE_RATIO = 0.15;
 
@@ -49,21 +49,36 @@ interface PageSize {
   dpi?: number;
 }
 
-/** Text of the page at `index` (from 0), or null when it shows no number. */
-export function pageNumberText(numbers: PageNumbers | null, index: number): string | null {
-  if (!numbers?.enabled || index < 0 || index + 1 < numbers.firstPage) return null;
-  return String(numbers.start + index);
+/** A number to draw on a page. */
+export interface PageMark extends Pick<NumberStamp, 'align' | 'half'> {
+  text: string;
 }
 
-/** Pages alternate sides in the bound book, also while they are viewed as single pages. */
-export function numberAlign(
-  { place }: PageNumbers,
-  layout: ProjectLayout,
-  index: number
-): NumberStamp['align'] {
-  if (place === 'center') return 'center';
-  const isLeftPage = (layout.startSide === 'left') === (index % 2 === 0);
-  return isLeftPage === (place === 'outer') ? 'left' : 'right';
+/**
+ * The numbers of each page, in page order: none, one, or two on a spread. Pages alternate sides in
+ * the bound book, also while they are viewed as single pages.
+ */
+export function getPageMarks(
+  numbers: PageNumbers | null | undefined,
+  pages: readonly ProjectPage[],
+  layout: ProjectLayout
+): PageMark[][] {
+  if (!numbers?.enabled) return pages.map(() => []);
+  const rightPages = new Set(
+    arrangePages(pages, { ...layout, facing: true }).map((row) => row.right?.index)
+  );
+  const spreadSides: PageSide[] = layout.binding === 'left' ? ['left', 'right'] : ['right', 'left'];
+  let position = 0;
+  return pages.map(({ spread }, index) => {
+    const sides = spread ? spreadSides : [rightPages.has(index) ? 'right' : 'left'] as const;
+    return sides.flatMap((side): PageMark[] => {
+      const text = String(numbers.start + position);
+      if (++position < numbers.firstPage) return [];
+      const isOuterLeft = (side === 'left') === (numbers.place === 'outer');
+      const align = numbers.place === 'center' ? 'center' : isOuterLeft ? 'left' : 'right';
+      return [{ text, align, half: spread ? side : null }];
+    });
+  });
 }
 
 /** Draws a number with digits of the chosen height. Returns null without canvas support. */
@@ -113,40 +128,23 @@ export function renderNumberImage(
 }
 
 /**
- * Print guides for a page of this size. A spread in one file is about twice as wide as a page: its
- * margins at the outer edges stay the same. `guides_for` in src-tauri/src/project.rs does the same.
- */
-export function guidesForPage(
-  { guides, width, dpi }: Pick<ProjectPageSpec, 'guides' | 'width' | 'dpi'>,
-  page: Pick<PageSize, 'width' | 'dpi'>
-): PrintGuides | null {
-  if (!guides) return null;
-  const pageMm = (width * 25.4) / dpi;
-  const widthMm = (page.width * 25.4) / (page.dpi ?? 300);
-  if (widthMm <= SPREAD_MIN_PAGES * pageMm) return guides;
-  const extra = widthMm - pageMm;
-  return {
-    ...guides,
-    trimWidthMm: guides.trimWidthMm + extra,
-    innerWidthMm: guides.innerWidthMm + extra,
-  };
-}
-
-/**
  * Top left corner of the number image on the page. Distances count from the trim edge, or from
  * the paper edge without guides. `draw_stamp` in src-tauri/src/project_export.rs does the same.
  */
 export function placeNumber(
   numbers: PageNumbers,
-  align: NumberStamp['align'],
+  { align, half }: Pick<PageMark, 'align' | 'half'>,
   page: PageSize,
   guides: PrintGuides | null,
   image: Pick<NumberImage, 'width' | 'height'>
 ): { x: number; y: number } {
   const px = (mm: number) => mmToPixels(mm, page.dpi ?? 300);
-  const trimWidth = guides ? Math.min(px(guides.trimWidthMm), page.width) : page.width;
+  // A half of a spread is a page of its own.
+  const width = half ? page.width / 2 : page.width;
+  const start = half === 'right' ? width : 0;
+  const trimWidth = guides ? Math.min(px(guides.trimWidthMm), width) : width;
   const trimHeight = guides ? Math.min(px(guides.trimHeightMm), page.height) : page.height;
-  const left = (page.width - trimWidth) / 2;
+  const left = start + (width - trimWidth) / 2;
   const top = (page.height - trimHeight) / 2;
   const marginX = px(numbers.marginXMm);
   const marginY = px(numbers.marginYMm);
@@ -155,7 +153,7 @@ export function placeNumber(
       align === 'left'
         ? left + marginX
         : align === 'center'
-          ? (page.width - image.width) / 2
+          ? start + (width - image.width) / 2
           : left + trimWidth - marginX - image.width,
     y: numbers.edge === 'top' ? top + marginY : top + trimHeight - marginY - image.height,
   };
@@ -166,20 +164,23 @@ export function createNumberStamps(project: ComicProject, ids: readonly string[]
   const { pageNumbers: numbers, layout, page } = project;
   if (!numbers) return [];
   const wanted = new Set(ids);
+  const marks = getPageMarks(numbers, project.pages, layout);
   return project.pages.flatMap(({ id }, index) => {
-    const text = wanted.has(id) ? pageNumberText(numbers, index) : null;
-    if (text === null) return [];
-    const image = renderNumberImage(text, numbers, page.dpi);
-    if (!image) throw new Error(t('The page numbers could not be drawn.'));
-    const binary = atob(image.url.slice(image.url.indexOf(',') + 1));
-    return {
-      id,
-      png: Array.from(binary, (c) => c.charCodeAt(0)),
-      dpi: page.dpi,
-      align: numberAlign(numbers, layout, index),
-      edge: numbers.edge,
-      marginXMm: numbers.marginXMm,
-      marginYMm: numbers.marginYMm,
-    };
+    if (!wanted.has(id)) return [];
+    return marks[index].map(({ text, align, half }) => {
+      const image = renderNumberImage(text, numbers, page.dpi);
+      if (!image) throw new Error(t('The page numbers could not be drawn.'));
+      const binary = atob(image.url.slice(image.url.indexOf(',') + 1));
+      return {
+        id,
+        png: Array.from(binary, (c) => c.charCodeAt(0)),
+        dpi: page.dpi,
+        half,
+        align,
+        edge: numbers.edge,
+        marginXMm: numbers.marginXMm,
+        marginYMm: numbers.marginYMm,
+      };
+    });
   });
 }

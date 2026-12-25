@@ -1,9 +1,11 @@
 import React, { useRef, useEffect, useCallback } from 'react';
 import {
+  AnimationTimeline,
   CanvasColorMode,
   CanvasDimensions,
   CanvasSelection,
   CanvasTextureSettings,
+  DocumentStateDelta,
   DocumentTab,
   LayerItem,
   LoadedDocument,
@@ -29,7 +31,13 @@ import {
   saveRecentDocument,
 } from '../utils/recentDocumentsManager';
 import { enforceColorMode } from '../utils/colorUtils';
-import { importBrushFile, isSupportedBrushFileName } from '../utils/inkbBrushFormat';
+import {
+  describeBrushPackImport,
+  importBrushFile,
+  importBrushPack,
+  isBrushPackFileName,
+  isSupportedBrushFileName,
+} from '../utils/inkbBrushFormat';
 import { documentStore } from '../utils/documentStore';
 import {
   computeRecommendedSettings,
@@ -54,9 +62,10 @@ import {
   useToolStore,
   useUiStore,
 } from '../stores';
-import { useProjectStore } from '../stores/useProjectStore';
+import { findPageIndexOfDocument, useProjectStore } from '../stores/useProjectStore';
 import { PushHistoryStepFn } from '../hooks/drawing';
 import {
+  CanvasResizeGeometry,
   CanvasResizeResult,
   transformPerspectiveRulerForResize,
   transformStraightRulerForResize,
@@ -82,8 +91,11 @@ import {
   takePendingOpenFiles,
 } from '../utils/osFileOpen';
 import { extractFilenameFromPath, getExtensionLower } from '../utils/fileDropImport';
+import { transformCameraForResize } from '../utils/animationCamera';
+import { transformMotionsForResize } from '../utils/layerMotion';
 import {
   isDisabledAnimationTimelineMarker,
+  parkLoadedAnimationTimeline,
   recoverAnimationTimelineFromCelLayers,
   sanitizeLoadedAnimationTimeline,
 } from '../utils/animationEngine';
@@ -116,6 +128,7 @@ import {
   vramBudgetMbFromPreset,
 } from '../utils/nativeEngineBridge';
 import { t } from '../i18n';
+import { localizeCspImportWarning } from '../utils/cspImportWarnings';
 import { guardCollabEdit } from '../utils/collabEditGuard';
 
 function hasMeaningfulLayerEdit(prev: LayerItem[], next: LayerItem[]): boolean {
@@ -153,6 +166,8 @@ function hasMeaningfulLayerEdit(prev: LayerItem[], next: LayerItem[]): boolean {
       a.toneTextureMix !== b.toneTextureMix ||
       a.toneTextureInvert !== b.toneTextureInvert ||
       a.toneReflectOpacity !== b.toneReflectOpacity ||
+      a.toneWhite !== b.toneWhite ||
+      a.tonePosterize !== b.tonePosterize ||
       a.layerColorEnabled !== b.layerColorEnabled ||
       a.layerColor !== b.layerColor ||
       a.expressionColor !== b.expressionColor ||
@@ -258,6 +273,7 @@ const OPEN_FILE_DIALOG_FILTERS = [
       'svg',
       'inkb',
       'sut',
+      'sutg',
       'cls',
       'sora',
       'inkproj',
@@ -269,7 +285,7 @@ const OPEN_FILE_DIALOG_FILTERS = [
   { name: 'Photoshop Document', extensions: ['psd', 'psb'] },
   { name: 'Clip Studio Paint', extensions: ['clip', 'csp', 'lip', 'cmc'] },
   { name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif', 'svg'] },
-  { name: 'Brushes & Color Sets', extensions: ['inkb', 'sut', 'cls'] },
+  { name: 'Brushes & Color Sets', extensions: ['inkb', 'sut', 'sutg', 'cls'] },
 ];
 
 function resolveRecentFallbackMatch(
@@ -326,6 +342,7 @@ const OPEN_FILE_PICKER_TYPES = [
         '.lip',
         '.inkb',
         '.sut',
+        '.sutg',
         '.sora',
       ],
       'image/png': ['.png'],
@@ -371,6 +388,8 @@ export interface UseDocumentLifecycleParams {
     newDims: CanvasDimensions,
     options: ResizeCanvasOptions
   ) => CanvasResizeResult | void;
+  /** Moves text, strokes and frames for a resize in the engine and returns the changed layers */
+  moveLayerContents: (geometry: CanvasResizeGeometry) => LayerItem[];
   copyLayer: (id: string) => LayerItem | null;
   pasteLayer: () => Promise<{
     success: boolean;
@@ -383,7 +402,8 @@ export interface UseDocumentLifecycleParams {
   onDeselectAfterPaste?: () => void;
   getSelection?: () => CanvasSelection | null;
   clearSelectionWithoutHistory?: () => void;
-  flushPendingHistoryTasks?: () => void;
+  /** Runs a change of the document behind the undo and redo steps before it */
+  runAfterHistory: (task: () => void) => void;
   deleteLayer: (id: string) => void;
   pasteLayerFromFile: (file: File) => Promise<string>;
   importImageFileAsLayer?: (file: File) => Promise<{ id: string; name: string }>;
@@ -391,6 +411,8 @@ export interface UseDocumentLifecycleParams {
   resetZoomAndCenter: (dims?: CanvasDimensions, options?: { silent?: boolean }) => void;
   resetHistory: (targetDocumentId?: string) => void;
   pushHistoryStep: PushHistoryStepFn;
+  /** Sets the timeline as part of another history step */
+  applyAnimationTimeline?: (timeline: AnimationTimeline) => void;
   showToast: (msg: string) => void;
 }
 
@@ -408,12 +430,13 @@ export function useDocumentLifecycle({
   loadDocument,
   switchDocumentSession,
   resizeCanvas,
+  moveLayerContents,
   copyLayer,
   pasteLayer,
   onDeselectAfterPaste,
   getSelection,
   clearSelectionWithoutHistory,
-  flushPendingHistoryTasks,
+  runAfterHistory,
   deleteLayer,
   pasteLayerFromFile,
   importImageFileAsLayer,
@@ -421,6 +444,7 @@ export function useDocumentLifecycle({
   resetZoomAndCenter,
   resetHistory,
   pushHistoryStep,
+  applyAnimationTimeline,
   showToast,
 }: UseDocumentLifecycleParams) {
   const activeDocumentId = useDocumentStore((s) => s.activeDocumentId);
@@ -741,15 +765,8 @@ export function useDocumentLifecycle({
     [showToast]
   );
 
-  const handleResizeCanvas = useCallback(
+  const resizeCanvasNow = useCallback(
     (options: ResizeCanvasOptions) => {
-      if (multiplayerService.isConnected() && multiplayerService.getLocalRole() === 'viewer') {
-        showToast(t('Viewers have read-only access'));
-        return;
-      }
-
-      flushPendingHistoryTasks?.();
-
       const storeState = useDocumentStore.getState();
       const curDims = storeState.dimensions;
       const activeId = storeState.activeDocumentId;
@@ -798,24 +815,6 @@ export function useDocumentLifecycle({
         else offsetY = Math.round(dh / 2);
       }
 
-      if (useNativeResize && activeId) {
-        void resizeNativeCanvas({
-          docId: activeId,
-          dimensions: newDims,
-          offsetX,
-          offsetY,
-          scaleContent,
-          bgHex: options.backgroundColor || '#ffffff',
-          recordHistory: true,
-        });
-      }
-
-      if (clearSelectionWithoutHistory) {
-        clearSelectionWithoutHistory();
-      } else {
-        onDeselectAfterPaste?.();
-      }
-
       const scaleX = resizeRes ? resizeRes.scaleX : newDims.width / Math.max(1, curDims.width);
       const scaleY = resizeRes ? resizeRes.scaleY : newDims.height / Math.max(1, curDims.height);
       const afterPersp = transformPerspectiveRulerForResize(
@@ -834,6 +833,64 @@ export function useDocumentLifecycle({
         scaleX,
         scaleY
       );
+      const beforeTimeline = storeState.animationTimeline;
+      const { camera, motions } = beforeTimeline ?? {};
+      const afterTimeline = beforeTimeline && (camera || motions) && {
+        ...beforeTimeline,
+        ...(camera && {
+          camera: transformCameraForResize(
+            camera,
+            newDims,
+            scaleContent,
+            offsetX,
+            offsetY,
+            scaleX,
+            scaleY
+          ),
+        }),
+        ...(motions && {
+          motions: transformMotionsForResize(
+            motions,
+            scaleContent,
+            offsetX,
+            offsetY,
+            scaleX,
+            scaleY
+          ),
+        }),
+      };
+      const documentStateDelta: DocumentStateDelta = {
+        ...(beforePersp
+          ? { beforePerspectiveRuler: beforePersp, afterPerspectiveRuler: afterPersp }
+          : {}),
+        ...(beforeStraight
+          ? { beforeStraightRuler: beforeStraight, afterStraightRuler: afterStraight }
+          : {}),
+        ...(afterTimeline
+          ? { beforeAnimationTimeline: beforeTimeline, afterAnimationTimeline: afterTimeline }
+          : {}),
+      };
+
+      if (useNativeResize && activeId) {
+        const resized = resizeNativeCanvas({
+          docId: activeId,
+          dimensions: newDims,
+          offsetX,
+          offsetY,
+          scaleContent,
+          bgHex: options.backgroundColor || '#ffffff',
+          recordHistory: true,
+          movedLayers: moveLayerContents({ scaleContent, offsetX, offsetY, scaleX, scaleY }),
+          ...(Object.keys(documentStateDelta).length > 0 ? { documentStateDelta } : {}),
+        }).catch((err) => console.warn('[DocumentLifecycle] Canvas resize failed:', err));
+        recoveryService.notifyCanvasResized(activeId, resized);
+      }
+
+      if (clearSelectionWithoutHistory) {
+        clearSelectionWithoutHistory();
+      } else {
+        onDeselectAfterPaste?.();
+      }
 
       documentStoreActions.setDimensions(newDims, activeId);
       if (beforePersp) {
@@ -842,6 +899,7 @@ export function useDocumentLifecycle({
       if (beforeStraight) {
         documentStoreActions.setStraightRuler(afterStraight, { recordHistory: false });
       }
+      if (afterTimeline) applyAnimationTimeline?.(afterTimeline);
       documentStoreActions.markDocumentDirty(activeId, true);
 
       pendingFitDimsRef.current = newDims;
@@ -873,12 +931,7 @@ export function useDocumentLifecycle({
           {
             beforeDimensions: beforeDims,
             afterDimensions: { ...newDims },
-            ...(beforePersp
-              ? { beforePerspectiveRuler: beforePersp, afterPerspectiveRuler: afterPersp }
-              : {}),
-            ...(beforeStraight
-              ? { beforeStraightRuler: beforeStraight, afterStraightRuler: afterStraight }
-              : {}),
+            ...documentStateDelta,
             ...(beforeSelection ? { beforeSelection, afterSelection: null } : {}),
           }
         );
@@ -896,15 +949,31 @@ export function useDocumentLifecycle({
     },
     [
       activeLayerId,
+      applyAnimationTimeline,
       clearSelectionWithoutHistory,
-      flushPendingHistoryTasks,
       getSelection,
+      moveLayerContents,
       onDeselectAfterPaste,
       pushHistoryStep,
       resetZoomAndCenter,
       resizeCanvas,
       showToast,
     ]
+  );
+
+  const handleResizeCanvas = useCallback(
+    (options: ResizeCanvasOptions) => {
+      if (multiplayerService.isConnected() && multiplayerService.getLocalRole() === 'viewer') {
+        showToast(t('Viewers have read-only access'));
+        return;
+      }
+      // Dimensions, content and rulers are read after the undo that may still change them
+      const docId = useDocumentStore.getState().activeDocumentId;
+      runAfterHistory(() => {
+        if (useDocumentStore.getState().activeDocumentId === docId) resizeCanvasNow(options);
+      });
+    },
+    [resizeCanvasNow, runAfterHistory, showToast]
   );
 
   const handleUpdateSettings = useCallback((newSettings: AppSettings) => {
@@ -984,6 +1053,10 @@ export function useDocumentLifecycle({
       if (isSupportedBrushFileName(file.name)) {
         try {
           uiStoreActions.setLoading(true, t('Importing Brush: {name}...', { name: file.name }));
+          if (isBrushPackFileName(file.name)) {
+            showToast(describeBrushPackImport(await importBrushPack(file)));
+            return;
+          }
           const parsedBrush = await importBrushFile(file);
           if (parsedBrush.importWarnings && parsedBrush.importWarnings.length > 0) {
             const count = parsedBrush.importWarnings.length;
@@ -991,7 +1064,7 @@ export function useDocumentLifecycle({
               count === 1
                 ? t('Imported "{name}" (Notice: {notice})', {
                     name: parsedBrush.name,
-                    notice: parsedBrush.importWarnings[0],
+                    notice: localizeCspImportWarning(parsedBrush.importWarnings[0]),
                   })
                 : t('Imported "{name}" with {count} CSP import notices — check inspector', {
                     name: parsedBrush.name,
@@ -1086,6 +1159,7 @@ export function useDocumentLifecycle({
             timelapse: (nativeRes.doc.timelapse as any) ?? null,
             canvasTexture: sanitizeCanvasTextureSettings(nativeRes.doc.canvasTexture),
             workTimeMs: nativeRes.doc.workTimeMs,
+            skippedCorrectionLayers: nativeRes.skippedCorrectionLayers,
           };
         } else {
           doc = await openFile(file, newDocId);
@@ -1107,6 +1181,7 @@ export function useDocumentLifecycle({
         const resolvedSourcePath = realDiskPath;
         const safeCanvasTexture = sanitizeCanvasTextureSettings(doc.canvasTexture);
         let resolvedAnimationTimeline = sanitizeLoadedAnimationTimeline(doc.animationTimeline);
+        parkLoadedAnimationTimeline(newDocId, doc.animationTimeline);
         // Rebuild a lost timeline from cel layers, unless the file says it was turned off.
         const recoveredOrphanedTimeline =
           !resolvedAnimationTimeline &&
@@ -1259,6 +1334,15 @@ export function useDocumentLifecycle({
                 : t('Opened {name} — time-lapse resumed', { name: file.name })
               : t('Opened {name}', { name: file.name })
         );
+        if (doc.skippedCorrectionLayers) {
+          void uiStoreActions.alertDialogInTurn({
+            title: t('Correction Layers Left Out'),
+            message: t(
+              '{count} correction layer(s) of "{name}" were not imported. Colors can differ from Clip Studio Paint.',
+              { count: doc.skippedCorrectionLayers, name: file.name }
+            ),
+          });
+        }
       } catch (err: unknown) {
         if (nativeOpenedDocId && !committedNewDoc && isNativeCanvasActive()) {
           const fallbackActiveId = useDocumentStore.getState().activeDocumentId;
@@ -1272,7 +1356,7 @@ export function useDocumentLifecycle({
         }
         console.error('Failed to open file:', err);
         const errMsg = err instanceof Error ? err.message : String(err);
-        void uiStoreActions.alertDialog({
+        void uiStoreActions.alertDialogInTurn({
           title: t('Could Not Open File'),
           message: t('Could not open "{name}".', { name: file.name }),
           detail: errMsg || t('Unsupported or corrupted file.'),
@@ -1474,6 +1558,7 @@ export function useDocumentLifecycle({
         const restoredPersp = (restoredMeta.perspectiveRuler as any) ?? null;
         const restoredStraight = (restoredMeta.straightRuler as any) ?? null;
         let restoredAnim = sanitizeLoadedAnimationTimeline(restoredMeta.animationTimeline as any);
+        parkLoadedAnimationTimeline(session.session_id, restoredMeta.animationTimeline);
         if (
           !restoredAnim &&
           !isDisabledAnimationTimelineMarker(restoredMeta.animationTimeline) &&
@@ -1727,7 +1812,7 @@ export function useDocumentLifecycle({
               } catch (readErr: unknown) {
                 console.error('Failed to open selected file:', chosenPath, readErr);
                 const errMsg = readErr instanceof Error ? readErr.message : String(readErr);
-                void uiStoreActions.alertDialog({
+                void uiStoreActions.alertDialogInTurn({
                   title: t('Could Not Open File'),
                   message: t('Could not open "{name}".', { name: chosenFileName || chosenPath }),
                   detail: errMsg || t('File could not be read.'),
@@ -2144,6 +2229,12 @@ export function useDocumentLifecycle({
     const storeState = useDocumentStore.getState();
     const currentId = storeState.activeDocumentId || activeDocumentId;
     if (!currentId || savingDocIdsRef.current.has(currentId)) return;
+    const activeDoc = storeState.documents.find((d) => d.id === currentId);
+    // The copy would take the name of the next page, and the tab would leave the project
+    if (findPageIndexOfDocument(useProjectStore.getState().project, activeDoc) >= 0) {
+      showToast(t('Pages of a comic project have no incremental copies. Duplicate the page instead.'));
+      return;
+    }
     savingDocIdsRef.current.add(currentId);
 
     const onProgress = (p: SaveProgress) => {
@@ -2152,7 +2243,6 @@ export function useDocumentLifecycle({
     const docData = buildSaveData(onProgress);
 
     try {
-      const activeDoc = storeState.documents.find((d) => d.id === currentId);
       const docSavedInfo = storeState.savedFileInfo ?? activeDoc?.savedFileInfo ?? null;
       const preferredExt =
         docSavedInfo?.extension && docSavedInfo.extension.toLowerCase() !== '.sora'
@@ -2351,7 +2441,7 @@ export function useDocumentLifecycle({
                 errMsg
               );
             if (!isDiskAccessError) {
-              void uiStoreActions.alertDialog({
+              void uiStoreActions.alertDialogInTurn({
                 title: t('Could Not Open File'),
                 message: t('Could not open "{name}".', { name: doc.title || doc.path }),
                 detail: errMsg || t('Unsupported or corrupted file.'),
@@ -2460,7 +2550,7 @@ export function useDocumentLifecycle({
             } catch (err: unknown) {
               console.error('Failed to open file from OS path:', filePath, err);
               const errMsg = err instanceof Error ? err.message : String(err);
-              void uiStoreActions.alertDialog({
+              void uiStoreActions.alertDialogInTurn({
                 title: t('Could Not Open File'),
                 message: t('Could not open "{name}".', { name: filePath }),
                 detail: errMsg || t('File could not be read.'),

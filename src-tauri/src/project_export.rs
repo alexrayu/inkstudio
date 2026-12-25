@@ -14,6 +14,7 @@ use ink_engine::{
     FlattenOptions,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -103,6 +104,9 @@ pub struct NumberStamp {
     pub png: Vec<u8>,
     /// Resolution the image was drawn for.
     pub dpi: u32,
+    /// The half of a spread the number belongs to.
+    #[serde(default)]
+    pub half: Option<Side>,
     pub align: StampAlign,
     pub edge: NumberEdge,
     pub margin_x_mm: f64,
@@ -149,6 +153,15 @@ pub fn run(
     Ok(written.map(|p| normalize_display_path(&p)))
 }
 
+/// Whether only some of the layers show at a time. The app window decides which ones; here all
+/// of them would be drawn on top of each other. A new timeline has a single cel.
+fn has_alternating_layers(doc: &Document) -> bool {
+    let entry = |key: &str| doc.animation_timeline.as_ref().and_then(|t| t.get(key));
+    let cels = entry("cels").and_then(|c| c.as_object()).into_iter().flat_map(|c| c.values());
+    let has_symbols = entry("symbols").and_then(|s| s.as_array()).is_some_and(|s| !s.is_empty());
+    has_symbols || cels.filter_map(|id| id.as_str()).collect::<HashSet<_>>().len() > 1
+}
+
 fn page_options(region: RectI32) -> FlattenOptions {
     FlattenOptions { region: Some(region), fill_white_background: true, ..Default::default() }
 }
@@ -164,45 +177,53 @@ fn export(
     render: impl Fn(Document, RectI32) -> Result<(u32, u32, Vec<u8>), String>,
     mut progress: impl FnMut(usize, usize),
 ) -> Result<Option<PathBuf>, String> {
-    let ExportPages { binding, page, total, pages } = export_pages(project_path, ids)?;
-    if let Some(ExportPage { number, .. }) = pages.iter().find(|p| !is_regular_file(&p.path)) {
-        return Err(format!("The file of page {number} is missing"));
+    let ExportPages { binding, guides, total, pages } = export_pages(project_path, ids)?;
+    // "3", or "3-4" for a spread
+    let label = |page: &ExportPage, digits: usize| {
+        let ExportPage { number, spread, .. } = *page;
+        let last = if spread { format!("-{:0digits$}", number + 1) } else { String::new() };
+        format!("{number:0digits$}{last}")
+    };
+    if let Some(page) = pages.iter().find(|p| !is_regular_file(&p.path)) {
+        return Err(format!("The file of page {} is missing", label(page, 1)));
     }
     let digits = total.to_string().len().max(3);
     let mut output = Output::create(target, options, binding)?;
 
     progress(0, pages.len());
-    for (done, ExportPage { id, number, path }) in pages.iter().enumerate() {
+    for (done, page) in pages.iter().enumerate() {
         if canceled.load(Ordering::Acquire) {
             return Ok(None);
         }
         (|| {
-            let bytes = std::fs::read(path).map_err(|e| format!("Failed to read the file: {e}"))?;
+            let bytes = std::fs::read(&page.path).map_err(|e| format!("Failed to read the file: {e}"))?;
             // Its own id keeps the page apart from an open document in the GPU caches.
-            let doc_id = format!("project-export-{number}");
-            let doc = parse_ink_document(&bytes, doc_id, "page", 1)?;
+            let id = format!("project-export-{}", page.number);
+            let doc = parse_ink_document(&bytes, id, "page", 1)?;
             drop(bytes);
+            if has_alternating_layers(&doc) {
+                return Err("The page is animated and cannot be exported".to_string());
+            }
             let dims = doc.dimensions;
-            let guides = page.guides_for(&dims);
             let hard_edges = doc.color_mode == CanvasColorMode::Monochrome;
-            let area = crop_rect(&dims, guides.as_ref(), options.crop)?;
+            let area = crop_rect(&dims, page.spread, guides.as_ref(), options.crop)?;
             let (width, height, mut rgba) = render(doc, area)?;
             if (width, height) != (area.width, area.height) {
                 return Err("The page was rendered at the wrong size".to_string());
             }
-            if let Some(stamp) = stamps.iter().find(|s| &s.id == id) {
+            for stamp in stamps.iter().filter(|s| s.id == page.id) {
                 draw_stamp(&mut rgba, &area, stamp, &dims, guides.as_ref(), hard_edges)?;
             }
-            let boxes = guides.as_ref().map(|g| PrintBoxes::new(&dims, g, &area));
+            let boxes = guides.as_ref().map(|g| PrintBoxes::new(&dims, page.spread, g, &area));
             output.add_page(
-                &format!("{number:0digits$}"),
+                &label(page, digits),
                 &PageImage { width, height, rgba },
                 dims.dpi.max(1),
                 boxes.as_ref(),
                 options,
             )
         })()
-        .map_err(|e: String| format!("Page {number}: {e}"))?;
+        .map_err(|e: String| format!("Page {}: {e}", label(page, 1)))?;
         progress(done + 1, pages.len());
     }
     if canceled.load(Ordering::Acquire) {
@@ -211,35 +232,39 @@ fn export(
     output.finish(target).map(Some)
 }
 
-/// Rectangle of a size in millimetres centered on the page, cut to whole pixels of the page.
-fn centered_rect(dims: &CanvasDimensions, width_mm: f64, height_mm: f64) -> RectI32 {
+/// Rectangle of a size in millimetres centered on the page, cut to whole pixels of the page. In a
+/// spread it reaches from the outer edge on one page to the outer edge on the other.
+fn centered_rect(dims: &CanvasDimensions, spread: bool, width_mm: f64, height_mm: f64) -> RectI32 {
     let span = |mm: f64, full: u32| {
         let size = (mm * dims.dpi as f64 / MM_PER_INCH).round().clamp(0.0, full as f64) as u32;
         (((full - size) / 2) as i32, size)
     };
-    let (x, width) = span(width_mm, dims.width);
+    let other_page = if spread { dims.width / 2 } else { 0 };
+    let (x, width) = span(width_mm, dims.width - other_page);
     let (y, height) = span(height_mm, dims.height);
-    RectI32::new(x, y, width, height)
+    RectI32::new(x, y, width + other_page, height)
 }
 
-fn bleed_rect(dims: &CanvasDimensions, g: &PrintGuides) -> RectI32 {
-    centered_rect(dims, g.trim_width_mm + 2.0 * g.bleed_mm, g.trim_height_mm + 2.0 * g.bleed_mm)
+fn bleed_rect(dims: &CanvasDimensions, spread: bool, g: &PrintGuides) -> RectI32 {
+    let (width, height) = (g.trim_width_mm + 2.0 * g.bleed_mm, g.trim_height_mm + 2.0 * g.bleed_mm);
+    centered_rect(dims, spread, width, height)
 }
 
-fn trim_rect(dims: &CanvasDimensions, g: &PrintGuides) -> RectI32 {
-    centered_rect(dims, g.trim_width_mm, g.trim_height_mm)
+fn trim_rect(dims: &CanvasDimensions, spread: bool, g: &PrintGuides) -> RectI32 {
+    centered_rect(dims, spread, g.trim_width_mm, g.trim_height_mm)
 }
 
 fn crop_rect(
     dims: &CanvasDimensions,
+    spread: bool,
     guides: Option<&PrintGuides>,
     crop: Crop,
 ) -> Result<RectI32, String> {
     let guides = || guides.ok_or_else(|| "The project has no print sizes to crop to".to_string());
     let rect = match crop {
         Crop::Paper => RectI32::new(0, 0, dims.width, dims.height),
-        Crop::Bleed => bleed_rect(dims, guides()?),
-        Crop::Trim => trim_rect(dims, guides()?),
+        Crop::Bleed => bleed_rect(dims, spread, guides()?),
+        Crop::Trim => trim_rect(dims, spread, guides()?),
     };
     if rect.is_empty() {
         return Err("The crop area is empty".to_string());
@@ -266,7 +291,13 @@ fn draw_stamp(
     let size = |v: u32| (v as f64 * scale).round().max(1.0);
     let (w, h) = (size(sw), size(sh));
     let px = |mm: f64| mm * dims.dpi as f64 / MM_PER_INCH;
-    let sheet = guides.map_or(RectI32::new(0, 0, dims.width, dims.height), |g| trim_rect(dims, g));
+    let width = if stamp.half.is_some() { dims.width / 2 } else { dims.width };
+    let page = CanvasDimensions { width, ..*dims };
+    let mut sheet =
+        guides.map_or(RectI32::new(0, 0, width, dims.height), |g| trim_rect(&page, false, g));
+    if stamp.half == Some(Side::Right) {
+        sheet.x += (dims.width - width) as i32;
+    }
     let (left, top) = (sheet.x as f64, sheet.y as f64);
     let (right, bottom) = (left + sheet.width as f64, top + sheet.height as f64);
     let x = match stamp.align {
@@ -328,12 +359,15 @@ struct PrintBoxes {
 }
 
 impl PrintBoxes {
-    fn new(dims: &CanvasDimensions, guides: &PrintGuides, area: &RectI32) -> Self {
+    fn new(dims: &CanvasDimensions, spread: bool, guides: &PrintGuides, area: &RectI32) -> Self {
         let inside = |r: RectI32| {
             let r = r.intersect(*area);
             RectI32::new(r.x - area.x, r.y - area.y, r.width, r.height)
         };
-        Self { bleed: inside(bleed_rect(dims, guides)), trim: inside(trim_rect(dims, guides)) }
+        Self {
+            bleed: inside(bleed_rect(dims, spread, guides)),
+            trim: inside(trim_rect(dims, spread, guides)),
+        }
     }
 }
 
@@ -707,8 +741,8 @@ impl PdfWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::project::tests::{ids, make, spec, TempDir};
-    use crate::project::{open, PageSpec, ProjectSnapshot};
+    use crate::project::tests::{ids, make, TempDir};
+    use crate::project::{combine_pages, open, ProjectSnapshot};
     use std::process::Command;
 
     fn options(container: Container, image: ImageType, crop: Crop) -> ExportOptions {
@@ -777,48 +811,23 @@ mod tests {
             inner_height_mm: 10.0,
         };
         let dims = CanvasDimensions { width: 200, height: 300, dpi: 100 };
-        let crop = |c| crop_rect(&dims, Some(&guides), c).unwrap();
+        let crop = |c| crop_rect(&dims, false, Some(&guides), c).unwrap();
         assert_eq!(crop(Crop::Paper), RectI32::new(0, 0, 200, 300));
         assert_eq!(crop(Crop::Bleed), RectI32::new(40, 40, 120, 220));
         assert_eq!(crop(Crop::Trim), RectI32::new(50, 50, 100, 200));
 
         // A page smaller than its print sizes is exported whole.
         let small = CanvasDimensions { width: 60, height: 80, dpi: 100 };
-        assert_eq!(crop_rect(&small, Some(&guides), Crop::Trim).unwrap(), RectI32::new(0, 0, 60, 80));
-        assert!(crop_rect(&dims, None, Crop::Trim).is_err());
-        assert!(crop_rect(&dims, None, Crop::Paper).is_ok());
-    }
+        assert_eq!(crop_rect(&small, false, Some(&guides), Crop::Trim).unwrap(), RectI32::new(0, 0, 60, 80));
+        assert!(crop_rect(&dims, false, None, Crop::Trim).is_err());
+        assert!(crop_rect(&dims, false, None, Crop::Paper).is_ok());
 
-    #[test]
-    fn crops_spreads_around_both_pages() {
-        let page = PageSpec {
-            guides: Some(PrintGuides {
-                trim_width_mm: 25.4,
-                trim_height_mm: 50.8,
-                bleed_mm: 2.54,
-                inner_width_mm: 12.7,
-                inner_height_mm: 25.4,
-            }),
-            width: 200,
-            height: 300,
-            dpi: 100,
-            ..spec()
-        };
-        // Page of 200 px with a trim width of 100 px. Every spread keeps 50 px at each outer edge.
-        let trim = |width, dpi, height| {
-            let dims = CanvasDimensions { width, height, dpi };
-            let guides = page.guides_for(&dims);
-            crop_rect(&dims, guides.as_ref(), Crop::Trim).unwrap()
-        };
-        assert_eq!(trim(200, 100, 300), RectI32::new(50, 50, 100, 200));
-        assert_eq!(trim(290, 100, 300), RectI32::new(95, 50, 100, 200));
-        assert_eq!(trim(300 + 1, 100, 300), RectI32::new(50, 50, 201, 200));
-        assert_eq!(trim(400, 100, 300), RectI32::new(50, 50, 300, 200));
-        // Pages can have another resolution than the project.
-        assert_eq!(trim(400, 200, 600), RectI32::new(100, 100, 200, 400));
-        assert_eq!(trim(800, 200, 600), RectI32::new(100, 100, 600, 400));
-        let spread = CanvasDimensions { width: 400, height: 300, dpi: 100 };
-        assert!(PageSpec { guides: None, ..page }.guides_for(&spread).is_none());
+        // A spread keeps everything between the outer edges of its two pages.
+        let dims = CanvasDimensions { width: 400, ..dims };
+        let crop = |c| crop_rect(&dims, true, Some(&guides), c).unwrap();
+        assert_eq!(crop(Crop::Paper), RectI32::new(0, 0, 400, 300));
+        assert_eq!(crop(Crop::Bleed), RectI32::new(40, 40, 320, 220));
+        assert_eq!(crop(Crop::Trim), RectI32::new(50, 50, 300, 200));
     }
 
     #[test]
@@ -846,6 +855,28 @@ mod tests {
         let err = export_to(&path, &chosen, &target, &png).unwrap_err();
         assert!(err.contains("already exists"), "{err}");
         assert_eq!(names(&dir).len(), 2);
+    }
+
+    #[test]
+    fn a_spread_counts_as_two_pages() {
+        let (tmp, path, snap) = project(4);
+        let snap = combine_pages(&path, &ids(&snap)[1]).unwrap();
+        let png = options(Container::Images, ImageType::Png, Crop::Trim);
+        let dir = export_to(&path, &ids(&snap), &tmp.0.join("Out.png"), &png).unwrap().unwrap();
+        assert_eq!(names(&dir), ["Out_001.png", "Out_002-003.png", "Out_004.png"]);
+        let size = |name: &str| {
+            let bytes = std::fs::read(dir.join(name)).unwrap();
+            let (w, h, _) = wic_codec::decode_image_rgba8(&bytes).unwrap();
+            (w, h)
+        };
+        let spread = std::fs::read(&snap.pages[1].path).unwrap();
+        let paper = parse_ink_document(&spread, "s", "s", 1).unwrap().dimensions.width;
+        assert_eq!(size("Out_001.png"), (340, 510));
+        assert_eq!(size("Out_002-003.png"), (paper / 2 + 340, 510));
+
+        std::fs::remove_file(&snap.pages[1].path).unwrap();
+        let err = export_to(&path, &ids(&snap), &tmp.0.join("Two.png"), &png).unwrap_err();
+        assert_eq!(err, "The file of page 2-3 is missing");
     }
 
     #[test]
@@ -902,7 +933,7 @@ mod tests {
     fn stamp(id: &str, dpi: u32, align: StampAlign, edge: NumberEdge) -> NumberStamp {
         let pixels = [0, 0, 0, 255].repeat(20 * 10);
         let png = wic_codec::encode_image_rgba8(20, 10, &pixels, "png", 1.0).unwrap();
-        NumberStamp { id: id.to_string(), png, dpi, align, edge, margin_x_mm: 25.4, margin_y_mm: 12.7 }
+        NumberStamp { id: id.to_string(), png, dpi, half: None, align, edge, margin_x_mm: 25.4, margin_y_mm: 12.7 }
     }
 
     /// Bounds (left, top, right, bottom) of the black pixels.
@@ -943,6 +974,18 @@ mod tests {
         // Partly and fully outside the exported area
         assert_eq!(draw(&stamp("a", 100, Left, Top), RectI32::new(160, 105, 50, 50), guides), Some((0, 0, 9, 4)));
         assert_eq!(draw(&stamp("a", 100, Left, Top), RectI32::new(0, 0, 50, 50), guides), None);
+        // On the halves of a spread, each with its own trim edge
+        let spread = CanvasDimensions { width: 600, ..dims };
+        let half = |half, align| {
+            let stamp = NumberStamp { half: Some(half), ..stamp("a", 100, align, Top) };
+            let mut rgba = vec![255; 600 * 400 * 4];
+            let area = RectI32::new(0, 0, 600, 400);
+            draw_stamp(&mut rgba, &area, &stamp, &spread, guides, false).unwrap();
+            black_box(600, &rgba)
+        };
+        assert_eq!(half(Side::Left, Left), Some((150, 100, 169, 109)));
+        assert_eq!(half(Side::Right, Left), Some((450, 100, 469, 109)));
+        assert_eq!(half(Side::Right, Center), Some((440, 100, 459, 109)));
         // Drawn for another resolution: same size on paper
         assert_eq!(draw(&stamp("a", 200, Left, Top), paper, guides), Some((150, 100, 159, 104)));
         assert_eq!(draw(&stamp("a", 50, Left, Top), paper, guides), Some((150, 100, 189, 119)));
@@ -1000,6 +1043,32 @@ mod tests {
         assert_eq!(found("Out_001.png"), None);
         assert_eq!(found("Out_002.png"), Some((248, 464, 267, 473)));
         assert_eq!(found("Out_003.png"), Some((72, 36, 91, 45)));
+    }
+
+    #[test]
+    fn refuses_animated_pages() {
+        let (tmp, path, snap) = project(2);
+        let set_timeline = |timeline: serde_json::Value| {
+            let file = Path::new(&snap.pages[1].path);
+            let bytes = std::fs::read(file).unwrap();
+            let mut doc = parse_ink_document(&bytes, "p", "page", 1).unwrap();
+            doc.animation_timeline = Some(timeline);
+            ink_engine::io::write_ink_document_to_file(&doc, file, 1, None).unwrap();
+        };
+        let png = options(Container::Images, ImageType::Png, Crop::Paper);
+        let export = || export_to(&path, &ids(&snap), &tmp.0.join("Out.png"), &png);
+        let cels = |cels| serde_json::json!({ "fps": 24, "cels": cels, "symbols": [] });
+        for timeline in [
+            cels(serde_json::json!({ "0": "a", "4": "b" })),
+            serde_json::json!({ "fps": 24, "cels": {}, "symbols": [{ "folderId": "f" }] }),
+        ] {
+            set_timeline(timeline);
+            assert_eq!(export().unwrap_err(), "Page 2: The page is animated and cannot be exported");
+            assert_eq!(names(&tmp.0), ["Manga"]);
+        }
+        // The timeline was only switched on.
+        set_timeline(cels(serde_json::json!({ "0": "a", "4": "a" })));
+        assert!(export().unwrap().is_some());
     }
 
     #[test]

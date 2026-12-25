@@ -115,7 +115,7 @@ pub struct NativeAutoCreatedCelPayload {
     pub doc_id: String,
     pub frame_index: u32,
     pub layer: ink_engine::LayerNodeMeta,
-    pub insert_index: usize,
+    pub folder: Option<ink_engine::CelFolder>,
 }
 
 pub const EVENT_CAMERA: &str = "native-engine://camera";
@@ -391,6 +391,8 @@ mod win_host {
     const WM_APP_RESET_MOUSE_STATE: u32 = WM_APP + 1;
     const WM_DWMCOMPOSITIONCHANGED_MSG: u32 = 0x031E;
     const WM_POWERBROADCAST_MSG: u32 = 0x0218;
+    const WM_DEVICECHANGE_MSG: u32 = 0x0219;
+    const DBT_DEVNODES_CHANGED_PARAM: usize = 0x0007;
     const PBT_APMRESUMESUSPEND_PARAM: usize = 0x0007;
     const PBT_APMRESUMEAUTOMATIC_PARAM: usize = 0x0012;
     const MI_WP_SIGNATURE: usize = 0xFF51_5700;
@@ -1353,6 +1355,10 @@ mod win_host {
                         {
                             let _ = tablet_input::try_release_stale_stylus_contact_nonblocking();
                         }
+                        if (ms.dwExtraInfo & MI_WP_MASK) != MI_WP_SIGNATURE {
+                            // May be a pen whose WinTab stream stalled, not a mouse.
+                            tablet_input::note_canvas_click_for_wintab();
+                        }
                         if is_pen_or_touch_synthesized(ms.dwExtraInfo, ms.flags) {
                             return false;
                         }
@@ -1658,6 +1664,9 @@ mod win_host {
                 refresh_cached_client_screen_rect(hwnd);
                 tablet_input::notify_display_metrics_changed();
                 enqueue_lifecycle_signal(LIFECYCLE_BIT_SURFACE_INVALIDATED, None);
+            }
+            WM_DEVICECHANGE_MSG if wparam == DBT_DEVNODES_CHANGED_PARAM => {
+                tablet_input::notify_devices_changed();
             }
             WM_POWERBROADCAST_MSG => {
                 if wparam == PBT_APMRESUMESUSPEND_PARAM || wparam == PBT_APMRESUMEAUTOMATIC_PARAM {
@@ -2131,7 +2140,7 @@ mod win_host {
                                             doc_id,
                                             frame_index,
                                             layer,
-                                            insert_index,
+                                            folder,
                                         } => {
                                             let _ = app_handle.emit(
                                                 EVENT_AUTO_CREATED_CEL,
@@ -2139,7 +2148,7 @@ mod win_host {
                                                     doc_id,
                                                     frame_index,
                                                     layer,
-                                                    insert_index,
+                                                    folder,
                                                 },
                                             );
                                         }

@@ -1,11 +1,11 @@
 use crate::doc_wire::{
-    blit_offset_tile_into_map, pack_parsed_document, AssembledLayer, RawMask, RawTile, BYTES_32BIT,
-    MAX_CANVAS_DIM, TILE_PIXELS, TILE_SIZE,
+    blit_offset_tile_into_map, pack_parsed_document, AssembledLayer, LayerTone, RawMask, RawTile,
+    BYTES_32BIT, MAX_CANVAS_DIM, TILE_PIXELS, TILE_SIZE,
 };
 use flate2::read::{DeflateDecoder, ZlibDecoder};
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
-use ink_engine::document::{ComicFrame, Point2D};
+use ink_engine::document::{ComicFrame, Point2D, ToneDotShape};
 use rayon::prelude::*;
 use rusqlite::{config::DbConfig, types::Value, Connection, DatabaseName};
 use serde::Serialize;
@@ -18,13 +18,16 @@ const MAX_COMPRESSED_TILE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_DECOMPRESSED_TILE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_FOLDER_DEPTH: usize = 64;
 const MAX_LAYERS: usize = 4096;
-const MAX_SQLITE_BYTES: usize = 256 * 1024 * 1024;
+pub(crate) const MAX_SQLITE_BYTES: usize = 256 * 1024 * 1024;
 const MAX_TAR_ENTRIES: usize = 512;
-const MAX_TAR_ENTRY_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_TAR_ENTRY_BYTES: usize = 64 * 1024 * 1024;
 const MAX_MATERIAL_DIM: u32 = 4096;
 const MAX_MATERIAL_RGBA_BYTES: usize = 64 * 1024 * 1024;
 const MAX_MATERIAL_XML_BYTES: usize = 2 * 1024 * 1024;
 const MAX_SUT_MATERIALS: usize = 256;
+/// Tool group packs (`.sutg`) share one material table between all of their brushes.
+pub(crate) const MAX_SUTG_MATERIALS: usize = 2048;
+pub(crate) const MAX_SUTG_BRUSHES: usize = 512;
 const MAX_PNG_BYTES: usize = 32 * 1024 * 1024;
 
 const SQLITE_SIG: &[u8; 16] = b"SQLite format 3\0";
@@ -201,7 +204,7 @@ pub fn parse_csp_chunks(buffer: &[u8]) -> Vec<CspChunk<'_>> {
     chunks
 }
 
-fn find_sqlite_data<'a>(chunks: &[CspChunk<'a>], raw: &'a [u8]) -> Option<&'a [u8]> {
+pub(crate) fn find_sqlite_data<'a>(chunks: &[CspChunk<'a>], raw: &'a [u8]) -> Option<&'a [u8]> {
     if raw.len() >= 16 && &raw[0..16] == SQLITE_SIG {
         return Some(raw);
     }
@@ -882,18 +885,22 @@ fn decode_csp_tile_to_mask(raw: &[u8]) -> Option<Vec<u8>> {
     None
 }
 
-type SqlRow = HashMap<String, Value>;
+pub(crate) type SqlRow = HashMap<String, Value>;
 
-fn open_readonly_mem_sqlite(sqlite_bytes: &[u8]) -> Result<Connection, String> {
+/// Hardens against untrusted SQLite payloads (disable triggers/views/write ops/untrusted schema)
+pub(crate) fn harden_sqlite(conn: &Connection) {
+    let _ = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true);
+    let _ = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false);
+    let _ = conn.execute_batch("PRAGMA query_only = ON;");
+}
+
+pub(crate) fn open_readonly_mem_sqlite(sqlite_bytes: &[u8]) -> Result<Connection, String> {
     if sqlite_bytes.is_empty() || sqlite_bytes.len() > MAX_SQLITE_BYTES {
         return Err("Embedded SQLite database size is invalid or exceeds 256 MB safety ceiling".to_string());
     }
     let mut conn = Connection::open_in_memory()
         .map_err(|e| format!("Failed to initialize SQLite engine: {}", e))?;
-    // Harden against untrusted SQLite payloads (disable triggers/views/write ops/untrusted schema)
-    let _ = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true);
-    let _ = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false);
-    let _ = conn.execute_batch("PRAGMA query_only = ON;");
+    harden_sqlite(&conn);
 
     let sz = sqlite_bytes.len();
     let raw_ptr = unsafe { rusqlite::ffi::sqlite3_malloc64(sz as u64) } as *mut u8;
@@ -910,7 +917,7 @@ fn open_readonly_mem_sqlite(sqlite_bytes: &[u8]) -> Result<Connection, String> {
     Ok(conn)
 }
 
-fn get_table_names(conn: &Connection) -> HashSet<String> {
+pub(crate) fn get_table_names(conn: &Connection) -> HashSet<String> {
     let mut set = HashSet::new();
     let Ok(mut stmt) = conn.prepare("SELECT name FROM sqlite_master WHERE type='table'") else {
         return set;
@@ -924,7 +931,7 @@ fn get_table_names(conn: &Connection) -> HashSet<String> {
     set
 }
 
-fn query_table(conn: &Connection, tables: &HashSet<String>, name: &str) -> Vec<SqlRow> {
+pub(crate) fn query_table(conn: &Connection, tables: &HashSet<String>, name: &str) -> Vec<SqlRow> {
     if !tables.contains(name) {
         return Vec::new();
     }
@@ -973,7 +980,7 @@ fn get_f64(row: &SqlRow, keys: &[&str], fallback: f64) -> f64 {
     get_opt_f64(row, keys).unwrap_or(fallback)
 }
 
-fn get_str(row: &SqlRow, keys: &[&str], fallback: &str) -> String {
+pub(crate) fn get_str(row: &SqlRow, keys: &[&str], fallback: &str) -> String {
     for &k in keys {
         if let Some(v) = row.get(k) {
             match v {
@@ -1022,6 +1029,92 @@ struct MipmapInfoRecord {
     next_index: i64,
 }
 
+/// Dot shapes in the order of the list in Clip Studio.
+const CSP_TONE_SHAPES: [ToneDotShape; 24] = [
+    ToneDotShape::Circle,
+    ToneDotShape::Square,
+    ToneDotShape::Diamond,
+    ToneDotShape::Line,
+    ToneDotShape::Cross,
+    ToneDotShape::Ellipse,
+    ToneDotShape::Noise,
+    ToneDotShape::SugarPlum,
+    ToneDotShape::Asterisk,
+    ToneDotShape::Star,
+    ToneDotShape::Carrot,
+    ToneDotShape::CherryRound,
+    ToneDotShape::CherryMid,
+    ToneDotShape::CherryThin,
+    ToneDotShape::FlowerRound,
+    ToneDotShape::FlowerMid,
+    ToneDotShape::FlowerThin,
+    ToneDotShape::CloverRound,
+    ToneDotShape::CloverThin,
+    ToneDotShape::NinjaStar,
+    ToneDotShape::Gem,
+    ToneDotShape::Heart,
+    ToneDotShape::Clubs,
+    ToneDotShape::Spades,
+];
+
+/// Tone effect of a layer: section `EffectTone` of `LayerEffectInfo`, big endian. After the name:
+/// u32 on, f64 resolution of the frequency, u32 dot shape, u32 density source (2 = fixed),
+/// u32 fixed density in percent, f64 lines per inch, 8 unknown bytes, u32 angle in degrees.
+/// Source: crates/csp-format/src/tone.rs in github.com/nanikasheila/CLIP_STUDIO_PAINT_Format.
+fn parse_csp_layer_tone(row: &SqlRow, dpi: u32) -> Option<LayerTone> {
+    // Switching the effect off keeps its settings in the file
+    if get_i64(row, &["LayerEffectAttached"], 0) != 1 {
+        return None;
+    }
+    let info = get_bytes(row, &["LayerEffectInfo"])?;
+    // Sections start with u32 length and UTF-16 characters of their name
+    let section = |name: &str| {
+        let mut head = (name.len() as u32).to_be_bytes().to_vec();
+        head.extend(name.encode_utf16().flat_map(u16::to_be_bytes));
+        let at = info.windows(head.len()).position(|w| w == head)?;
+        info.get(at + head.len()..)
+    };
+    let tone = section("EffectTone")?.get(..44)?;
+    let f64_at = |off: usize| read_u64_be(tone, off).map(f64::from_bits);
+    if read_u32_be(tone, 0)? == 0 {
+        return None;
+    }
+    // The renderer counts lines at 72 dpi or more
+    let dpi = f64::from(dpi.max(72));
+    let frequency = f64_at(24)? * dpi / f64_at(4)?;
+    if !(1.0..=dpi).contains(&frequency) {
+        return None;
+    }
+    // Numbered as in the list of Clip Studio, from 1. Checked against its exports: 1, 2 and 4.
+    let shape = read_u32_be(tone, 12)? as usize;
+    let dot_shape = CSP_TONE_SHAPES.get(shape.wrapping_sub(1)).copied().unwrap_or_default();
+    // The turn after which the shape looks the same
+    let turn = match shape {
+        6..=7 | 4 => 180,
+        8..=24 => 360,
+        _ => 90,
+    };
+    let density_source = read_u32_be(tone, 16)?;
+    Some(LayerTone {
+        frequency: frequency as f32,
+        angle: (read_u32_be(tone, 40)? % turn) as f32,
+        dot_shape,
+        density: match density_source {
+            2 => Some(read_u32_be(tone, 20)?.clamp(1, 100) as f32),
+            _ => None,
+        },
+        // Unless the tone follows the brightness (1) or the layer expresses black only.
+        // Color layers keep an unused setting.
+        white: density_source != 1
+            && (!matches!(get_opt_i64(row, &["LayerColorTypeIndex"]), Some(1 | 2))
+                || get_i64(row, &["LayerColorTypeWhiteChecked"], 1) != 0),
+        // After the name: u32 size of the section, u32 on
+        reflect_opacity: section("EffectApplyOpacity")
+            .and_then(|s| read_u32_be(s, 4))
+            .is_none_or(|on| on != 0),
+    })
+}
+
 fn is_csp_fill_or_paper_layer(
     layer_row: &SqlRow,
     attr: Option<&ParsedOffscreenAttribute>,
@@ -1035,6 +1128,16 @@ fn is_csp_fill_or_paper_layer(
         "paper" | "用紙" | "papier" | "papel" | "бумага" | "紙"
     );
     layer_type == 1584 || layer_type == 1280 || has_mono_fill_info || has_init_fill || is_paper_name
+}
+
+/// Tone curves, colour balance and the like. They hold settings and a white bitmap, but no art.
+fn is_csp_correction_layer(layer_row: &SqlRow) -> bool {
+    get_bytes(layer_row, &["FilterLayerInfo"]).is_some_and(|info| !info.is_empty())
+}
+
+fn is_csp_layer_visible(layer_row: &SqlRow) -> bool {
+    get_i64(layer_row, &["LayerVisibility"], 1) & 1 != 0
+        && get_f64(layer_row, &["LayerOpacity"], 256.0) > 0.0
 }
 
 fn extract_draw_color_main_hex(layer_row: &SqlRow) -> Option<String> {
@@ -1132,6 +1235,7 @@ fn extract_solid_fill_color(
 struct FramePanel {
     points: Vec<(f64, f64)>,
     line_width: f64,
+    line_color: [u8; 3],
 }
 
 const MAX_FRAME_PANELS: usize = 4096;
@@ -1145,8 +1249,8 @@ const MAX_NATIVE_FRAME_POINTS: usize = 512;
 
 /// Parses a CSP `VectorObjectList.VectorData` payload into frame panel outlines.
 ///
-/// Object layout: u32 header size, u32, u32 point size, u32, u32 point count, ..., f64 line width
-/// at header offset 88. Each point record starts with f64 x, f64 y. Objects follow back to back.
+/// Object layout: u32 header size, u32, u32 point size, u32, u32 point count, ..., line color as
+/// three full-range u32 at header offset 40, f64 half line width at offset 88. Each point record starts with f64 x, f64 y. Objects follow back to back.
 ///
 /// Returns no panels unless the whole payload is readable: panels clip the folder's art, so an
 /// incomplete list would hide the art of the missing ones.
@@ -1187,15 +1291,20 @@ fn parse_frame_vector_panels(data: &[u8]) -> Vec<FramePanel> {
             })
             .filter(|(x, y)| x.is_finite() && y.is_finite())
             .collect();
-        let line_width = if hsize >= 96 {
+        let half_width = if hsize >= 96 {
             read_f64(off + 88).filter(|w| w.is_finite() && *w > 0.0 && *w < 1000.0)
         } else {
             None
         };
+        let color_channel = |i: usize| {
+            let value = if hsize >= 52 { read_u32_be(data, off + 40 + 4 * i) } else { None };
+            (value.unwrap_or(0) >> 24) as u8
+        };
         if points.len() >= 3 {
             panels.push(FramePanel {
                 points,
-                line_width: line_width.unwrap_or(0.0),
+                line_width: 2.0 * half_width.unwrap_or(0.0),
+                line_color: std::array::from_fn(color_channel),
             });
         }
         off = end;
@@ -1263,7 +1372,7 @@ fn fill_frame_panels_into_mask(
     }
 }
 
-/// Strokes panel outlines in opaque black into sparse document tiles. Each edge is a quad
+/// Strokes panel outlines in their opaque line color into sparse document tiles. Each edge is a quad
 /// extended by half the line width at both ends, which closes square corners.
 fn stroke_frame_panels_into_tiles(
     panels: &[FramePanel],
@@ -1286,6 +1395,7 @@ fn stroke_frame_panels_into_tiles(
     let ts = TILE_SIZE;
     for panel in panels.iter().filter(|p| p.line_width > 0.0) {
         let hw = panel.line_width / 2.0;
+        let [r, g, b] = panel.line_color;
         let n = panel.points.len();
         for i in 0..n {
             let (ax, ay) = (panel.points[i].0 + ox, panel.points[i].1 + oy);
@@ -1317,7 +1427,7 @@ fn stroke_frame_panels_into_tiles(
                     let start = (ly * ts + x % ts) * 4;
                     let stop = (ly * ts + (run_end - 1) % ts + 1) * 4;
                     for px in tile[start..stop].chunks_exact_mut(4) {
-                        px.copy_from_slice(&[0, 0, 0, 255]);
+                        px.copy_from_slice(&[r, g, b, 255]);
                     }
                     x = run_end;
                 }
@@ -1382,8 +1492,21 @@ fn size_on_canvas(bounds: [f64; 4], (ox, oy): (f64, f64), doc_w: u32, doc_h: u32
 #[derive(Debug, Clone)]
 struct Balloon {
     shapes: Vec<BalloonShape>,
-    /// Text boxes of balloon layers are relative to this point.
-    center: (f64, f64),
+    /// Centers of the balloons, without tails. Text boxes are relative to one of them.
+    centers: Vec<(f64, f64)>,
+}
+
+impl Balloon {
+    /// Where the box of a text starts from. Texts name their balloon counted from 1; 0 stands
+    /// for the page.
+    fn text_origin(&self, balloon: Option<u32>) -> (f64, f64) {
+        let index = match balloon {
+            Some(0) => return (0.0, 0.0),
+            Some(n) => n as usize - 1,
+            None => 0,
+        };
+        self.centers.get(index).or(self.centers.first()).copied().unwrap_or_default()
+    }
 }
 
 const MAX_EFFECTOR_GRAPHS: usize = 4096;
@@ -1532,10 +1655,38 @@ fn parse_balloon(
     if !matches!(hsize, 96 | 100) || read_u32_be(data, hsize - 24)? != BALLOON_KIND {
         return None;
     }
-    let bound = |i: usize| read_u32_be(data, 24 + i * 4).map(|v| f64::from(v as i32));
-    let center = ((bound(0)? + bound(2)?) / 2.0, (bound(1)? + bound(3)?) / 2.0);
+    let centers = balloon_centers(data);
+    if centers.is_empty() {
+        return None;
+    }
     let shapes = parse_balloon_shapes(data, brushes, points_left).unwrap_or_default();
-    Some(Balloon { shapes, center })
+    Some(Balloon { shapes, centers })
+}
+
+/// Centers of the balloons up to the first header that cannot be read.
+fn balloon_centers(data: &[u8]) -> Vec<(f64, f64)> {
+    let mut centers = Vec::new();
+    let mut off = 0usize;
+    let mut next = || {
+        let header = data.get(off..)?;
+        let hsize = read_u32_be(header, 0)? as usize;
+        if !matches!(hsize, 96 | 100) {
+            return None;
+        }
+        let is_balloon = read_u32_be(header, hsize - 24)? == BALLOON_KIND;
+        let bound = |i: usize| read_u32_be(header, 24 + i * 4).map(|v| f64::from(v as i32));
+        let center = ((bound(0)? + bound(2)?) / 2.0, (bound(1)? + bound(3)?) / 2.0);
+        let points = (read_u32_be(header, 8)? as usize).checked_mul(read_u32_be(header, 16)? as usize)?;
+        off = off.checked_add(hsize)?.checked_add(points)?;
+        Some((is_balloon, center))
+    };
+    for _ in 0..MAX_BALLOON_SHAPES {
+        let Some((is_balloon, center)) = next() else { break };
+        if is_balloon {
+            centers.push(center);
+        }
+    }
+    centers
 }
 
 fn parse_balloon_shapes(
@@ -1606,20 +1757,14 @@ fn parse_balloon_shapes(
         } else if kind == BALLOON_KIND {
             let opacity = f64_at(off + 64).filter(|v| v.is_finite()).unwrap_or(1.0);
             let alpha = (opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
-            // CSP shows shapes other than hand-drawn ones in black and white
-            let (line_color, fill_color) = if flags & 0x2000 != 0 {
-                (color_at(off + 40, alpha)?, color_at(off + 52, alpha)?)
-            } else {
-                ([0, 0, 0, alpha], [255, 255, 255, alpha])
-            };
             let radius = f64_at(points_at - 12).filter(|r| (0.0..500.0).contains(r))?;
             let brush = brushes.get(&i64::from(u32_at(points_at - 20)?));
             let scale = |p: &BalloonPoint| brush.map_or(1.0, |b| b.scale(p.pressure));
             shapes.push(BalloonShape {
                 points,
                 line_radii: outline.iter().map(|p| radius * scale(p)).collect(),
-                line_color,
-                fill_color,
+                line_color: color_at(off + 40, alpha)?,
+                fill_color: color_at(off + 52, alpha)?,
             });
         } else {
             return None;
@@ -1861,7 +2006,18 @@ fn frame_panels_to_comic_frames(
     (ox, oy): (f64, f64),
     dpi: u32,
     clip_children: bool,
+    color_type: i64,
 ) -> Vec<ComicFrame> {
+    // Gray and monochrome folders show the line color in their own colors
+    let line_color = |[r, g, b]: [u8; 3]| {
+        let gray = ((r as u32 * 299 + g as u32 * 587 + b as u32 * 114) / 1000) as u8;
+        match color_type {
+            1 => rgb_to_hex(gray, gray, gray),
+            2 if gray < 128 => rgb_to_hex(0, 0, 0),
+            2 => rgb_to_hex(255, 255, 255),
+            _ => rgb_to_hex(r, g, b),
+        }
+    };
     let mm_to_px = |mm: f64| (mm * dpi as f64 / 25.4) as f32;
     panels
         .iter()
@@ -1883,12 +2039,14 @@ fn frame_panels_to_comic_frames(
             clip_children,
             fill_background: Some(false),
             fill_color: None,
-            stroke_color: Some("#000000".to_string()),
+            stroke_color: Some(line_color(panel.line_color)),
         })
         .collect()
 }
 
-/// Text of a CSP text layer, read from `TextLayerString` and `TextLayerAttributes`.
+const MAX_TEXTS_PER_LAYER: usize = 256;
+
+/// One text of a CSP text layer.
 #[derive(Debug, Clone)]
 struct CspText {
     text: String,
@@ -1899,16 +2057,40 @@ struct CspText {
     top: i32,
     /// Offscreen holding CSP's own rendering of the text box.
     image_offscreen: Option<i64>,
+    /// Number of the balloon the box is relative to, see [`Balloon::text_origin`].
+    balloon: Option<u32>,
 }
 
-/// Reads a CSP text layer. `TextLayerAttributes` is a little-endian list of
-/// `[u32 id][u32 size][payload]` records. Ids used: 0x1f font name, 0x20 size (pt x 100),
-/// 0x2a text box (i32 left, top, right, bottom), 0x32 rendered image offscreen.
-fn parse_csp_text_layer(row: &SqlRow) -> Option<CspText> {
-    let text = get_str(row, &["TextLayerString"], "")
+/// Reads the texts of a CSP text layer. The first is in `TextLayerString` and
+/// `TextLayerAttributes`, the others are in arrays with a little-endian u32 size before each entry.
+fn parse_csp_text_layer(row: &SqlRow) -> Vec<CspText> {
+    let entries = |key: &str| {
+        let mut rest = get_bytes(row, &[key]).unwrap_or_default();
+        std::iter::from_fn(move || {
+            let (size, tail) = rest.split_first_chunk::<4>()?;
+            let (entry, tail) = tail.split_at_checked(u32::from_le_bytes(*size) as usize)?;
+            rest = tail;
+            Some(entry)
+        })
+    };
+    let first = parse_csp_text(
+        &get_str(row, &["TextLayerString"], ""),
+        get_bytes(row, &["TextLayerAttributes"]).unwrap_or_default(),
+    );
+    let others = entries("TextLayerStringArray")
+        .zip(entries("TextLayerAttributesArray"))
+        .filter_map(|(text, attrs)| parse_csp_text(&String::from_utf8_lossy(text), attrs));
+    first.into_iter().chain(others).take(MAX_TEXTS_PER_LAYER).collect()
+}
+
+/// `attrs` is a little-endian list of `[u32 id][u32 size][payload]` records. Ids used: 0x1f font
+/// name, 0x20 size (pt x 100), 0x2a text box (i32 left, top, right, bottom), 0x2d balloon number,
+/// 0x32 rendered image offscreen.
+fn parse_csp_text(text: &str, attrs: &[u8]) -> Option<CspText> {
+    let text = text
+        .trim_end_matches('\0')
         .replace("\r\n", "\n")
         .replace('\r', "\n");
-    let attrs = get_bytes(row, &["TextLayerAttributes"])?;
     if text.trim().is_empty() {
         return None;
     }
@@ -1921,6 +2103,7 @@ fn parse_csp_text_layer(row: &SqlRow) -> Option<CspText> {
     let mut size_pt = None;
     let mut bounds = None;
     let mut image_offscreen = None;
+    let mut balloon = None;
     let mut off = 0usize;
     while let (Some(id), Some(size)) = (le_u32(attrs, off), le_u32(attrs, off + 4)) {
         let Some(data) = attrs.get(off + 8..off + 8 + size as usize) else {
@@ -1941,6 +2124,7 @@ fn parse_csp_text_layer(row: &SqlRow) -> Option<CspText> {
                     bounds = Some((l, t));
                 }
             }
+            0x2d => balloon = le_u32(data, 0),
             0x32 => image_offscreen = i32_at(0).filter(|&v| v > 0).map(i64::from),
             _ => {}
         }
@@ -1955,6 +2139,7 @@ fn parse_csp_text_layer(row: &SqlRow) -> Option<CspText> {
         left,
         top,
         image_offscreen,
+        balloon,
     })
 }
 
@@ -2135,6 +2320,14 @@ pub fn clip_page_color_type(bytes: &[u8]) -> Option<i64> {
 /// Parses a `.clip` / `.csp` / `.lip` file buffer natively using bundled rusqlite + flate2 + rayon,
 /// returning raw assembled layers ready for direct zero-copy hydration into `ink-engine`.
 pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocumentAssembled, String> {
+    parse_clip_with_skipped(bytes).map(|(document, _)| document)
+}
+
+/// The document and the number of visible correction layers that were left out: the app has no
+/// equivalent for them.
+pub fn parse_clip_with_skipped(
+    bytes: &[u8],
+) -> Result<(crate::doc_wire::ParsedDocumentAssembled, usize), String> {
     let chunks = parse_csp_chunks(bytes);
     let sqlite_data = find_sqlite_data(&chunks, bytes).ok_or_else(|| {
         "Could not find SQLite database metadata within Clip Studio Paint file.".to_string()
@@ -2159,8 +2352,8 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
         let raw_h = get_f64(c, &["CanvasHeight"], 900.0);
         let px_w = convert_csp_canvas_dim_to_px(raw_w, canvas_unit, raw_dpi);
         let px_h = convert_csp_canvas_dim_to_px(raw_h, canvas_unit, raw_dpi);
-        width = (px_w.round() as i64).clamp(1, MAX_CANVAS_DIM as i64) as u32;
-        height = (px_h.round() as i64).clamp(1, MAX_CANVAS_DIM as i64) as u32;
+        width = (px_w.round() as i64).clamp(1, u32::MAX as i64) as u32;
+        height = (px_h.round() as i64).clamp(1, u32::MAX as i64) as u32;
         root_folder_id = get_opt_i64(c, &["CanvasRootFolder"]);
     }
 
@@ -2418,6 +2611,13 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
         }
     }
 
+    let max_side = ink_engine::MAX_CANVAS_DIM;
+    if width > max_side || height > max_side {
+        return Err(format!(
+            "The canvas is {width} x {height} px. Ink Studio opens canvases of up to {max_side} px per side."
+        ));
+    }
+
     // Collect flattened layer plan in Ink Studio's top-to-bottom stack order first,
     // then decode all raster/mask payloads across layers in parallel!
     #[derive(Clone)]
@@ -2451,7 +2651,11 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
         /// The panel interiors replace a CSP mask without usable pixels.
         vector_mask: bool,
         text: Option<CspText>,
+        /// Further texts of the layer, with CSP's rendering of them.
+        more_texts: Vec<(CspText, Option<OffscreenRecord>)>,
         balloon: Option<&'a Balloon>,
+        /// Balloons move with the layer only. Frame panels also move with its mask.
+        balloon_origin: (f64, f64),
     }
 
     let resolve_render_offscreen = |row: &SqlRow, main_id: i64| -> Option<OffscreenRecord> {
@@ -2530,6 +2734,19 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
         if depth > MAX_FOLDER_DEPTH || plans.len() >= MAX_LAYERS {
             return;
         }
+        if is_csp_correction_layer(row) {
+            // Layers clipped to it must not end up clipped to the layer below it. They are hidden
+            // together with it.
+            if get_i64(row, &["LayerClip"], 0) == 0 {
+                let siblings = plans.iter_mut().rev().filter(|p| p.parent_id == parent_id);
+                // The border of a frame folder is never clipped and comes right after its folder
+                for p in siblings.take_while(|p| p.clipped || p.is_frame_border_overlay) {
+                    p.clipped = false;
+                    p.visible &= is_csp_layer_visible(row);
+                }
+            }
+            return;
+        }
         let main_id = get_i64(row, &["MainId"], (*seq + 1) as i64);
         let name = get_str(row, &["LayerName"], &format!("Layer {}", main_id));
         let layer_folder = get_opt_i64(row, &["LayerFolder"]);
@@ -2559,29 +2776,40 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
                 0.0,
             ))
         .round() as i32;
-        let mask_offset_x = (base_ox
-            + get_f64(row, &["LayerMaskOffsetX"], 0.0)
+        // CSP moves the panels of a frame folder together with its mask
+        let frame_origin = (
+            base_ox + get_f64(row, &["LayerMaskOffsetX"], 0.0),
+            base_oy + get_f64(row, &["LayerMaskOffsetY"], 0.0),
+        );
+        let mask_offset_x = (frame_origin.0
             + get_f64(row, &["LayerMaskOffscrOffsetX"], 0.0))
         .round() as i32;
-        let mask_offset_y = (base_oy
-            + get_f64(row, &["LayerMaskOffsetY"], 0.0)
+        let mask_offset_y = (frame_origin.1
             + get_f64(row, &["LayerMaskOffscrOffsetY"], 0.0))
         .round() as i32;
 
         // Text layers take their initial pixels from CSP's own rendering of the text box
         let balloon = balloons.get(&(get_i64(row, &["VectorNormalBalloonIndex"], 0), main_id));
-        let text = parse_csp_text_layer(row).map(|mut t| {
-            let (cx, cy) = balloon.map_or((0.0, 0.0), |b| b.center);
-            t.left += (base_ox + cx).round() as i32;
-            t.top += (base_oy + cy).round() as i32;
-            t
+        // Each rendering belongs to one text, so a damaged file cannot have it decoded many times
+        let mut used_images = HashSet::new();
+        let mut texts = parse_csp_text_layer(row).into_iter().map(|mut t| {
+            let (cx, cy) = balloon.map_or((0.0, 0.0), |b| b.text_origin(t.balloon));
+            t.left = t.left.saturating_add((base_ox + cx).round() as i32);
+            t.top = t.top.saturating_add((base_oy + cy).round() as i32);
+            let image = t
+                .image_offscreen
+                .and_then(|id| offscreen_by_id.get(&id))
+                .filter(|o| exta_chunks.contains_key(&o.block_data_id))
+                .filter(|o| used_images.insert(o.block_data_id.clone()));
+            (t, image.cloned())
         });
-        let text_image = text
-            .as_ref()
-            .and_then(|t| offscreen_by_id.get(&t.image_offscreen?))
-            .filter(|o| exta_chunks.contains_key(&o.block_data_id));
-        let (render_offscreen, offset_x, offset_y) = match (&text, text_image) {
-            (Some(t), Some(img)) => (Some(img.clone()), t.left, t.top),
+        let (text, text_image) = texts.next().unzip();
+        // The Story Information layer is not drawn: its page number and author are not needed
+        let more_texts: Vec<_> = texts.filter(|_| layer_type != 800).collect();
+        let (render_offscreen, offset_x, offset_y) = match (&text, text_image.flatten()) {
+            (Some(t), Some(img)) => (Some(img), t.left, t.top),
+            // The rendering found for the layer can be the one of another text
+            (Some(t), None) if !more_texts.is_empty() => (None, t.left, t.top),
             _ => (resolve_render(row, main_id), offset_x, offset_y),
         };
         let comic_frame_mm = get_i64(row, &["ComicFrameLineMipmap"], 0);
@@ -2686,11 +2914,13 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
                     row,
                     is_bottom_most_root: false,
                     is_frame_border_overlay: true,
-                    frame_origin: (base_ox, base_oy),
+                    frame_origin,
                     native_frames: false,
                     vector_mask: false,
                     text: None,
+                    more_texts: Vec::new(),
                     balloon: None,
+                    balloon_origin: (0.0, 0.0),
                 });
             }
         }
@@ -2727,11 +2957,13 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
             is_bottom_most_root,
             is_frame_border_overlay: false,
             frame_panels,
-            frame_origin: (base_ox, base_oy),
+            frame_origin,
             native_frames,
             vector_mask,
             text,
+            more_texts,
             balloon,
+            balloon_origin: (base_ox, base_oy),
         };
         plans.push(plan);
 
@@ -2848,7 +3080,7 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
 
     // A damaged file could ask for far more balloon paint or memory than the canvas needs.
     // Balloons that are unreadable or beyond the limits are left out: a text stays a plain text layer.
-    static NO_BALLOON: Balloon = Balloon { shapes: Vec::new(), center: (0.0, 0.0) };
+    static NO_BALLOON: Balloon = Balloon { shapes: Vec::new(), centers: Vec::new() };
     let canvas = f64::from(width) * f64::from(height);
     let mut paint_left = MAX_BALLOON_PAINT * canvas.max(MIN_BALLOON_PAINT_CANVAS);
     let mut tiles_left = MAX_BALLOON_TILES;
@@ -2858,8 +3090,8 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
         let Some(balloon) = plan.balloon else {
             continue;
         };
-        let paint = balloon.paint(plan.frame_origin, width, height);
-        let tiles = balloon.tile_count(plan.frame_origin, width, height);
+        let paint = balloon.paint(plan.balloon_origin, width, height);
+        let tiles = balloon.tile_count(plan.balloon_origin, width, height);
         let fits = !balloon.shapes.is_empty() && tiles <= tiles_left;
         match paint.filter(|&p| fits && p <= paint_left) {
             Some(paint) => {
@@ -2870,14 +3102,18 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
         }
     }
 
-    // Text and balloon become a folder with two layers
+    // A text with a balloon or with more texts becomes a folder with a layer for each
+    let mut more_texts_left = MAX_LAYERS.saturating_sub(plans.len());
     let plans: Vec<LayerPlan<'_>> = plans
         .into_iter()
-        .flat_map(|plan| {
-            if plan.balloon.is_none() || plan.text.is_none() {
+        .flat_map(|mut plan| {
+            let mut more_texts = std::mem::take(&mut plan.more_texts);
+            more_texts.truncate(more_texts_left);
+            more_texts_left -= more_texts.len();
+            if plan.text.is_none() || (plan.balloon.is_none() && more_texts.is_empty()) {
                 vec![plan]
             } else {
-                // The folder stands for the CSP layer: it blends, clips and masks both as one
+                // The folder stands for the CSP layer: it blends, clips and masks them as one
                 let part = |kind: &str| LayerPlan {
                     name: format!("{} ({kind})", plan.name),
                     parent_id: Some(plan.id.clone()),
@@ -2893,12 +3129,23 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
                     ..plan.clone()
                 };
                 let text = LayerPlan { balloon: None, id: format!("{}-text", plan.id), ..part("Text") };
-                let balloon = LayerPlan {
+                let others = more_texts.into_iter().enumerate().map(|(i, (t, image))| LayerPlan {
+                    id: format!("{}-text-{}", plan.id, i + 2),
+                    offset_x: t.left,
+                    offset_y: t.top,
+                    text: Some(t),
+                    balloon: None,
+                    render_offscreen: image,
+                    ..part(&format!("Text {}", i + 2))
+                });
+                let mut parts = vec![text];
+                parts.extend(others);
+                parts.extend(plan.balloon.is_some().then(|| LayerPlan {
                     id: format!("{}-balloon", plan.id),
                     text: None,
                     render_offscreen: None,
                     ..part("Balloon")
-                };
+                }));
                 let folder = LayerPlan {
                     is_folder: true,
                     collapsed: true,
@@ -2907,7 +3154,8 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
                     render_offscreen: None,
                     ..plan
                 };
-                vec![folder, text, balloon]
+                parts.insert(0, folder);
+                parts
             }
         })
         .collect();
@@ -3001,6 +3249,11 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
                             plan.frame_origin,
                             dpi,
                             plan.mask_enabled,
+                            get_i64(
+                                plan.row,
+                                &["ComicFrameColorTypeIndex", "LayerColorTypeIndex"],
+                                0,
+                            ),
                         )
                     });
                 return AssembledLayer {
@@ -3031,6 +3284,7 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
                     tiles: Vec::new(),
                     mask,
                     text_data: None,
+                    tone: None,
                 };
             }
 
@@ -3156,7 +3410,7 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
             }
 
             if let Some(balloon) = plan.balloon {
-                draw_balloon_into_tiles(balloon, plan.frame_origin, width, height, &mut tile_map);
+                draw_balloon_into_tiles(balloon, plan.balloon_origin, width, height, &mut tile_map);
             }
 
             let tiles: Vec<RawTile> = tile_map
@@ -3218,6 +3472,7 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
                     (None, None) => "raster",
                 }
                 .to_string(),
+                tone: parse_csp_layer_tone(plan.row, dpi).filter(|_| !plan.is_frame_border_overlay),
                 text_data: plan.text.as_ref().map(|t| csp_text_to_text_data(t, dpi)),
                 id: plan.id,
                 name: plan.name,
@@ -3243,14 +3498,19 @@ pub fn parse_clip_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocum
         })
         .collect();
 
-    Ok(crate::doc_wire::ParsedDocumentAssembled {
+    let skipped_correction_layers = layer_rows
+        .iter()
+        .filter(|row| is_csp_correction_layer(row) && is_csp_layer_visible(row))
+        .count();
+    let document = crate::doc_wire::ParsedDocumentAssembled {
         width,
         height,
         dpi,
         color_mode: "color".to_string(),
         preview,
         layers: assembled,
-    })
+    };
+    Ok((document, skipped_correction_layers))
 }
 
 /// Parses a `.clip` / `.csp` / `.lip` file buffer natively using bundled rusqlite + flate2 + rayon,
@@ -3534,7 +3794,6 @@ fn decode_png_rgba8(buf: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
 fn inspect_png_color_semantics(
     png_bytes: &[u8],
     xml_expr: Option<&str>,
-    is_paper_texture: bool,
 ) -> (Option<String>, bool) {
     let Some((_, _, rgba)) = decode_png_rgba8(png_bytes) else {
         return (xml_expr.map(|s| s.to_string()), false);
@@ -3558,7 +3817,7 @@ fn inspect_png_color_semantics(
     let expr = xml_expr
         .map(|s| s.to_string())
         .unwrap_or_else(|| if has_color { "color".to_string() } else { "gray".to_string() });
-    let has_sub_color = has_alpha && detect_has_sub_color(&rgba, &expr, is_paper_texture);
+    let has_sub_color = has_alpha && detect_has_sub_color(&rgba, &expr);
     (Some(expr), has_sub_color)
 }
 
@@ -3977,8 +4236,8 @@ fn infer_expression_color_from_tile_len(len: usize) -> &'static str {
     }
 }
 
-fn detect_has_sub_color(rgba: &[u8], expression_color: &str, is_paper_texture: bool) -> bool {
-    if is_paper_texture || (expression_color != "gray" && expression_color != "monochrome") {
+fn detect_has_sub_color(rgba: &[u8], expression_color: &str) -> bool {
+    if expression_color != "gray" && expression_color != "monochrome" {
         return false;
     }
     let mut opaque_count: usize = 0;
@@ -4457,8 +4716,7 @@ fn decode_csp_layer_to_rgba(
         .expression_color
         .clone()
         .unwrap_or_else(|| inferred_expr.unwrap_or("gray").to_string());
-    let has_sub_color =
-        detect_has_sub_color(&canvas_rgba, &expression_color, xml_meta.is_paper_texture);
+    let has_sub_color = detect_has_sub_color(&canvas_rgba, &expression_color);
 
     Some(DecodedLayerImage {
         width: out_w,
@@ -4546,11 +4804,8 @@ fn decode_material_file_blob(file_data: &[u8]) -> DecodedMaterialBlob {
             });
         if let Some(te) = thumb_entry {
             if let Some((w, h)) = parse_png_dimensions(te.data) {
-                let (expression_color, has_sub_color) = inspect_png_color_semantics(
-                    te.data,
-                    xml_meta.expression_color.as_deref(),
-                    xml_meta.is_paper_texture,
-                );
+                let (expression_color, has_sub_color) =
+                    inspect_png_color_semantics(te.data, xml_meta.expression_color.as_deref());
                 return DecodedMaterialBlob {
                     png_bytes: Some(te.data.to_vec()),
                     width: Some(w),
@@ -4612,8 +4867,12 @@ fn decode_material_file_blob(file_data: &[u8]) -> DecodedMaterialBlob {
     }
 }
 
-fn format_node_uuid(row: &SqlRow) -> Option<String> {
-    for &key in &["NodeUuid", "NodeUUID", "Uuid", "UUID"] {
+pub(crate) fn format_node_uuid(row: &SqlRow) -> Option<String> {
+    format_uuid_column(row, &["NodeUuid", "NodeUUID", "Uuid", "UUID"])
+}
+
+fn format_uuid_column(row: &SqlRow, keys: &[&str]) -> Option<String> {
+    for &key in keys {
         if let Some(val) = row.get(key) {
             match val {
                 Value::Text(s) => {
@@ -4651,7 +4910,7 @@ fn format_node_uuid(row: &SqlRow) -> Option<String> {
     None
 }
 
-fn get_case_insensitive_opt_i64(row: &SqlRow, target_keys_lower: &[&str]) -> Option<i64> {
+pub(crate) fn get_case_insensitive_opt_i64(row: &SqlRow, target_keys_lower: &[&str]) -> Option<i64> {
     for (k, v) in row {
         let kl = k.to_ascii_lowercase();
         if target_keys_lower.iter().any(|&t| t == kl) {
@@ -4663,6 +4922,52 @@ fn get_case_insensitive_opt_i64(row: &SqlRow, target_keys_lower: &[&str]) -> Opt
         }
     }
     None
+}
+
+/// `Node` columns that point at a `Variant` row. Clip Studio 5 spells them `NodeVariantID` and
+/// `NodeInitVariantID`; SQLite ignores the case of column names, so the lookup does too.
+pub(crate) const NODE_VARIANT_ID_COLUMNS: &[&str] = &["nodevariantid"];
+const NODE_INIT_VARIANT_ID_COLUMNS: &[&str] = &["nodeinitvariantid"];
+
+/// Variant columns that name the secondary (dual brush) variant of a brush.
+pub(crate) const DUAL_VARIANT_ID_COLUMNS: &[&str] = &[
+    "dualbrushvariantid",
+    "dualvariantid",
+    "brushdualvariantid",
+    "secondaryvariantid",
+    "subvariantid",
+];
+
+/// Looks up `Variant` rows by `VariantID`, falling back to `_PW_ID`.
+struct SutVariantIndex {
+    by_variant_id: HashMap<i64, usize>,
+    by_pw_id: HashMap<i64, usize>,
+}
+
+impl SutVariantIndex {
+    fn build(all_variants: &[SqlRow]) -> Self {
+        let mut by_variant_id = HashMap::new();
+        let mut by_pw_id = HashMap::new();
+        for (idx, vrow) in all_variants.iter().enumerate() {
+            if let Some(vid) = get_opt_i64(vrow, &["VariantID"]) {
+                by_variant_id.entry(vid).or_insert(idx);
+            }
+            if let Some(pwid) = get_opt_i64(vrow, &["_PW_ID"]) {
+                by_pw_id.entry(pwid).or_insert(idx);
+            }
+        }
+        Self {
+            by_variant_id,
+            by_pw_id,
+        }
+    }
+
+    fn resolve(&self, vid: i64) -> Option<usize> {
+        self.by_variant_id
+            .get(&vid)
+            .or_else(|| self.by_pw_id.get(&vid))
+            .copied()
+    }
 }
 
 struct SelectedSutNodesAndVariants {
@@ -4684,30 +4989,15 @@ fn select_sut_nodes_and_variants(
     let all_nodes = query_table(conn, tables, "Node");
     let all_variants = query_table(conn, tables, "Variant");
 
-    let mut variant_by_variant_id = HashMap::<i64, usize>::new();
-    let mut variant_by_pw_id = HashMap::<i64, usize>::new();
-    for (idx, vrow) in all_variants.iter().enumerate() {
-        if let Some(vid) = get_opt_i64(vrow, &["VariantID"]) {
-            variant_by_variant_id.entry(vid).or_insert(idx);
-        }
-        if let Some(pwid) = get_opt_i64(vrow, &["_PW_ID"]) {
-            variant_by_pw_id.entry(pwid).or_insert(idx);
-        }
-    }
-
-    let resolve_variant_idx = |vid: i64| -> Option<usize> {
-        variant_by_variant_id
-            .get(&vid)
-            .or_else(|| variant_by_pw_id.get(&vid))
-            .copied()
-    };
+    let variant_index = SutVariantIndex::build(&all_variants);
+    let resolve_variant_idx = |vid: i64| variant_index.resolve(vid);
 
     // Priority 1: Node row with NodeVariantId > 0 matching an existing VariantID / _PW_ID
     let chosen_node_idx: Option<usize> = all_nodes
         .iter()
         .enumerate()
         .filter(|(_, n)| {
-            get_opt_i64(n, &["NodeVariantId"])
+            get_case_insensitive_opt_i64(n, NODE_VARIANT_ID_COLUMNS)
                 .filter(|&v| v > 0)
                 .and_then(resolve_variant_idx)
                 .is_some()
@@ -4722,12 +5012,12 @@ fn select_sut_nodes_and_variants(
         .or_else(|| {
             all_nodes
                 .iter()
-                .position(|n| get_opt_i64(n, &["NodeVariantId"]).map_or(false, |v| v > 0))
+                .position(|n| get_case_insensitive_opt_i64(n, NODE_VARIANT_ID_COLUMNS).map_or(false, |v| v > 0))
         })
         // Priority 3: Node row with NodeInitVariantId > 0 matching a Variant row
         .or_else(|| {
             all_nodes.iter().position(|n| {
-                get_opt_i64(n, &["NodeInitVariantId"])
+                get_case_insensitive_opt_i64(n, NODE_INIT_VARIANT_ID_COLUMNS)
                     .filter(|&v| v > 0)
                     .and_then(resolve_variant_idx)
                     .is_some()
@@ -4767,10 +5057,10 @@ fn select_sut_nodes_and_variants(
 
     let node_uuid = chosen_node.and_then(format_node_uuid);
     let node_variant_id = chosen_node
-        .and_then(|n| get_opt_i64(n, &["NodeVariantId"]))
+        .and_then(|n| get_case_insensitive_opt_i64(n, NODE_VARIANT_ID_COLUMNS))
         .filter(|&v| v > 0);
     let node_init_variant_id = chosen_node
-        .and_then(|n| get_opt_i64(n, &["NodeInitVariantId"]))
+        .and_then(|n| get_case_insensitive_opt_i64(n, NODE_INIT_VARIANT_ID_COLUMNS))
         .filter(|&v| v > 0);
 
     let primary_idx = node_variant_id
@@ -4796,17 +5086,8 @@ fn select_sut_nodes_and_variants(
     let dual_idx: Option<usize> = primary_idx.and_then(|p_idx| {
         let p_row = &all_variants[p_idx];
         // Priority 1: Explicit DualBrushVariantId / DualVariantId / SecondaryVariantId reference
-        if let Some(dvid) = get_case_insensitive_opt_i64(
-            p_row,
-            &[
-                "dualbrushvariantid",
-                "dualvariantid",
-                "brushdualvariantid",
-                "secondaryvariantid",
-                "subvariantid",
-            ],
-        )
-        .filter(|&v| v > 0)
+        if let Some(dvid) =
+            get_case_insensitive_opt_i64(p_row, DUAL_VARIANT_ID_COLUMNS).filter(|&v| v > 0)
         {
             if let Some(idx) = resolve_variant_idx(dvid) {
                 if idx != p_idx {
@@ -4819,7 +5100,7 @@ fn select_sut_nodes_and_variants(
             if Some(n_idx) == chosen_node_idx {
                 continue;
             }
-            if let Some(nvid) = get_opt_i64(n, &["NodeVariantId"]).filter(|&v| v > 0) {
+            if let Some(nvid) = get_case_insensitive_opt_i64(n, NODE_VARIANT_ID_COLUMNS).filter(|&v| v > 0) {
                 if let Some(idx) = resolve_variant_idx(nvid) {
                     if idx != p_idx {
                         return Some(idx);
@@ -4942,35 +5223,16 @@ pub struct SutExtractMeta {
     pub materials: Vec<SutMaterialRow>,
 }
 
-/// Extracts Node, Variant (primary + optional dual/secondary), and full-resolution decoded
-/// MaterialFile rows from a `.sut` brush file natively in Rust without needing WASM `sql.js`.
-/// Binary wire format: `[magic: "SUTD"][meta_json_len: u32 LE][meta_json][blob_section]`
-pub fn extract_sut_sqlite_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
-    let chunks = parse_csp_chunks(bytes);
-    let sqlite_data = find_sqlite_data(&chunks, bytes).ok_or_else(|| {
-        "Invalid Clip Studio Paint file: No SQLite database header found in .sut".to_string()
-    })?;
+/// One brush tip or paper texture: row id, `OriginalPath`, tar of the material folder, `CatalogPath`.
+pub(crate) type RawSutMaterial = (String, String, Vec<u8>, String);
 
-    let conn = open_readonly_mem_sqlite(sqlite_data)?;
-    let tables = get_table_names(&conn);
-
-    let selected = select_sut_nodes_and_variants(&conn, &tables);
-
-    let mut blobs = Vec::<u8>::new();
-    let (variant_scalars, variant_blobs) = if let Some(ref pv) = selected.primary_variant {
-        split_variant_row(pv, &mut blobs)?
-    } else {
-        (HashMap::new(), HashMap::new())
-    };
-
-    let (dual_variant_scalars, dual_variant_blobs) = if let Some(ref dv) = selected.dual_variant {
-        let (ds, db) = split_variant_row(dv, &mut blobs)?;
-        (Some(ds), Some(db))
-    } else {
-        (None, None)
-    };
-
-    let mut raw_materials: Vec<(String, String, Vec<u8>, String)> = Vec::new();
+/// Reads the `MaterialFile` rows (brush tips and paper textures).
+fn read_sut_materials(
+    conn: &Connection,
+    tables: &HashSet<String>,
+    max_materials: usize,
+) -> Vec<RawSutMaterial> {
+    let mut raw_materials: Vec<RawSutMaterial> = Vec::new();
     if tables.contains("MaterialFile") {
         if let Ok(mut stmt) =
             conn.prepare("SELECT _PW_ID, OriginalPath, FileData, CatalogPath FROM MaterialFile")
@@ -4995,7 +5257,7 @@ pub fn extract_sut_sqlite_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
                 };
                 Ok((pw_id, orig, data, cat))
             }) {
-                for item in rows.flatten().take(MAX_SUT_MATERIALS) {
+                for item in rows.flatten().take(max_materials) {
                     if !item.2.is_empty() {
                         raw_materials.push(item);
                     }
@@ -5003,9 +5265,17 @@ pub fn extract_sut_sqlite_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
             }
         }
     }
+    raw_materials
+}
 
+/// Decodes the materials and appends their bytes to `blobs`.
+fn decode_sut_materials(
+    raw_materials: Vec<RawSutMaterial>,
+    keep_decoded_archives: bool,
+    blobs: &mut Vec<u8>,
+) -> Result<Vec<SutMaterialRow>, String> {
     // Decode all MaterialFile TAR + data/*.layer archives in parallel via Rayon
-    let decoded_materials: Vec<((String, String, Vec<u8>, String), DecodedMaterialBlob)> =
+    let decoded_materials: Vec<(RawSutMaterial, DecodedMaterialBlob)> =
         raw_materials
             .into_par_iter()
             .map(|item| {
@@ -5018,9 +5288,15 @@ pub fn extract_sut_sqlite_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
     for ((pw_id, original_path, data, catalog_path), decoded) in decoded_materials {
         let off = u32::try_from(blobs.len())
             .map_err(|_| "SUT material payload exceeds 4 GB".to_string())?;
-        let len = u32::try_from(data.len())
+        // The raw archive is only needed again when the full-resolution layer did not decode.
+        let raw: &[u8] = if keep_decoded_archives || decoded.source != "layer" {
+            &data
+        } else {
+            &[]
+        };
+        let len = u32::try_from(raw.len())
             .map_err(|_| "SUT material exceeds 4 GB".to_string())?;
-        blobs.extend_from_slice(&data);
+        blobs.extend_from_slice(raw);
 
         let (decoded_png_offset, decoded_png_len) = if let Some(png) = decoded.png_bytes {
             let png_off = u32::try_from(blobs.len())
@@ -5049,6 +5325,39 @@ pub fn extract_sut_sqlite_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
             decoded_from_layer: Some(decoded.source == "layer"),
         });
     }
+    Ok(materials)
+}
+
+/// Extracts Node, Variant (primary + optional dual/secondary), and full-resolution decoded
+/// MaterialFile rows from a `.sut` brush file natively in Rust without needing WASM `sql.js`.
+/// Binary wire format: `[magic: "SUTD"][meta_json_len: u32 LE][meta_json][blob_section]`
+pub fn extract_sut_sqlite_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let chunks = parse_csp_chunks(bytes);
+    let sqlite_data = find_sqlite_data(&chunks, bytes).ok_or_else(|| {
+        "Invalid Clip Studio Paint file: No SQLite database header found in .sut".to_string()
+    })?;
+
+    let conn = open_readonly_mem_sqlite(sqlite_data)?;
+    let tables = get_table_names(&conn);
+
+    let selected = select_sut_nodes_and_variants(&conn, &tables);
+
+    let mut blobs = Vec::<u8>::new();
+    let (variant_scalars, variant_blobs) = if let Some(ref pv) = selected.primary_variant {
+        split_variant_row(pv, &mut blobs)?
+    } else {
+        (HashMap::new(), HashMap::new())
+    };
+
+    let (dual_variant_scalars, dual_variant_blobs) = if let Some(ref dv) = selected.dual_variant {
+        let (ds, db) = split_variant_row(dv, &mut blobs)?;
+        (Some(ds), Some(db))
+    } else {
+        (None, None)
+    };
+
+    let materials =
+        decode_sut_materials(read_sut_materials(&conn, &tables, MAX_SUT_MATERIALS), true, &mut blobs)?;
 
     let meta = SutExtractMeta {
         node_name: selected.node_name,
@@ -5068,6 +5377,201 @@ pub fn extract_sut_sqlite_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
 
     let mut out = Vec::with_capacity(8 + meta_json.len() + blobs.len());
     out.extend_from_slice(b"SUTD");
+    out.extend_from_slice(&meta_len.to_le_bytes());
+    out.extend_from_slice(&meta_json);
+    out.extend_from_slice(&blobs);
+    Ok(out)
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SutGroupBrushMeta {
+    pub node_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_uuid: Option<String>,
+    pub variant_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node_init_variant_id: Option<i64>,
+    /// False for fill, selection, text and other tools that the app leaves out.
+    pub is_brush: bool,
+    pub variant_scalars: HashMap<String, serde_json::Value>,
+    pub variant_blobs: HashMap<String, SutVariantBlobRef>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dual_variant_scalars: Option<HashMap<String, serde_json::Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dual_variant_blobs: Option<HashMap<String, SutVariantBlobRef>>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SutGroupExtractMeta {
+    pub group_name: Option<String>,
+    pub brushes: Vec<SutGroupBrushMeta>,
+    /// Shared by every brush in the pack; each brush names the ones it uses.
+    pub materials: Vec<SutMaterialRow>,
+}
+
+/// Walks the `Node` tree (`NodeFirstChildUuid` / `NodeNextUuid`) in palette order and returns
+/// `(row index, parent row index)`. Rows without usable links keep their row order.
+pub(crate) fn ordered_sut_nodes(all_nodes: &[SqlRow]) -> Vec<(usize, Option<usize>)> {
+    let norm = |s: String| s.to_ascii_lowercase();
+    let mut idx_by_uuid = HashMap::<String, usize>::new();
+    for (idx, node) in all_nodes.iter().enumerate() {
+        if let Some(uuid) = format_node_uuid(node) {
+            idx_by_uuid.entry(norm(uuid)).or_insert(idx);
+        }
+    }
+    let link = |idx: usize, key: &str| -> Option<usize> {
+        format_uuid_column(&all_nodes[idx], &[key])
+            .and_then(|uuid| idx_by_uuid.get(&norm(uuid)).copied())
+            .filter(|&target| target != idx)
+    };
+    let links: Vec<(Option<usize>, Option<usize>)> = (0..all_nodes.len())
+        .map(|idx| (link(idx, "NodeFirstChildUuid"), link(idx, "NodeNextUuid")))
+        .collect();
+    let linked_to: HashSet<usize> = links
+        .iter()
+        .flat_map(|(child, next)| [*child, *next])
+        .flatten()
+        .collect();
+
+    let mut visited = vec![false; all_nodes.len()];
+    let mut ordered = Vec::with_capacity(all_nodes.len());
+    // Roots first; the second pass only picks up rows stuck in a broken (cyclic) chain.
+    let roots = (0..all_nodes.len()).filter(|idx| !linked_to.contains(idx));
+    for start in roots.chain(0..all_nodes.len()) {
+        let mut stack = vec![(start, None)];
+        while let Some((idx, parent)) = stack.pop() {
+            if std::mem::replace(&mut visited[idx], true) {
+                continue;
+            }
+            ordered.push((idx, parent));
+            let (child, next) = links[idx];
+            if let Some(next) = next {
+                stack.push((next, parent));
+            }
+            if let Some(child) = child {
+                stack.push((child, Some(idx)));
+            }
+        }
+    }
+    ordered
+}
+
+/// Extracts every sub tool of a Clip Studio tool group file (`.sutg`). It uses the same tables as
+/// a `.sut`, with one `Node` + `Variant` per sub tool and one shared `MaterialFile` table.
+/// Binary wire format: `[magic: "SUTG"][meta_json_len: u32 LE][meta_json][blob_section]`
+pub fn extract_sutg_sqlite_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let chunks = parse_csp_chunks(bytes);
+    let sqlite_data = find_sqlite_data(&chunks, bytes).ok_or_else(|| {
+        "Invalid Clip Studio Paint file: No SQLite database header found in .sutg".to_string()
+    })?;
+    let conn = open_readonly_mem_sqlite(sqlite_data)?;
+    let tables = get_table_names(&conn);
+    let all_nodes = query_table(&conn, &tables, "Node");
+    let all_variants = query_table(&conn, &tables, "Variant");
+    let variant_index = SutVariantIndex::build(&all_variants);
+
+    let dual_idx_of = |primary_idx: usize| dual_variant_idx(&all_variants, &variant_index, primary_idx);
+    let variant_idx_of = |node: &SqlRow| -> Option<usize> {
+        get_case_insensitive_opt_i64(node, NODE_VARIANT_ID_COLUMNS)
+            .filter(|&v| v > 0)
+            .and_then(|v| variant_index.resolve(v))
+    };
+    // A variant that only serves as another brush's dual tip is not a brush of its own.
+    let dual_only: HashSet<usize> = all_nodes
+        .iter()
+        .filter_map(variant_idx_of)
+        .filter_map(dual_idx_of)
+        .collect();
+    let selected: Vec<(usize, Option<usize>, usize)> = ordered_sut_nodes(&all_nodes)
+        .into_iter()
+        .filter_map(|(idx, parent)| {
+            let variant_idx = variant_idx_of(&all_nodes[idx])?;
+            (!dual_only.contains(&variant_idx)).then_some((idx, parent, variant_idx))
+        })
+        .take(MAX_SUTG_BRUSHES)
+        .collect();
+    if selected.is_empty() {
+        return Err("No sub tools found in this .sutg file".to_string());
+    }
+
+    let group_name = selected
+        .iter()
+        .find_map(|&(_, parent, _)| parent.and_then(|p| sut_node_name(&all_nodes[p])));
+
+    let selected: Vec<_> = selected.into_iter().map(|(node, _, variant)| (&all_nodes[node], variant)).collect();
+    let materials = read_sut_materials(&conn, &tables, MAX_SUTG_MATERIALS);
+    write_sutg_wire(group_name, &selected, &all_variants, materials)
+}
+
+pub(crate) fn sut_node_name(node: &SqlRow) -> Option<String> {
+    let name = get_str(node, &["NodeName"], "").trim().to_string();
+    (!name.is_empty()).then_some(name)
+}
+
+/// Drawing, erasing and blending tools. Files without this column are sorted out by the app.
+pub(crate) fn is_brush_node(node: &SqlRow) -> bool {
+    get_case_insensitive_opt_i64(node, &["nodeoutputop"]).is_none_or(|op| (10..=14).contains(&op))
+}
+
+/// The variant of the dual brush of `all_variants[primary_idx]`.
+fn dual_variant_idx(
+    all_variants: &[SqlRow],
+    variant_index: &SutVariantIndex,
+    primary_idx: usize,
+) -> Option<usize> {
+    get_case_insensitive_opt_i64(&all_variants[primary_idx], DUAL_VARIANT_ID_COLUMNS)
+        .filter(|&v| v > 0)
+        .and_then(|v| variant_index.resolve(v))
+        .filter(|&idx| idx != primary_idx)
+}
+
+/// Writes the wire format of [`extract_sutg_sqlite_binary`]. `selected` holds the nodes of the
+/// brushes with the index of their variant.
+pub(crate) fn write_sutg_wire(
+    group_name: Option<String>,
+    selected: &[(&SqlRow, usize)],
+    all_variants: &[SqlRow],
+    materials: Vec<RawSutMaterial>,
+) -> Result<Vec<u8>, String> {
+    let variant_index = SutVariantIndex::build(all_variants);
+    let mut blobs = Vec::<u8>::new();
+    let mut brushes = Vec::with_capacity(selected.len());
+    for &(node, variant_idx) in selected {
+        let (variant_scalars, variant_blobs) =
+            split_variant_row(&all_variants[variant_idx], &mut blobs)?;
+        let (dual_variant_scalars, dual_variant_blobs) = match dual_variant_idx(all_variants, &variant_index, variant_idx) {
+            Some(dual_idx) => {
+                let (scalars, refs) = split_variant_row(&all_variants[dual_idx], &mut blobs)?;
+                (Some(scalars), Some(refs))
+            }
+            None => (None, None),
+        };
+        brushes.push(SutGroupBrushMeta {
+            is_brush: is_brush_node(node),
+            node_name: sut_node_name(node),
+            node_uuid: format_node_uuid(node),
+            variant_id: get_case_insensitive_opt_i64(node, NODE_VARIANT_ID_COLUMNS),
+            node_init_variant_id: get_case_insensitive_opt_i64(node, NODE_INIT_VARIANT_ID_COLUMNS).filter(|&v| v > 0),
+            variant_scalars,
+            variant_blobs,
+            dual_variant_scalars,
+            dual_variant_blobs,
+        });
+    }
+    let materials = decode_sut_materials(materials, false, &mut blobs)?;
+
+    let meta_json = serde_json::to_vec(&SutGroupExtractMeta {
+        group_name,
+        brushes,
+        materials,
+    })
+    .map_err(|e| format!("Failed to serialize SUTG metadata: {}", e))?;
+    let meta_len = u32::try_from(meta_json.len())
+        .map_err(|_| "SUTG metadata exceeds 4 GB".to_string())?;
+    let mut out = Vec::with_capacity(8 + meta_json.len() + blobs.len());
+    out.extend_from_slice(b"SUTG");
     out.extend_from_slice(&meta_len.to_le_bytes());
     out.extend_from_slice(&meta_json);
     out.extend_from_slice(&blobs);
@@ -5483,11 +5987,11 @@ fn map_sut_texture_mode(n: i64) -> &'static str {
         1 => "multiply",
         2 => "subtract",
         3 => "compare",
-        4 => "overlay",
-        5 => "color-burn",
-        6 => "linear-burn",
-        7 => "height",
-        8 => "outline",
+        4 => "outline",
+        5 => "overlay",
+        6 => "color-dodge",
+        7 => "hard-mix",
+        8 | 9 => "height-linear",
         _ => "multiply",
     }
 }
@@ -5544,36 +6048,19 @@ fn map_sut_pattern_order(n: i64) -> &'static str {
 
 fn map_sut_dual_composite(n: i64) -> &'static str {
     match n {
-        0 => "multiply",
-        1 => "subtract",
-        2 => "darken",
-        3 => "lighten",
-        4 => "screen",
-        5 => "color-burn",
-        6 => "linear-burn",
-        7 => "color-dodge",
-        8 => "color-dodge-glow",
-        9 => "add",
-        10 => "add-glow",
-        11 => "overlay",
-        12 => "soft-light",
-        13 => "hard-light",
-        14 => "vivid-light",
-        15 => "linear-light",
-        16 => "pin-light",
-        17 => "hard-mix",
-        18 => "difference",
-        19 => "exclusion",
-        20 => "darker-color",
-        21 => "lighter-color",
-        22 => "divide",
-        23 => "hue",
-        24 => "saturation",
-        25 => "color",
-        26 => "luminosity",
-        27 => "normal",
-        28 => "height",
-        29 => "compare-density",
+        0 => "normal",
+        1 => "multiply",
+        2 => "add-glow",
+        3 => "subtract",
+        4 => "darken",
+        5 => "lighten",
+        6 => "screen",
+        7 => "overlay",
+        8 => "color-dodge",
+        9 => "color-burn",
+        10 => "linear-burn",
+        11 => "hard-mix",
+        12 => "height-linear",
         _ => "multiply",
     }
 }
@@ -5708,9 +6195,9 @@ fn map_variant_column_to_ink_studio(
         )),
         "brushautointervaltype" => {
             let mapped = match as_i64.unwrap_or(0) {
-                1 => serde_json::json!(0.04),
+                1 => serde_json::json!(0.22),
                 2 => serde_json::json!(0.10),
-                3 => serde_json::json!(0.22),
+                3 => serde_json::json!(0.04),
                 _ => serde_json::json!("fixed"),
             };
             Some((if prefix_is_dual { "dualSpacing(auto)" } else { "spacing(auto)" }, mapped))
@@ -6301,8 +6788,8 @@ pub fn format_sut_inspection_human(report: &SutInspectionReport) -> String {
             "  Node[{}]: name={} variantId={} initVariantId={}\n",
             idx,
             n.get("NodeName").unwrap_or(&serde_json::Value::Null),
-            n.get("NodeVariantId").unwrap_or(&serde_json::Value::Null),
-            n.get("NodeInitVariantId").unwrap_or(&serde_json::Value::Null),
+            n.get("NodeVariantID").or_else(|| n.get("NodeVariantId")).unwrap_or(&serde_json::Value::Null),
+            n.get("NodeInitVariantID").or_else(|| n.get("NodeInitVariantId")).unwrap_or(&serde_json::Value::Null),
         ));
     }
 
@@ -6639,6 +7126,124 @@ pub(crate) mod tests {
             }
         }
         (w, h, rgba)
+    }
+
+    #[test]
+    fn test_sutg_extracts_every_brush_in_palette_order() {
+        let png = encode_rgba8_to_png(8, 8, &[255u8; 8 * 8 * 4]).unwrap();
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "
+            CREATE TABLE Node (
+                _PW_ID INTEGER PRIMARY KEY, NodeName TEXT, NodeUuid BLOB, NodeNextUuid BLOB,
+                NodeFirstChildUuid BLOB, NodeVariantId INTEGER, NodeInitVariantId INTEGER
+            );
+            CREATE TABLE Variant (
+                _PW_ID INTEGER PRIMARY KEY, VariantID INTEGER, BrushSize REAL,
+                DualBrushVariantId INTEGER, BrushPatternImageArray BLOB
+            );
+            CREATE TABLE MaterialFile (
+                _PW_ID INTEGER PRIMARY KEY, OriginalPath TEXT, FileData BLOB, CatalogPath TEXT
+            );
+            ",
+        )
+        .unwrap();
+        let uuid = |n: u8| vec![n; 16];
+        let none: Option<Vec<u8>> = None;
+        // Row order differs from palette order (root -> group -> Ink, Pencil, Smudge).
+        for (id, name, node, next, child, variant) in [
+            (1, "", 1u8, none.clone(), Some(uuid(2)), 0),
+            (2, "Comic Pack", 2, none.clone(), Some(uuid(5)), 0),
+            (3, "Smudge", 3, none.clone(), none.clone(), 30),
+            (4, "Pencil", 4, Some(uuid(3)), none.clone(), 20),
+            (5, "Ink", 5, Some(uuid(4)), none.clone(), 10),
+            (6, "Ink dual tip", 6, none.clone(), none.clone(), 11),
+        ] {
+            conn.execute(
+                "INSERT INTO Node VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0)",
+                rusqlite::params![id, name, uuid(node), next, child, variant],
+            )
+            .unwrap();
+        }
+        for (id, variant, size, dual, tip) in [
+            (1, 10, 12.0, 11, Some(b".:01:02:ink0000001".to_vec())),
+            (2, 11, 5.0, 0, None),
+            (3, 20, 8.0, 0, None),
+            (4, 30, 40.0, 0, None),
+        ] {
+            conn.execute(
+                "INSERT INTO Variant VALUES (?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params![id, variant, size, dual, tip],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO MaterialFile VALUES (1, 'tip', ?1, '.:01:02:ink0000001')",
+            rusqlite::params![png],
+        )
+        .unwrap();
+        let bytes = conn.serialize(DatabaseName::Main).unwrap().to_vec();
+
+        let wire = extract_sutg_sqlite_binary(&bytes).expect("extract_sutg_sqlite_binary failed");
+        assert_eq!(&wire[0..4], b"SUTG");
+        let meta_len = u32::from_le_bytes(wire[4..8].try_into().unwrap()) as usize;
+        let meta: serde_json::Value = serde_json::from_slice(&wire[8..8 + meta_len]).unwrap();
+        assert_eq!(meta["groupName"], "Comic Pack");
+        let brushes = meta["brushes"].as_array().unwrap();
+        let names: Vec<_> = brushes.iter().map(|b| b["nodeName"].as_str().unwrap()).collect();
+        assert_eq!(names, ["Ink", "Pencil", "Smudge"]);
+        assert_eq!(brushes[0]["variantScalars"]["BrushSize"], 12.0);
+        assert_eq!(brushes[0]["dualVariantScalars"]["BrushSize"], 5.0);
+        // A neighbouring brush must never be mistaken for a dual tip.
+        assert!(brushes[1].get("dualVariantScalars").is_none());
+        assert_eq!(meta["materials"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn test_sutg_reads_clip_studio_5_variant_id_columns() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "
+            CREATE TABLE Node (
+                _PW_ID INTEGER PRIMARY KEY, NodeName TEXT, NodeUuid BLOB, NodeNextUuid BLOB,
+                NodeFirstChildUuid BLOB, NodeVariantID INTEGER, NodeInitVariantID INTEGER
+            );
+            CREATE TABLE Variant (_PW_ID INTEGER PRIMARY KEY, VariantID INTEGER, BrushSize REAL);
+            INSERT INTO Node VALUES (1, '', x'01', x'00', x'02', 0, 0);
+            INSERT INTO Node VALUES (2, 'Ink', x'02', x'03', x'00', 10, 11);
+            INSERT INTO Node VALUES (3, 'Water', x'03', x'00', x'00', 20, 21);
+            INSERT INTO Variant VALUES (1, 10, 12.0), (2, 11, NULL), (3, 20, 8.0), (4, 21, NULL);
+            ",
+        )
+        .unwrap();
+        let bytes = conn.serialize(DatabaseName::Main).unwrap().to_vec();
+
+        let wire = extract_sutg_sqlite_binary(&bytes).expect("extract_sutg_sqlite_binary failed");
+        let meta_len = u32::from_le_bytes(wire[4..8].try_into().unwrap()) as usize;
+        let meta: serde_json::Value = serde_json::from_slice(&wire[8..8 + meta_len]).unwrap();
+        let brushes = meta["brushes"].as_array().unwrap();
+        assert_eq!(brushes.len(), 2);
+        assert_eq!(brushes[0]["nodeName"], "Ink");
+        assert_eq!(brushes[0]["nodeInitVariantId"], 11);
+        assert_eq!(brushes[1]["nodeName"], "Water");
+        assert_eq!(brushes[1]["variantScalars"]["BrushSize"], 8.0);
+    }
+
+    #[test]
+    fn test_sutg_survives_missing_and_cyclic_links() {
+        let row = |uuid: &str, next: Option<&str>| -> SqlRow {
+            let mut r = SqlRow::new();
+            r.insert("NodeUuid".into(), Value::Text(uuid.into()));
+            if let Some(n) = next {
+                r.insert("NodeNextUuid".into(), Value::Text(n.into()));
+            }
+            r
+        };
+        let order = |rows: &[SqlRow]| -> Vec<usize> {
+            ordered_sut_nodes(rows).into_iter().map(|(i, _)| i).collect()
+        };
+        assert_eq!(order(&[row("a", None), row("b", None)]), [0, 1]);
+        assert_eq!(order(&[row("a", Some("b")), row("b", Some("a"))]), [0, 1]);
     }
 
     #[test]
@@ -7007,7 +7612,7 @@ pub(crate) mod tests {
         let pv = report.primary_variant.as_ref().expect("primary variant missing");
         assert!(pv.mapped_columns.iter().any(|c| c.column == "BrushSize" && c.parsed_value == serde_json::json!(32.0)));
         assert!(pv.mapped_columns.iter().any(|c| c.column == "BrushCombineMode" && c.parsed_value == serde_json::json!("multiply")));
-        assert!(pv.mapped_columns.iter().any(|c| c.column == "TextureCompositeMode" && c.parsed_value == serde_json::json!("height")));
+        assert!(pv.mapped_columns.iter().any(|c| c.column == "TextureCompositeMode" && c.parsed_value == serde_json::json!("hard-mix")));
         assert_eq!(pv.unmapped_non_default_columns.len(), 1);
         assert_eq!(pv.unmapped_non_default_columns[0].column, "CustomUnmappedExperimentalFlag");
         assert_eq!(pv.unmapped_non_default_columns[0].value, serde_json::json!(777));
@@ -7045,6 +7650,12 @@ pub(crate) mod tests {
         assert_eq!(decoded.height, Some(h));
         assert_eq!(decoded.expression_color.as_deref(), Some("gray"));
         assert!(decoded.has_sub_color);
+
+        // A brush can use a paper as its tip, which then needs both colors as well
+        let role = b"<material><datalist key=\"tag\"><data>PaperTexture</data></datalist></material>";
+        let paper_tar = build_ustar_archive(&[("icedata/layerData.xml", role), ("thumbnail/thumbnail.png", &dual_png)]);
+        let paper = decode_material_file_blob(&paper_tar);
+        assert!(paper.is_paper_texture && paper.has_sub_color);
 
         // Full-color PNG thumbnail -> expression_color = "color", has_sub_color = false
         let mut color_rgba = vec![0u8; (16 * 16 * 4) as usize];
@@ -7286,7 +7897,7 @@ pub(crate) mod tests {
             obj.extend_from_slice(&v.to_be_bytes());
         }
         obj.resize(88, 0);
-        obj.extend_from_slice(&line_width.to_bits().to_be_bytes());
+        obj.extend_from_slice(&(line_width / 2.0).to_bits().to_be_bytes());
         obj.resize(100, 0);
         for &(x, y) in points {
             obj.extend_from_slice(&x.to_bits().to_be_bytes());
@@ -7317,6 +7928,144 @@ pub(crate) mod tests {
         })
     }
 
+    /// `LayerEffectInfo` with a border section before the tone, as Clip Studio writes it.
+    fn build_tone_effect(on: u32, dpi: f64, shape: u32, source: u32, lines: f64, angle: u32) -> Vec<u8> {
+        let mut tone = Vec::new();
+        tone.extend(on.to_be_bytes());
+        tone.extend(dpi.to_be_bytes());
+        for v in [shape, source, 35] {
+            tone.extend(v.to_be_bytes());
+        }
+        tone.extend(lines.to_be_bytes());
+        for v in [1, 0, angle, 30, 0, 0, 0, 0, 0, 0, 0] {
+            tone.extend(v.to_be_bytes());
+        }
+        assert_eq!(tone.len(), 76);
+        let mut info = Vec::new();
+        for (name, data) in [("EffectEdge", &[0u8; 24][..]), ("EffectTone", &tone)] {
+            info.extend((name.len() as u32).to_be_bytes());
+            info.extend(name.encode_utf16().flat_map(u16::to_be_bytes));
+            info.extend(data);
+        }
+        [&(info.len() as u32 + 8).to_be_bytes()[..], &2u32.to_be_bytes(), &info].concat()
+    }
+
+    #[test]
+    fn test_layer_tones_are_imported() {
+        let tone_of = |attached: i64, info: Vec<u8>, dpi: u32| {
+            let row = SqlRow::from([
+                ("LayerEffectAttached".to_string(), Value::Integer(attached)),
+                ("LayerEffectInfo".to_string(), Value::Blob(info)),
+            ]);
+            parse_csp_layer_tone(&row, dpi)
+        };
+        let tone = |frequency, angle, dot_shape, density| LayerTone {
+            frequency,
+            angle,
+            dot_shape,
+            density,
+            white: true,
+            reflect_opacity: true,
+        };
+        let image = build_tone_effect(1, 600.0, 1, 0, 85.0, 45);
+        assert_eq!(tone_of(1, image.clone(), 600), Some(tone(85.0, 45.0, ToneDotShape::Circle, None)));
+        // The dots keep their size in pixels when the resolutions differ
+        assert_eq!(tone_of(1, image.clone(), 300).unwrap().frequency, 42.5);
+        let fixed = build_tone_effect(1, 600.0, 4, 2, 60.0, 270);
+        assert_eq!(tone_of(1, fixed, 600), Some(tone(60.0, 90.0, ToneDotShape::Line, Some(35.0))));
+        // A layer that expresses black only keeps the gaps transparent
+        for (color_type, white) in [(0, true), (1, false), (2, false)] {
+            let row = SqlRow::from([
+                ("LayerEffectAttached".to_string(), Value::Integer(1)),
+                ("LayerEffectInfo".to_string(), Value::Blob(image.clone())),
+                ("LayerColorTypeIndex".to_string(), Value::Integer(color_type)),
+                ("LayerColorTypeWhiteChecked".to_string(), Value::Integer(0)),
+            ]);
+            assert_eq!(parse_csp_layer_tone(&row, 600).unwrap().white, white, "{color_type}");
+        }
+        let angle = |shape, degrees| {
+            tone_of(1, build_tone_effect(1, 600.0, shape, 0, 60.0, degrees), 600).unwrap().angle
+        };
+        assert_eq!((angle(1, 135), angle(4, 135)), (45.0, 135.0));
+        // Hearts have an upside, and unknown shapes are drawn as circles
+        assert_eq!((angle(22, 270), angle(6, 270)), (270.0, 90.0));
+        let shape = |n| tone_of(1, build_tone_effect(1, 600.0, n, 0, 60.0, 0), 600).unwrap().dot_shape;
+        assert_eq!([shape(3), shape(7), shape(21), shape(22), shape(24)], [
+            ToneDotShape::Diamond,
+            ToneDotShape::Noise,
+            ToneDotShape::Gem,
+            ToneDotShape::Heart,
+            ToneDotShape::Spades,
+        ]);
+        assert_eq!([shape(0), shape(25), shape(u32::MAX)], [ToneDotShape::Circle; 3]);
+        // Only the brightness: the layers below show between the dots
+        assert!(!tone_of(1, build_tone_effect(1, 600.0, 1, 1, 60.0, 0), 600).unwrap().white);
+        for (on, expected) in [(1u32, true), (0, false)] {
+            let mut info = image.clone();
+            info.extend(18u32.to_be_bytes());
+            info.extend("EffectApplyOpacity".encode_utf16().flat_map(u16::to_be_bytes));
+            info.extend([8, on].map(u32::to_be_bytes).concat());
+            assert_eq!(tone_of(1, info, 600).unwrap().reflect_opacity, expected);
+        }
+        // Six lines at 36 dpi are six pixels, like twelve at the 72 dpi of the renderer
+        let coarse = build_tone_effect(1, 36.0, 1, 0, 6.0, 45);
+        assert_eq!(tone_of(1, coarse, 36).unwrap().frequency, 12.0);
+        // Switched off for the layer or in the section
+        assert_eq!(tone_of(0, image.clone(), 600), None);
+        assert_eq!(tone_of(1, build_tone_effect(0, 600.0, 1, 0, 85.0, 45), 600), None);
+        // Unusable numbers and cut-off data
+        for (dpi, lines) in [(0.0, 85.0), (600.0, 0.0), (600.0, -5.0), (f64::NAN, 85.0), (600.0, f64::MAX)] {
+            assert_eq!(tone_of(1, build_tone_effect(1, dpi, 1, 0, lines, 45), 600), None, "{dpi} {lines}");
+        }
+        for len in 0..image.len() - 32 {
+            assert_eq!(tone_of(1, image[..len].to_vec(), 600), None, "{len} bytes");
+        }
+    }
+
+    #[test]
+    fn test_tones_reach_the_document_and_the_ink_file() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE Canvas (CanvasWidth REAL, CanvasHeight REAL, CanvasResolution REAL,
+                CanvasUnit INTEGER, CanvasRootFolder INTEGER);
+            CREATE TABLE Layer (MainId INTEGER, LayerName TEXT, LayerFolder INTEGER,
+                LayerFirstChildIndex INTEGER, LayerNextIndex INTEGER, LayerType INTEGER,
+                LayerVisibility INTEGER, LayerEffectAttached INTEGER, LayerEffectInfo BLOB);
+            INSERT INTO Canvas VALUES (256, 256, 600.0, 0, 1);
+            INSERT INTO Layer VALUES (1, '', 1, 2, 0, 256, 1, NULL, NULL);
+            INSERT INTO Layer VALUES (2, 'Plain', 0, 0, 3, 1, 1, NULL, NULL);
+            INSERT INTO Layer VALUES (3, 'Gray', 0, 0, 4, 1, 1, 1, NULL);
+            INSERT INTO Layer VALUES (4, 'Fixed', 0, 0, 0, 1, 1, 1, NULL);",
+        )
+        .unwrap();
+        for (id, source) in [(3, 0), (4, 2)] {
+            conn.execute(
+                "UPDATE Layer SET LayerEffectInfo = ?1 WHERE MainId = ?2",
+                rusqlite::params![build_tone_effect(1, 600.0, 2, source, 60.0, 45), id],
+            )
+            .unwrap();
+        }
+        let sqlite = conn.serialize(DatabaseName::Main).unwrap().to_vec();
+        let mut clip = b"CSFCHUNK".to_vec();
+        clip.extend([0u8; 16]);
+        clip.extend(build_chunk(b"SQLi", &sqlite));
+
+        let parsed = parse_clip_assembled(&clip).expect("parse_clip_assembled failed");
+        let (doc, _) = crate::native_docs::hydrate_assembled_document(parsed, "d", "d", 1);
+        let bytes = ink_engine::io::serialize_ink_document(&doc, 1, None).unwrap().bytes;
+        let saved = ink_engine::io::parse_ink_document(&bytes, "d", "d", 1).unwrap();
+        for doc in [&doc, &saved] {
+            let settings = |name: &str| {
+                let meta = &doc.layers.iter().find(|l| l.meta.name == name).unwrap().meta;
+                (meta.tone_enabled, meta.tone_white, meta.is_tone_layer, meta.tone_dot_shape, meta.tone_density)
+            };
+            let square = Some(ToneDotShape::Square);
+            assert_eq!(settings("Plain"), (None, None, None, None, None));
+            assert_eq!(settings("Gray"), (Some(true), Some(true), Some(false), square, None));
+            assert_eq!(settings("Fixed"), (Some(true), Some(true), Some(true), square, Some(35.0)));
+        }
+    }
+
     struct FrameClip<'a> {
         visibility: i64,
         masking: i64,
@@ -7329,6 +8078,8 @@ pub(crate) mod tests {
         vectors: &'a [u8],
         /// A second vector record whose data is absent from the file.
         lost_vectors: bool,
+        /// Extra statements for the layer tables.
+        sql: &'a str,
     }
 
     impl<'a> FrameClip<'a> {
@@ -7343,6 +8094,7 @@ pub(crate) mod tests {
                 mask_default: false,
                 vectors,
                 lost_vectors: false,
+                sql: "",
             }
         }
     }
@@ -7358,15 +8110,19 @@ pub(crate) mod tests {
             CREATE TABLE Layer (
                 MainId INTEGER, LayerName TEXT, LayerFolder INTEGER, LayerFirstChildIndex INTEGER,
                 LayerNextIndex INTEGER, LayerType INTEGER, LayerVisibility INTEGER, LayerMasking INTEGER,
-                LayerLayerMaskMipmap INTEGER, ComicFrameLineMipmap INTEGER
+                LayerLayerMaskMipmap INTEGER, ComicFrameLineMipmap INTEGER,
+                LayerMaskOffsetX INTEGER, LayerMaskOffsetY INTEGER,
+                LayerMaskOffscrOffsetX INTEGER, LayerMaskOffscrOffsetY INTEGER,
+                FilterLayerInfo BLOB, LayerClip INTEGER DEFAULT 0,
+                ComicFrameColorTypeIndex INTEGER DEFAULT 0
             );
             CREATE TABLE Mipmap (MainId INTEGER, BaseMipmapInfo INTEGER);
             CREATE TABLE MipmapInfo (MainId INTEGER, Offscreen INTEGER, ThisScale REAL, NextIndex INTEGER);
             CREATE TABLE Offscreen (MainId INTEGER, LayerId INTEGER, BlockData TEXT, Attribute BLOB);
             CREATE TABLE VectorObjectList (MainId INTEGER, LayerId INTEGER, VectorData BLOB);
             INSERT INTO Canvas VALUES (512, 256, 600.0, 0, 1);
-            INSERT INTO Layer VALUES (1, '', 1, 3, 0, 256, 1, 0, 0, 0);
-            INSERT INTO Layer VALUES (3, 'Frame', 1, 0, 0, 0, 0, 0, 20, 30);
+            INSERT INTO Layer VALUES (1, '', 1, 3, 0, 256, 1, 0, 0, 0, 0, 0, 0, 0, NULL, 0, 0);
+            INSERT INTO Layer VALUES (3, 'Frame', 1, 0, 0, 0, 0, 0, 20, 30, 0, 0, 0, 0, NULL, 0, 0);
             INSERT INTO Mipmap VALUES (20, 200);
             INSERT INTO MipmapInfo VALUES (200, 2000, 100.0, 0);
             INSERT INTO Mipmap VALUES (30, 300);
@@ -7380,6 +8136,7 @@ pub(crate) mod tests {
             [spec.visibility, spec.masking],
         )
         .unwrap();
+        conn.execute_batch(spec.sql).unwrap();
         if spec.lost_vectors {
             conn.execute("INSERT INTO VectorObjectList VALUES (2, 3, CAST('ext_lost' AS BLOB))", [])
                 .unwrap();
@@ -7486,6 +8243,118 @@ pub(crate) mod tests {
         assert!(doc.layers[0].comic_frames.is_none());
         let mask = doc.layers[0].mask.as_ref().expect("CSP panel mask");
         assert!(mask.gray.iter().all(|&v| v == 255));
+    }
+
+    #[test]
+    fn test_frame_borders_keep_their_color() {
+        let mut vectors = build_frame_vector_object(
+            &[(100.0, 50.0), (300.0, 50.0), (300.0, 200.0), (100.0, 200.0)],
+            2.0,
+        );
+        for (at, channel) in [(40, 0xffu8), (44, 0x26), (48, 0x80)] {
+            vectors[at..at + 4].fill(channel);
+        }
+        for (color_type, expected) in [(0, "#ff2680"), (1, "#717171"), (2, "#000000")] {
+            let sql = format!("UPDATE Layer SET ComicFrameColorTypeIndex = {color_type};");
+            let clip = build_clip(FrameClip { sql: &sql, ..FrameClip::new(&vectors) });
+            let doc = parse_clip_assembled(&clip).unwrap();
+            let frame = &doc.layers[0].comic_frames.as_ref().expect("comic frames")[0];
+            assert_eq!(frame.stroke_color.as_deref(), Some(expected));
+        }
+
+        // Folders with too many panels get a painted border
+        let many = vectors.repeat(MAX_NATIVE_FRAMES + 1);
+        let doc = parse_clip_assembled(&build_clip(FrameClip::new(&many))).unwrap();
+        let border = doc.layers.iter().find(|l| l.name.ends_with("(Border)")).expect("border");
+        let tile = border.tiles.iter().find(|t| (t.tx, t.ty) == (0, 0)).expect("border tile");
+        let at = (50 * TILE_SIZE + 200) * 4;
+        assert_eq!(tile.rgba[at..at + 4], [0xff, 0x26, 0x80, 255]);
+    }
+
+    #[test]
+    fn test_moved_frame_folder_moves_its_panels() {
+        let vectors = build_frame_vector_object(
+            &[(100.0, 50.0), (300.0, 50.0), (300.0, 200.0), (100.0, 200.0)],
+            6.0,
+        );
+        let moved = FrameClip {
+            sql: "UPDATE Layer SET LayerMaskOffsetX = -40, LayerMaskOffsetY = 30,
+                LayerMaskOffscrOffsetX = 40, LayerMaskOffscrOffsetY = -30 WHERE MainId = 3;",
+            ..FrameClip::new(&vectors)
+        };
+        let doc = parse_clip_assembled(&build_clip(moved)).expect("parse_clip_assembled failed");
+        let frame = &doc.layers[0].comic_frames.as_ref().expect("comic frames")[0];
+        assert_eq!((frame.polygon[0].x, frame.polygon[0].y), (60.0, 80.0));
+        assert_eq!((frame.polygon[2].x, frame.polygon[2].y), (260.0, 230.0));
+    }
+
+    #[test]
+    fn test_canvas_larger_than_the_engine_limit_is_refused() {
+        let vectors = build_frame_vector_object(&[(1.0, 1.0), (9.0, 1.0), (9.0, 9.0)], 1.0);
+        let open = |sql| parse_clip_assembled(&build_clip(FrameClip { sql, ..FrameClip::new(&vectors) }));
+        assert_eq!(open("UPDATE Canvas SET CanvasHeight = 20000").unwrap().height, 20000);
+        let error = open("UPDATE Canvas SET CanvasHeight = 36292").err().unwrap();
+        assert!(error.contains("512 x 36292 px"), "{error}");
+        // 100 cm at 600 dpi
+        let error = open("UPDATE Canvas SET CanvasWidth = 100, CanvasHeight = 1, CanvasUnit = 1");
+        assert!(error.err().unwrap().contains("23622 x 236 px"));
+    }
+
+    #[test]
+    fn test_correction_layers_are_left_out_and_counted() {
+        let vectors = build_frame_vector_object(
+            &[(100.0, 50.0), (300.0, 50.0), (300.0, 200.0), (100.0, 200.0)],
+            6.0,
+        );
+        // A visible and a hidden one above the frame folder, and a layer without settings
+        let spec = FrameClip {
+            sql: "UPDATE Layer SET LayerNextIndex = 4 WHERE MainId = 3;
+                INSERT INTO Layer VALUES (4, 'Tone Curve', 0, 0, 5, 4098, 1, 0, 0, 0, 0, 0, 0, 0, x'01', 0, 0);
+                INSERT INTO Layer VALUES (5, 'Balance', 0, 0, 6, 4096, 0, 0, 0, 0, 0, 0, 0, 0, x'01', 0, 0);
+                INSERT INTO Layer VALUES (6, 'Ink', 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, x'', 0, 0);",
+            ..FrameClip::new(&vectors)
+        };
+        let (doc, skipped) = parse_clip_with_skipped(&build_clip(spec)).expect("parse failed");
+        let names: Vec<_> = doc.layers.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(names, ["Ink", "Frame"]);
+        assert_eq!(skipped, 1);
+    }
+
+    #[test]
+    fn test_layers_clipped_to_a_correction_layer_are_released() {
+        let vectors = build_frame_vector_object(&[(1.0, 1.0), (9.0, 1.0), (9.0, 9.0)], 1.0);
+        let mut planes = vec![0u8; TILE_PIXELS * 5];
+        planes[20 * TILE_SIZE + 20] = 255;
+        let border = build_block_payload(&planes);
+        let layers_after = |curve_clip: i64, curve_visible: i64| -> (Vec<String>, Vec<String>) {
+            // From bottom to top: Frame, Base, Shadow (clipped), Curve, Glow and Folder (clipped), Top
+            let sql = format!(
+                "UPDATE Layer SET LayerNextIndex = 4 WHERE MainId = 3;
+                INSERT INTO Layer (MainId, LayerName, LayerFolder, LayerFirstChildIndex,
+                    LayerNextIndex, LayerType, LayerVisibility, FilterLayerInfo, LayerClip) VALUES
+                    (4, 'Base', 0, 0, 5, 1, 1, NULL, 0), (5, 'Shadow', 0, 0, 6, 1, 1, NULL, 1),
+                    (6, 'Curve', 0, 0, 7, 4098, {curve_visible}, x'01', {curve_clip}),
+                    (7, 'Folder', 1, 10, 8, 0, 1, NULL, 1), (8, 'Glow', 0, 0, 9, 1, 1, NULL, 1),
+                    (9, 'Top', 0, 0, 0, 1, 1, NULL, 0), (10, 'Child', 0, 0, 0, 1, 1, NULL, 0);
+                UPDATE Layer SET ComicFrameLineMipmap = 30 WHERE MainId = 7;"
+            );
+            let spec = FrameClip { sql: &sql, border_blocks: Some(&border), ..FrameClip::new(&vectors) };
+            let doc = parse_clip_assembled(&build_clip(spec)).expect("parse_clip_assembled failed");
+            assert_eq!(doc.layers.len(), 9);
+            let names = |keep: fn(&AssembledLayer) -> bool| {
+                doc.layers.iter().filter(|l| keep(l)).map(|l| l.name.clone()).collect::<Vec<_>>()
+            };
+            (names(|l| l.clipped), names(|l| !l.visible))
+        };
+        let (clipped, hidden) = layers_after(0, 1);
+        assert_eq!(clipped, ["Shadow"]);
+        assert!(hidden.is_empty());
+        // A hidden base hides what is clipped to it
+        assert_eq!(layers_after(0, 0).1, ["Glow", "Folder (Border)", "Folder"]);
+        // A clipped correction layer was not their base
+        let (clipped, hidden) = layers_after(1, 0);
+        assert_eq!(clipped, ["Glow", "Folder", "Shadow"]);
+        assert!(hidden.is_empty());
     }
 
     #[test]
@@ -7760,6 +8629,66 @@ pub(crate) mod tests {
         assert!(!story.visible);
     }
 
+    fn text_row(text: &str, attributes: Vec<u8>) -> SqlRow {
+        HashMap::from([
+            ("TextLayerString".to_string(), Value::Blob(text.as_bytes().to_vec())),
+            ("TextLayerAttributes".to_string(), Value::Blob(attributes)),
+        ])
+    }
+
+    fn first_text(row: &SqlRow) -> Option<CspText> {
+        parse_csp_text_layer(row).into_iter().next()
+    }
+
+    #[test]
+    fn test_damaged_text_attributes_never_panic_and_need_a_text_box() {
+        let attrs = build_text_attributes("Test Comic Regular", 1200, [100, 40, 164, 72], 2000);
+        let full = first_text(&text_row("Hi", attrs.clone())).expect("text");
+        assert_eq!((full.left, full.top), (100, 40));
+        assert_eq!(full.image_offscreen, Some(2000));
+
+        // The text box record ends 12 bytes before the end, ahead of the image record
+        let box_end = attrs.len() - 12;
+        for len in 0..attrs.len() {
+            let parsed = first_text(&text_row("Hi", attrs[..len].to_vec()));
+            assert_eq!(parsed.is_some(), len >= box_end, "cut at {len}");
+            assert_eq!(parsed.and_then(|t| t.image_offscreen), None);
+        }
+
+        // A record that claims more bytes than the file has
+        let mut oversized = attrs;
+        oversized[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(first_text(&text_row("Hi", oversized)).is_none());
+    }
+
+    #[test]
+    fn test_blank_text_layers_are_not_imported_as_text() {
+        let attrs = build_text_attributes("Tahoma", 600, [0, 0, 10, 10], 0);
+        assert!(first_text(&text_row(" \r\n ", attrs)).is_none());
+    }
+
+    #[test]
+    fn test_text_data_falls_back_without_font_and_size_and_drops_quotes() {
+        let plain = first_text(&text_row(
+            "Hi",
+            build_text_attributes("", 0, [5, 6, 10, 10], 0),
+        ))
+        .expect("text");
+        assert_eq!(plain.image_offscreen, None);
+        let data = csp_text_to_text_data(&plain, 600);
+        assert_eq!(data["fontFamily"], "system-ui, sans-serif");
+        assert_eq!(data["fontSize"], 36.0);
+
+        let quoted = first_text(&text_row(
+            "Hi",
+            build_text_attributes("Bad'\"Font", 1200, [5, 6, 10, 10], 0),
+        ))
+        .expect("text");
+        let data = csp_text_to_text_data(&quoted, 72);
+        assert_eq!(data["fontFamily"], "'BadFont', system-ui, sans-serif");
+        assert_eq!(data["fontSize"], 12.0);
+    }
+
     /// Balloon object as CSP writes it. Points: (x, y, is_corner).
     fn build_balloon_object(
         (header, kind, flags): (usize, u32, u32),
@@ -7815,7 +8744,7 @@ pub(crate) mod tests {
     fn test_balloon_and_tail_are_drawn_as_one_shape() {
         for header in [96, 100] {
             let balloon = read_balloon(&build_test_balloon(header), &HashMap::new()).unwrap();
-            assert_eq!(balloon.center, (150.0, 60.0));
+            assert_eq!(balloon.centers[0], (150.0, 60.0));
             let mut tiles = HashMap::new();
             draw_balloon_into_tiles(&balloon, (10.0, 5.0), 512, 256, &mut tiles);
             let pixel = |x: usize, y: usize| -> [u8; 4] {
@@ -7959,7 +8888,7 @@ pub(crate) mod tests {
         let good = build_test_balloon(100);
         let damaged = parse(&good[..good.len() - 1]).unwrap();
         assert!(damaged.shapes.is_empty());
-        assert_eq!(damaged.center, (150.0, 60.0));
+        assert_eq!(damaged.centers, [(150.0, 60.0)]);
         assert!(parse(&[]).is_none());
         let point = [(0.0, 0.0, true)];
         // A frame folder panel, a tail without a balloon, unusable numbers
@@ -7968,9 +8897,12 @@ pub(crate) mod tests {
         assert!(parse(&build_balloon_object((100, BALLOON_KIND, 0), &point, f64::NAN, BALLOON_COLORS)).unwrap().shapes.is_empty());
         let far = [(f64::INFINITY, 0.0, true)];
         assert!(parse(&build_balloon_object((100, BALLOON_KIND, 0), &far, 1.0, BALLOON_COLORS)).unwrap().shapes.is_empty());
-        // Without the hand-drawn flag CSP uses black and white
-        let plain = parse(&build_balloon_object((100, BALLOON_KIND, 0x188), &point, 1.0, BALLOON_COLORS));
-        assert_eq!(plain.unwrap().shapes[0].fill_color, [255; 4]);
+        // Every kind of shape keeps its colors
+        for flags in [0x118, 0x188, 0x2188] {
+            let balloon = parse(&build_balloon_object((100, BALLOON_KIND, flags), &point, 1.0, BALLOON_COLORS));
+            let shape = &balloon.unwrap().shapes[0];
+            assert_eq!((shape.line_color, shape.fill_color), ([200, 0, 0, 255], [0, 200, 0, 255]), "{flags:#x}");
+        }
     }
 
     /// Document with the text layer 'Speech' (3) in a balloon, and the layers given in `sql`.
@@ -8018,6 +8950,7 @@ pub(crate) mod tests {
         let mut ink = vec![0u8; 8192];
         ink[0] = 0x80;
         clip.extend_from_slice(&build_exta("ext_text", &build_block_payload(&ink)));
+        clip.extend_from_slice(&build_exta("ext_text_2", &build_block_payload(&ink)));
         clip.extend_from_slice(&build_exta("ext_balloon", balloon));
         clip.extend_from_slice(&build_chunk(b"SQLi", &conn.serialize(DatabaseName::Main).unwrap()));
         clip.extend_from_slice(&build_chunk(b"Foot", &[]));
@@ -8053,6 +8986,136 @@ pub(crate) mod tests {
         assert!(balloon.layer_type == "vector" && !balloon.tiles.is_empty());
         assert!(empty.layer_type == "vector" && !empty.tiles.is_empty());
         assert!(stolen.tiles.is_empty());
+    }
+
+    #[test]
+    fn test_the_mask_offset_of_a_moved_text_layer_does_not_move_its_balloon() {
+        // CSP writes the opposite of the layer offset here once a text layer was moved
+        let read = |mask_offset: (i32, i32)| {
+            let sql = format!(
+                "ALTER TABLE Layer ADD COLUMN LayerMaskOffsetX INTEGER DEFAULT {};
+                 ALTER TABLE Layer ADD COLUMN LayerMaskOffsetY INTEGER DEFAULT {};",
+                mask_offset.0, mask_offset.1
+            );
+            let mut doc = parse_balloon_document(&sql, &build_test_balloon(100));
+            let mut balloon = doc.layers.pop().unwrap();
+            assert_eq!(balloon.name, "Speech (Balloon)");
+            balloon.tiles.sort_by_key(|t| (t.ty, t.tx));
+            balloon.tiles.into_iter().map(|t| (t.tx, t.ty, t.rgba)).collect::<Vec<_>>()
+        };
+        let still = read((0, 0));
+        assert!(!still.is_empty());
+        assert!(read((-10, -5)) == still);
+    }
+
+    /// Layers of a document whose text layer holds more texts: `(text, balloon number, box, image)`.
+    /// The first text has image 2000. `cut` is the number of bytes missing at the end.
+    fn parse_texts(
+        texts: &[(&str, u32, [i32; 4], i32)],
+        cut: usize,
+        sql: &str,
+    ) -> Vec<crate::doc_wire::AssembledLayer> {
+        let hex = |b: &[u8]| b.iter().map(|v| format!("{v:02x}")).collect::<String>();
+        let (mut strings, mut attributes) = (Vec::new(), Vec::new());
+        for &(text, balloon, bounds, image) in texts {
+            let mut attrs = build_text_attributes("Test Regular", 1200, bounds, image);
+            attrs.extend([0x2du32, 4, balloon].iter().flat_map(|v| v.to_le_bytes()));
+            for (array, entry) in [(&mut strings, text.as_bytes()), (&mut attributes, &attrs[..])] {
+                array.extend((entry.len() as u32).to_le_bytes());
+                array.extend(entry);
+            }
+        }
+        attributes.truncate(attributes.len() - cut);
+        let sql = format!(
+            "ALTER TABLE Layer ADD COLUMN TextLayerStringArray BLOB;
+             ALTER TABLE Layer ADD COLUMN TextLayerAttributesArray BLOB;
+             UPDATE Layer SET TextLayerStringArray = X'{}', TextLayerAttributesArray = X'{}'
+             WHERE MainId = 3;
+             INSERT INTO Offscreen SELECT 2001, LayerId, 'ext_text_2', Attribute FROM Offscreen;
+             {sql}",
+            hex(&strings),
+            hex(&attributes)
+        );
+        // A balloon with a tail, then a second balloon with its center at (350, 200)
+        let corners = [(300.0, 180.0, true), (400.0, 180.0, true), (400.0, 220.0, true), (300.0, 220.0, true)];
+        let mut balloons = build_test_balloon(100);
+        balloons.extend(build_balloon_object((100, BALLOON_KIND, 0x2100), &corners, 2.0, BALLOON_COLORS));
+        parse_balloon_document(&sql, &balloons).layers
+    }
+
+    #[test]
+    fn test_every_text_of_a_layer_is_placed_in_the_balloon_it_names() {
+        let texts = [
+            ("Second", 2, [-30, -10, 30, 10], 2001),
+            ("On the page", 0, [20, 30, 80, 50], 2002),
+            ("No such balloon", 9, [-30, -10, 30, 10], 2001),
+            (" ", 1, [-30, -10, 30, 10], 2001),
+        ];
+        let layers = parse_texts(&texts, 0, "");
+        let names: Vec<&str> = layers.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "Speech",
+                "Speech (Text)",
+                "Speech (Text 2)",
+                "Speech (Text 3)",
+                "Speech (Text 4)",
+                "Speech (Balloon)"
+            ]
+        );
+        // The layer is moved by (10, 5)
+        let placed: Vec<_> = layers[1..5]
+            .iter()
+            .map(|l| {
+                assert_eq!(l.layer_type, "text");
+                let d = l.text_data.as_ref().unwrap();
+                (d["text"].as_str().unwrap(), d["x"].as_i64().unwrap(), d["y"].as_i64().unwrap())
+            })
+            .collect();
+        assert_eq!(
+            placed,
+            [("Hi", 130, 55), ("Second", 330, 195), ("On the page", 30, 35), ("No such balloon", 130, 55)]
+        );
+        // The pixels are where the text box is: the first one of the box is inked
+        let (tx, ty) = (330 / TILE_SIZE, 195 / TILE_SIZE);
+        let tile = layers[2].tiles.iter().find(|t| (t.tx, t.ty) == (tx as i32, ty as i32)).unwrap();
+        assert_ne!(tile.rgba[(195 % TILE_SIZE * TILE_SIZE + 330 % TILE_SIZE) * 4 + 3], 0);
+        // An image belongs to the first text that names it
+        let drawn: Vec<bool> = layers[1..5].iter().map(|l| !l.tiles.is_empty()).collect();
+        assert_eq!(drawn, [true, true, false, false]);
+        let ids: HashSet<&str> = layers.iter().map(|l| l.id.as_str()).collect();
+        assert_eq!(ids.len(), layers.len());
+    }
+
+    #[test]
+    fn test_damaged_text_lists_keep_the_readable_texts() {
+        let text = ("More", 2, [-30, -10, 30, 10], 2001);
+        assert_eq!(parse_texts(&[text, text], 1, "").len(), 4);
+        // No layer holds more than the limit
+        assert_eq!(parse_texts(&vec![text; 400], 0, "").len(), MAX_TEXTS_PER_LAYER + 2);
+    }
+
+    #[test]
+    fn test_a_text_without_an_image_does_not_show_the_one_of_another_text() {
+        let text = ("More", 2, [-30, -10, 30, 10], 2001);
+        let layers = parse_texts(&[text], 0, "DELETE FROM Offscreen WHERE MainId = 2000;");
+        assert_eq!(layers[1].text_data.as_ref().unwrap()["text"], "Hi");
+        assert!(layers[1].tiles.is_empty() && !layers[2].tiles.is_empty());
+    }
+
+    #[test]
+    fn test_further_texts_count_towards_the_layer_limit() {
+        let text = ("More", 2, [-30, -10, 30, 10], 2001);
+        // 30 rows with 255 further texts each would be more than 7600 layers
+        let copies = "WITH RECURSIVE n(i) AS (SELECT 100 UNION ALL SELECT i + 1 FROM n WHERE i < 129)
+             INSERT INTO Layer SELECT i, 'Copy', 0, 0, IIF(i < 129, i + 1, 0), 0, 1, 0, 0, NULL, 256, 0,
+             TextLayerString, TextLayerAttributes, TextLayerStringArray, TextLayerAttributesArray
+             FROM n, Layer WHERE MainId = 3;
+             UPDATE Layer SET LayerNextIndex = 100 WHERE MainId = 3;";
+        let layers = parse_texts(&vec![text; 255], 0, copies);
+        let texts = layers.iter().filter(|l| l.layer_type == "text").count();
+        assert!((MAX_LAYERS - 100..=MAX_LAYERS).contains(&texts), "{texts}");
     }
 
     #[test]

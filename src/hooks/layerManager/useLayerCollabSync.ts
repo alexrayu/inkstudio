@@ -28,6 +28,7 @@ import { syncVectorObjectLayerToGrid } from '../../utils/vectorLayerRenderer';
 import { toNativeVectorStrokes } from '../drawing/useVectorDrawing';
 import { computeBatchDeleteLayers, isBackgroundLayerId } from './layerTreeOps';
 import { LayerManagerContext } from './types';
+import { useLiveLayers } from './useLiveLayers';
 
 export function useLayerCollabSync(
   ctx: LayerManagerContext,
@@ -44,6 +45,7 @@ export function useLayerCollabSync(
     setActiveLayerId,
     setSelectedLayerIds,
   } = ctx;
+  const { liveDocument, syncLiveLayers, drawLiveLayer } = useLiveLayers(ctx);
 
   const addRemoteLayer = useCallback(
     (
@@ -80,22 +82,24 @@ export function useLayerCollabSync(
         // Serialized with every other incoming native op: a BINARY_TILE for this layer that
         // arrives right behind LAYER_ADD must wait until the layer exists natively.
         void runSerializedNativeCollabOp(async () => {
-          await addNativeLayer(docId, hydrated, insertIndex, false);
-          if (hydrated.type === 'text' && hydrated.textData) {
-            syncVectorObjectLayerToGrid(hydrated, dims, docId);
-          } else if (hydrated.type === 'vector' && hydrated.vectorStrokes?.length) {
-            await nativeRasterizeVectorLayer(
-              hydrated.id,
-              toNativeVectorStrokes(hydrated.vectorStrokes),
-              false,
-              docId
-            );
+          const live = liveDocument(docId)?.layers.find((l) => l.id === hydrated.id);
+          await addNativeLayer(docId, live ?? hydrated, insertIndex, false);
+          if (hydrated.textData || hydrated.vectorStrokes?.length) {
+            await drawLiveLayer(docId, hydrated.id);
             updateLayerThumbnail?.(hydrated.id, true);
           }
         }).catch(() => {});
       }
     },
-    [activeSessionIdRef, dimensionsRef, layersRef, setLayers, updateLayerThumbnail]
+    [
+      activeSessionIdRef,
+      dimensionsRef,
+      drawLiveLayer,
+      layersRef,
+      liveDocument,
+      setLayers,
+      updateLayerThumbnail,
+    ]
   );
 
   const deleteRemoteLayer = useCallback(
@@ -150,8 +154,7 @@ export function useLayerCollabSync(
       const docId = activeSessionIdRef.current;
       const prev = layersRef.current;
       let found = false;
-      let needsTextRender: LayerItem | null = null;
-      let needsVectorRender: LayerItem | null = null;
+      let needsRender = false;
 
       const next = prev.map((l) => {
         if (l.id !== layerId) return l;
@@ -162,14 +165,14 @@ export function useLayerCollabSync(
           updated.textData &&
           !deepEqualWireValue(l.textData, updated.textData)
         ) {
-          needsTextRender = updated;
+          needsRender = true;
         }
         if (
           updated.type === 'vector' &&
           patch.vectorStrokes !== undefined &&
           !areVectorStrokesEqual(l.vectorStrokes, updated.vectorStrokes)
         ) {
-          needsVectorRender = updated;
+          needsRender = true;
         }
         return updated;
       });
@@ -184,27 +187,24 @@ export function useLayerCollabSync(
       onCommitted?.(next);
 
       if (docId) {
-        const activeId = activeLayerIdRef.current;
-        void runSerializedNativeCollabOp(() => syncNativeLayers(docId, next, activeId))
-          .then(() => {
-            if (needsTextRender) {
-              syncVectorObjectLayerToGrid(needsTextRender, dims, docId);
-              updateLayerThumbnail?.(layerId, true);
-            } else if (needsVectorRender) {
-              const vr = needsVectorRender as LayerItem;
-              return nativeRasterizeVectorLayer(
-                vr.id,
-                toNativeVectorStrokes(vr.vectorStrokes || []),
-                false,
-                docId
-              ).then(() => updateLayerThumbnail?.(layerId, true));
-            }
-            return undefined;
+        void runSerializedNativeCollabOp(() => syncLiveLayers(docId))
+          .then(async () => {
+            if (!needsRender) return;
+            await drawLiveLayer(docId, layerId);
+            updateLayerThumbnail?.(layerId, true);
           })
           .catch(() => {});
       }
     },
-    [activeLayerIdRef, activeSessionIdRef, dimensionsRef, layersRef, setLayers, updateLayerThumbnail]
+    [
+      activeSessionIdRef,
+      dimensionsRef,
+      drawLiveLayer,
+      layersRef,
+      setLayers,
+      syncLiveLayers,
+      updateLayerThumbnail,
+    ]
   );
 
   const applyRemoteLayerTree = useCallback(
@@ -226,21 +226,18 @@ export function useLayerCollabSync(
         }
       }
 
-      const toRenderText = mergeResult.toRenderText;
-      const toRenderVector = mergeResult.toRenderVector;
+      const toRender = [...mergeResult.toRenderText, ...mergeResult.toRenderVector];
       const next = mergeResult.nextLayers;
       const mergedIds = new Set(next.map((l) => l.id));
 
       layersRef.current = next;
       setLayers(next);
 
-      let nextActiveId = activeLayerIdRef.current;
       if (!mergedIds.has(activeLayerIdRef.current)) {
         const fallback =
           next.find((l) => l.type === 'raster' && !isBackgroundLayerId(l.id))?.id ||
           next[0]?.id ||
           '';
-        nextActiveId = fallback;
         setActiveLayerId(fallback);
       } else {
         setSelectedLayerIds((prevSel) => {
@@ -252,19 +249,11 @@ export function useLayerCollabSync(
       onCommitted?.(next);
 
       if (docId) {
-        void runSerializedNativeCollabOp(() => syncNativeLayers(docId, next, nextActiveId))
-          .then(() => {
-            for (const layer of toRenderText) {
-              syncVectorObjectLayerToGrid(layer, dims, docId);
-              updateLayerThumbnail?.(layer.id, true);
-            }
-            for (const layer of toRenderVector) {
-              void nativeRasterizeVectorLayer(
-                layer.id,
-                toNativeVectorStrokes(layer.vectorStrokes || []),
-                false,
-                docId
-              ).then(() => updateLayerThumbnail?.(layer.id, true));
+        void runSerializedNativeCollabOp(() => syncLiveLayers(docId))
+          .then(async () => {
+            for (const { id } of toRender) {
+              await drawLiveLayer(docId, id);
+              updateLayerThumbnail?.(id, true);
             }
           })
           .catch(() => {});
@@ -274,10 +263,12 @@ export function useLayerCollabSync(
       activeLayerIdRef,
       activeSessionIdRef,
       dimensionsRef,
+      drawLiveLayer,
       layersRef,
       setActiveLayerId,
       setLayers,
       setSelectedLayerIds,
+      syncLiveLayers,
       thumbDebounceTimersRef,
       updateLayerThumbnail,
     ]

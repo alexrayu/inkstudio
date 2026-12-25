@@ -3,7 +3,7 @@
 //!
 //! The pages are converted into a new comic project. The source files are only read.
 
-use crate::clip_parser::{clip_page_color_type, parse_clip_assembled, parse_clip_work, ClipWork};
+use crate::clip_parser::{clip_page_color_type, parse_clip_with_skipped, parse_clip_work, ClipWork};
 use crate::native_docs::hydrate_assembled_document;
 use crate::project::{self, PageLayout, PageSpec, PrintGuides, ProjectSnapshot, Side};
 use crate::{system_perf::run_on_worker_pool, MAX_READ_FILE_BYTES};
@@ -15,14 +15,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub const CLIP_WORK_EXT: &str = "cmc";
 pub const PROGRESS_EVENT: &str = "project-import-progress";
 
+/// Rounding of sizes in mm can differ by a pixel between the work and its pages.
+const MAX_SIZE_DRIFT: u32 = 8;
+
 static CANCELED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportedProject {
     pub project: ProjectSnapshot,
-    /// Spreads that came in as one wide page.
-    pub spread_count: usize,
+    /// Visible correction layers of all pages, which the app has no equivalent for.
+    pub skipped_correction_layers: usize,
 }
 
 /// Stops the running import before its next page.
@@ -61,16 +64,26 @@ fn import(
         read_page(&files[i], id, work.color_type).map_err(|e| format!("\"{}\": {e}", work.pages[i].file))
     };
 
-    // Without a usable default page, new pages follow the first page that is not a spread.
+    // New pages get the size the pages have. Without a usable default page they follow the first
+    // page that is not a spread.
     let mut spec = page_spec(&work);
-    let usable = |v: u32| (1..=project::MAX_PAGE_DIM).contains(&v);
-    if total > 0 && !(usable(spec.width) && usable(spec.height)) {
-        let dims = read(work.pages.iter().position(|p| !p.is_spread).unwrap_or(0), "page")?.dimensions;
-        (spec.width, spec.height, spec.dpi) = (dims.width, dims.height, dims.dpi);
-        spec.guides = None;
+    if total > 0 {
+        let first = work.pages.iter().position(|p| !p.is_spread).unwrap_or(0);
+        let dims = read(first, "page")?.0.dimensions;
+        let usable = |v: u32| (1..=project::MAX_PAGE_DIM).contains(&v);
+        let is_usable = usable(spec.width) && usable(spec.height);
+        let is_near = |a: u32, b: u32| a.abs_diff(b) <= MAX_SIZE_DRIFT;
+        if !is_usable {
+            spec.guides = None;
+        }
+        let is_same = is_near(spec.width, dims.width) && is_near(spec.height, dims.height);
+        if !is_usable || (is_same && spec.dpi == dims.dpi) {
+            (spec.width, spec.height, spec.dpi) = (dims.width, dims.height, dims.dpi);
+        }
     }
 
     let mut stopped = false;
+    let mut skipped_correction_layers = 0;
     let created = project::create_from_documents(target, layout(&work), spec.clone(), total, |i, id| {
         // The previous page is written when the next one is asked for.
         progress(i, total);
@@ -78,15 +91,16 @@ fn import(
             stopped = true;
             return Err("The import was canceled".to_string());
         }
-        read(i, id)
+        let (doc, skipped) = read(i, id)?;
+        skipped_correction_layers += skipped;
+        Ok((doc, work.pages[i].is_spread))
     });
     if stopped {
         return Ok(None);
     }
     let (path, project) = created?;
     progress(total, total);
-    let spread_count = work.pages.iter().filter(|p| p.is_spread).count();
-    Ok(Some((path, ImportedProject { project, spread_count })))
+    Ok(Some((path, ImportedProject { project, skipped_correction_layers })))
 }
 
 /// Sets the color mode of a page, for layers added later. Layers without a color setting
@@ -107,15 +121,15 @@ fn read_file(path: &Path) -> Result<Vec<u8>, String> {
 }
 
 /// Reads a page outside the document manager, so the open document is not touched. A page without
-/// a color type gets the one of the work.
-fn read_page(path: &Path, id: &str, work_color_type: i64) -> Result<Document, String> {
+/// a color type gets the one of the work. Returns the number of left out correction layers too.
+fn read_page(path: &Path, id: &str, work_color_type: i64) -> Result<(Document, usize), String> {
     let bytes = read_file(path)?;
     run_on_worker_pool(|| {
-        let assembled = parse_clip_assembled(&bytes)?;
+        let (assembled, skipped) = parse_clip_with_skipped(&bytes)?;
         let mut doc = hydrate_assembled_document(assembled, id, id, 1).0;
         let color_type = clip_page_color_type(&bytes).unwrap_or(work_color_type);
         apply_color_mode(&mut doc, color_mode(color_type));
-        Ok(doc)
+        Ok((doc, skipped))
     })
 }
 
@@ -227,7 +241,8 @@ mod tests {
 
         assert_eq!(path, tmp.0.join("Book/Book.inkproj"));
         assert_eq!(steps, [(0, 3), (0, 3), (1, 3), (2, 3), (3, 3)]);
-        assert_eq!(imported.spread_count, 1);
+        let spreads: Vec<bool> = imported.project.pages.iter().map(|p| p.spread).collect();
+        assert_eq!(spreads, [false, true, false]);
         let snap = project::open(&path).unwrap();
         let widths: Vec<u32> = snap
             .pages
@@ -308,7 +323,7 @@ mod tests {
         // A layer with its own setting keeps it.
         let bytes = page_file(200);
         let mut doc =
-            hydrate_assembled_document(parse_clip_assembled(&bytes).unwrap(), "d", "d", 1).0;
+            hydrate_assembled_document(parse_clip_with_skipped(&bytes).unwrap().0, "d", "d", 1).0;
         doc.layers[0].meta.expression_color = Some(ExpressionColor::Gray);
         apply_color_mode(&mut doc, CanvasColorMode::Monochrome);
         assert_eq!(doc.layers[0].meta.expression_color, Some(ExpressionColor::Gray));
@@ -331,6 +346,13 @@ mod tests {
             assert_eq!((page.width, page.height, page.dpi), (210, 300, 100), "{settings}");
             assert!(page.guides.is_none(), "{settings}");
         }
+        // Rounded differently in the work: pages can only be combined when their size is that of the project.
+        let tmp = TempDir::new();
+        let nodes = [(2, 0, 0, ".:a.clip")];
+        let source = write_work(&tmp, work_file("DefaultPageWidth = 51", &nodes), &[("a.clip", 200)]);
+        let (_, imported) = run(&source, &tmp.0.join("Book.inkproj"), |_, _| {}).unwrap().unwrap();
+        assert_eq!((imported.project.page.width, imported.project.page.height), (200, 300));
+        assert!(imported.project.page.guides.is_some());
         // Without a resolution the sizes count at 300 dpi, and print sizes still fit.
         for dpi in ["0", "-1", "9e999", "NULL"] {
             let settings = format!("DefaultPageResolution = {dpi}, DefaultPageToneLine = {dpi}");
@@ -390,6 +412,19 @@ mod tests {
         std::fs::write(&source, work_file("ComicStartPage = 0", &[])).unwrap();
         assert!(run(&source, &target, |_, _| {}).is_err());
         assert!(!tmp.0.join("Book").exists());
+    }
+
+    #[test]
+    fn work_files_pass_the_checks_for_opening() {
+        let tmp = TempDir::new();
+        let source = write_work(&tmp, work_file("ComicShowStyle = 0", &[(2, 0, 0, ".:a.clip")]), &[]);
+        let allowed = [std::fs::canonicalize(&tmp.0).unwrap()];
+        let read = tauri::async_runtime::block_on(crate::validate_read_path(
+            source.to_str().unwrap(),
+            &allowed,
+        ));
+        assert_eq!(read.map(|(path, _)| path), Ok(std::fs::canonicalize(&source).unwrap()));
+        assert!(crate::file_open::OPENABLE_LAUNCH_EXTS.contains(&CLIP_WORK_EXT));
     }
 
     /// Imports a real work: `INK_TEST_CMC=<file> cargo test ... -- --ignored --nocapture`.

@@ -116,7 +116,7 @@ describe('projectManager', () => {
       if (name !== 'project_import_clip') return respond(name, args);
       sendProgress?.({ done: 1, total: 2 });
       status = useUiStore.getState().loadingStatus;
-      return { project: project('a', 'b'), spreadCount: 0 };
+      return { project: project('a', 'b'), skippedCorrectionLayers: 0 };
     });
     await projectManager.open('C:\\clip\\Book.CMC');
     expect(invoke).toHaveBeenCalledWith(
@@ -161,7 +161,7 @@ describe('projectManager', () => {
     _resetAppCloseFlowForTests();
   });
 
-  it('tells about spreads and import errors, and stops when canceled', async () => {
+  it('tells about import errors and left out layers, and stops when canceled', async () => {
     const alert = vi.spyOn(uiStoreActions, 'alertDialog').mockResolvedValue();
     answers.native_pick_save_path = { canceled: true };
     await projectManager.open('/clip/Book.cmc');
@@ -176,11 +176,13 @@ describe('projectManager', () => {
     expect(useProjectStore.getState().project).toBeNull();
     expect(useUiStore.getState().isLoadingFile).toBe(false);
 
-    answers.project_import_clip = { project: project('a'), spreadCount: 2 };
+    const alertInTurn = vi.spyOn(uiStoreActions, 'alertDialogInTurn').mockResolvedValue();
+    answers.project_import_clip = { project: project('a'), skippedCorrectionLayers: 2 };
     await projectManager.open('/clip/Book.cmc');
-    expect(alert).toHaveBeenLastCalledWith(
-      expect.objectContaining({ message: '2 spread(s) were imported as one wide page each.' })
+    expect(alertInTurn).toHaveBeenLastCalledWith(
+      expect.objectContaining({ title: 'Correction Layers Left Out', message: expect.stringContaining('2 correction') })
     );
+    alertInTurn.mockRestore();
     alert.mockRestore();
   });
 
@@ -192,6 +194,16 @@ describe('projectManager', () => {
     expect(host.openFilePaths).not.toHaveBeenCalled();
     await projectManager.stepPage(1);
     expect(host.openFilePaths).toHaveBeenCalledWith(['/art/M/pages/b.ink']);
+  });
+
+  it('steps over pages whose file is missing', async () => {
+    const book = project('a', 'b', 'c');
+    book.pages[1].missing = true;
+    answers.project_open = book;
+    documentStoreActions.commitDocumentState({ documents: [tab('d', 'a')], activeDocumentId: 'd' });
+    await projectManager.open('/art/M/M.inkproj');
+    await projectManager.stepPage(1);
+    expect(host.openFilePaths).toHaveBeenCalledWith(['/art/M/pages/c.ink']);
   });
 
   it('saves unsaved pages before duplicating and stops if that fails', async () => {
@@ -297,7 +309,7 @@ describe('projectManager', () => {
         await projectManager.exportPages(['a', 'b'], pdf);
         // Page 1 shows none, page 3 is not exported. Page 2 of this book is a left page.
         const place = { edge: 'bottom', marginXMm: 8, marginYMm: 8 };
-        expect(stamps()).toEqual([{ id: 'b', png: [97, 98, 99], dpi: 72, align: 'left', ...place }]);
+        expect(stamps()).toEqual([{ id: 'b', png: [97, 98, 99], dpi: 72, half: null, align: 'left', ...place }]);
         expect(ctx.fillText.mock.calls.map(([text]) => text)).toEqual(['8']);
 
         await projectManager.exportPages(['a', 'b'], pdf, false);
@@ -424,5 +436,53 @@ describe('projectManager', () => {
       expect(await projectManager.exportPages(['a'], pdf)).toBe(true);
       expect(cancels()).toBe(2);
     });
+  });
+
+  it('combines two pages, closes their tabs and opens the spread', async () => {
+    const before = project('a', 'b', 'c');
+    useProjectStore.setState({ project: before });
+    documentStoreActions.commitDocumentState({
+      documents: [tab('d', 'a', true), tab('e', 'c')],
+      activeDocumentId: 'd',
+    });
+    const confirm = vi.spyOn(uiStoreActions, 'confirmDialog').mockResolvedValue(true);
+    const pair = [before.pages[0], before.pages[1]] as const;
+
+    host.saveDocument.mockResolvedValueOnce('canceled');
+    expect(await projectManager.combinePages(pair)).toBe(false);
+    expect(commands()).not.toContain('project_combine_pages');
+
+    answers.project_combine_pages = new Error('disk full');
+    expect(await projectManager.combinePages(pair)).toBe(false);
+    expect(host.forceCloseDocument).not.toHaveBeenCalled();
+    expect(host.openFilePaths).not.toHaveBeenCalled();
+
+    answers.project_combine_pages = project('s', 'c');
+    expect(await projectManager.combinePages(pair)).toBe(true);
+    expect(invoke).toHaveBeenCalledWith('project_combine_pages', { path: before.path, firstId: 'a' });
+    expect(host.forceCloseDocument.mock.calls).toEqual([['d']]);
+    expect(host.openFilePaths).toHaveBeenCalledWith(['/art/M/pages/s.ink']);
+    expect(useUiStore.getState().isLoadingFile).toBe(false);
+    confirm.mockRestore();
+  });
+
+  it('opens only the changed pages again after new settings', async () => {
+    useProjectStore.setState({
+      project: project('a', 'b'),
+      previews: { a: 'old', b: 'old' },
+    });
+    documentStoreActions.commitDocumentState({
+      documents: [tab('d', 'a'), tab('e', 'b')],
+      activeDocumentId: 'd',
+    });
+    const after = project('a', 'b');
+    after.pages[0].path = '/art/M/pages/new.ink';
+    answers.project_set_settings = after;
+    expect(await projectManager.setSettings(layout, page)).toBe(true);
+    expect(host.forceCloseDocument.mock.calls).toEqual([['d']]);
+    expect(host.openFilePaths).toHaveBeenCalledWith(['/art/M/pages/new.ink']);
+    await vi.waitFor(() =>
+      expect(useProjectStore.getState().previews).toEqual({ a: 'data:a', b: 'old' })
+    );
   });
 });

@@ -8,11 +8,13 @@
 //! - `preview.png` (stored without re-deflation)
 //! - `tiles/<safeKey>/<tx>_<ty>.bin` (`[format:u8][version:u32 LE][dataLen:u32 LE][rawTileBytes]`)
 //! - `masks/<safeKey>.bin` (`[width:u32 LE][height:u32 LE][alpha8Bytes]`)
+//! - `audio/<sha-256>.bin` (sound files of the animation timeline, stored as they are)
 
 use crate::document::{
     CanvasColorMode, CanvasDimensions, CanvasTextureConfig, Document, LayerNode, LayerNodeMeta,
 };
 use crate::history::unix_now_ms;
+use crate::io::audio_sources;
 use crate::io::png_codec;
 use crate::memory::ScratchBackend;
 use crate::tiles::{
@@ -97,6 +99,9 @@ struct InkProjectManifest {
     /// raw 8-bit gray), so documents render identically on other machines.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     tone_textures: Vec<ToneTextureManifestEntry>,
+    /// Which rules the screentones were made for, see [`TONE_RULES`].
+    #[serde(default)]
+    tone_rules: u32,
     #[serde(default)]
     work_time_ms: u64,
     #[serde(default)]
@@ -114,6 +119,15 @@ struct ToneTextureManifestEntry {
     width: u32,
     height: u32,
     path: String,
+}
+
+/// Files without this number have tone angles that turn the other way.
+pub(super) const TONE_RULES: u32 = 1;
+
+pub(super) fn convert_old_tones(rules: u32, layers: &mut [crate::document::LayerNodeMeta]) {
+    if rules < TONE_RULES {
+        layers.iter_mut().for_each(crate::compositor::tone_maps::migrate_legacy_tone);
+    }
 }
 
 const MAX_TONE_TEXTURE_BYTES: usize = 2048 * 2048;
@@ -823,6 +837,14 @@ fn write_ink_to_writer<W: Write>(
         zip.write_entry(prepare_zip_entry(path.clone(), &src.gray, Some(level))?)?;
     }
 
+    for id in audio_sources::referenced_ids(doc.animation_timeline.as_ref()) {
+        if let (Some(path), Some(bytes)) =
+            (audio_sources::zip_path(&id), audio_sources::audio_source(&id))
+        {
+            zip.write_entry(prepare_zip_entry(path, &bytes, None)?)?;
+        }
+    }
+
     // 3. Stream compact manifest.json (no base64 thumbnail bloat)
     let manifest = InkProjectManifest {
         format: "ink-v2".to_string(),
@@ -842,6 +864,7 @@ fn write_ink_to_writer<W: Write>(
         timelapse: doc.timelapse.clone(),
         canvas_texture: doc.canvas_texture.clone(),
         tone_textures: tone_texture_entries,
+        tone_rules: TONE_RULES,
         work_time_ms: doc.work_time_ms,
         preview: preview_manifest,
         saved_at: unix_now_ms(),
@@ -976,6 +999,55 @@ pub fn write_ink_document_to_file(
     Ok(result)
 }
 
+/// The archive entries and a manifest with a new, empty recording, if the document has one.
+fn replace_recording<'a>(
+    zip_bytes: &'a [u8],
+    recording_id: &str,
+) -> Option<(Vec<ParsedZipEntryRef<'a>>, Vec<u8>)> {
+    let entries = parse_zip_directory(zip_bytes).ok()?;
+    let entry = entries.iter().find(|e| e.name == "manifest.json")?;
+    let raw = inflate_zip_entry(entry, MAX_MANIFEST_BYTES).ok()?;
+    let mut manifest: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+    let timelapse = manifest.get_mut("timelapse")?.as_object_mut()?;
+    timelapse.get("recordingId")?;
+    // Without an id the app would look for a recording by file path and could find an old one.
+    timelapse.insert("recordingId".to_string(), recording_id.into());
+    timelapse.remove("nextIndex");
+    timelapse.insert("frameCount".to_string(), 0.into());
+    let manifest = serde_json::to_vec(&manifest).ok()?;
+    Some((entries, manifest))
+}
+
+/// Copies an `.ink` file for use as a separate document. The recording settings are kept, but the
+/// copy adds its frames to `recording_id` instead of the recording of the original.
+pub fn copy_ink_as_new_document(
+    source: &Path,
+    target: &Path,
+    recording_id: &str,
+) -> Result<(), String> {
+    let bytes = std::fs::read(source).map_err(|e| e.to_string())?;
+    let Some((entries, manifest)) = replace_recording(&bytes, recording_id) else {
+        return std::fs::write(target, &bytes).map_err(|e| e.to_string());
+    };
+    let file = File::create(target).map_err(|e| e.to_string())?;
+    let mut zip = StreamingZipWriter::new(BufWriter::with_capacity(256 * 1024, file));
+    for entry in entries {
+        zip.write_entry(if entry.name == "manifest.json" {
+            prepare_zip_entry(entry.name, &manifest, Some(6))?
+        } else {
+            PreparedZipEntry {
+                uncompressed_len: u32::try_from(entry.uncompressed_len)
+                    .map_err(|_| format!("ZIP entry {} exceeds 4 GB limit", entry.name))?,
+                name: entry.name,
+                compression_method: entry.compression_method,
+                crc32: entry.crc32,
+                compressed_data: entry.compressed_slice.to_vec(),
+            }
+        })?;
+    }
+    zip.finish().map(|_| ())
+}
+
 /// Serializes `doc` directly from Rust's sparse tile grids into a `.ink` v2 ZIP archive
 /// using Rayon multi-core parallel DEFLATE compression (zero JS pixel IPC!).
 pub fn serialize_ink_document(
@@ -1007,13 +1079,23 @@ pub fn parse_ink_document(
         .find(|e| e.name == "manifest.json")
         .ok_or_else(|| "Invalid .ink project: missing manifest.json".to_string())?;
     let manifest_raw = inflate_zip_entry(manifest_entry, MAX_MANIFEST_BYTES)?;
-    let manifest: InkProjectManifest = serde_json::from_slice(&manifest_raw)
+    let mut manifest: InkProjectManifest = serde_json::from_slice(&manifest_raw)
         .map_err(|e| format!("Invalid .ink manifest.json: {e}"))?;
+    convert_old_tones(manifest.tone_rules, &mut manifest.layers);
 
     let width = manifest.dimensions.width;
     let height = manifest.dimensions.height;
     if width == 0 || height == 0 || width > MAX_DOCUMENT_DIM || height > MAX_DOCUMENT_DIM {
         return Err(format!("Invalid .ink dimensions: {width}x{height}"));
+    }
+
+    for entry in &entries {
+        if let Some(id) = audio_sources::id_from_zip_path(&entry.name) {
+            // A damaged sound must not keep the drawings from opening
+            if let Ok(bytes) = inflate_zip_entry(entry, audio_sources::MAX_AUDIO_SOURCE_BYTES) {
+                let _ = audio_sources::insert_audio_source(&id, bytes);
+            }
+        }
     }
 
     // Restore embedded user screentone textures before any layer renders.
@@ -1330,6 +1412,48 @@ pub fn parse_ink_document(
     doc.preview_data_url = preview_data_url;
 
     Ok(doc)
+}
+
+#[cfg(test)]
+mod tone_rules_tests {
+    use super::*;
+    use crate::document::{LayerNodeMeta, ToneDotShape};
+
+    #[test]
+    fn tones_of_older_files_are_converted_once() {
+        let mut meta = LayerNodeMeta::new_raster("a", "A");
+        meta.tone_enabled = Some(true);
+        meta.tone_angle = Some(30.0);
+        meta.tone_dot_shape = Some(ToneDotShape::Line);
+        let dimensions = crate::document::CanvasDimensions { width: 256, height: 256, dpi: 600 };
+        let mode = crate::document::CanvasColorMode::Color;
+        let mut doc = Document::new_blank("d", "D", dimensions, mode, "#ffffff", 60.0, 20);
+        let grid = crate::tiles::SparseLayerGrid::new(crate::tiles::TileFormat::Color32Bit);
+        doc.layers = vec![crate::document::LayerNode { meta, grid }];
+        let file = serialize_ink_document(&doc, 1, None).unwrap().bytes;
+
+        // The same file as an older version wrote it
+        let mut writer = StreamingZipWriter::new(Vec::new());
+        for entry in parse_zip_directory(&file).unwrap() {
+            let mut data = inflate_zip_entry(&entry, 1 << 24).unwrap().to_vec();
+            if entry.name == "manifest.json" {
+                let mut manifest: serde_json::Value = serde_json::from_slice(&data).unwrap();
+                let rules = manifest.as_object_mut().unwrap().remove("toneRules");
+                assert_eq!(rules, Some(TONE_RULES.into()));
+                data = serde_json::to_vec(&manifest).unwrap();
+            }
+            writer.write_entry(prepare_zip_entry(entry.name.to_string(), &data, None).unwrap()).unwrap();
+        }
+        let old_file = writer.finish().unwrap().0;
+
+        let tone = |file: &[u8]| {
+            let doc = parse_ink_document(file, "d", "d", 1).unwrap();
+            let meta = &doc.layers.iter().find(|l| l.meta.id == "a").unwrap().meta;
+            (meta.tone_angle, meta.tone_white)
+        };
+        assert_eq!(tone(&file), (Some(30.0), None));
+        assert_eq!(tone(&old_file), (Some(60.0), Some(false)));
+    }
 }
 
 #[cfg(test)]

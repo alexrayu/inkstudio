@@ -254,6 +254,7 @@ impl ToneDotShape {
             Self::Euclidean => Some(1),
             Self::Line => Some(2),
             Self::Diamond => Some(3),
+            Self::Square => Some(5),
             _ => None,
         }
     }
@@ -422,6 +423,14 @@ pub struct LayerNodeMeta {
     /// CSP "Reflect layer opacity": opacity changes dot size (true, default) or dot alpha (false).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tone_reflect_opacity: Option<bool>,
+    /// CSP "Use color of image" (true): light paint is white between the dots and covers the layers
+    /// below. "Use brightness of image" (false, default): only the dots are drawn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone_white: Option<bool>,
+    /// CSP "Posterization" of a tone from the image: `[density from which it applies, density it is
+    /// drawn with]` in percent. Lighter parts than the lowest step get no dots. Empty is off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone_posterize: Option<Vec<[f32; 2]>>,
 
     // Layer Color Tint (CSP Layer Color)
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -514,6 +523,8 @@ impl LayerNodeMeta {
             tone_texture_mix: None,
             tone_texture_invert: None,
             tone_reflect_opacity: None,
+            tone_white: None,
+            tone_posterize: None,
             layer_color_enabled: None,
             layer_color: None,
             layer_sub_color: None,
@@ -641,6 +652,8 @@ pub struct LayerPropsPatch {
     pub tone_texture_mix: Option<f32>,
     pub tone_texture_invert: Option<bool>,
     pub tone_reflect_opacity: Option<bool>,
+    pub tone_white: Option<bool>,
+    pub tone_posterize: Option<Vec<[f32; 2]>>,
     pub layer_color_enabled: Option<bool>,
     pub layer_color: Option<String>,
     pub layer_sub_color: Option<String>,

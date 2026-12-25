@@ -1,5 +1,6 @@
 import React, { useMemo, useCallback, useEffect, useRef } from 'react';
 import {
+  AdjustmentType,
   AnimationTimeline,
   BlendMode,
   CanvasSelection,
@@ -29,6 +30,7 @@ import {
   FrameDragPreview,
   LassoFillPreview,
 } from '../hooks/drawing/useShapeAndFillTools';
+import type { FillAreaPreview } from '../hooks/drawing/easyFillPreview';
 import { extractPersistableTextStyle } from '../utils/textSettings';
 import type { GradientMeshMarqueeRect } from '../hooks/drawing/useGradientTool';
 import type { FrameEditOverlay } from '../utils/frameEditGeometry';
@@ -37,7 +39,8 @@ import {
   ExternalFileDropPayloadKind,
   ExternalFileDropTarget,
 } from '../utils/fileDropImport';
-import { HalftoneDotShape } from '../utils/screentoneEngine';
+import type { AnimationCelInsertMode } from '../utils/animationEngine';
+import type { SymbolAction } from '../utils/layerSymbols';
 import { applyInterfaceScale, DEFAULT_INTERFACE_SCALE, getEffectivePhysicalDpr } from '../utils/interfaceScale';
 import { LinuxWindowIntegration } from './LinuxWindowIntegration';
 import { MacNativeMenuSync } from './MacNativeMenuSync';
@@ -141,6 +144,8 @@ interface CanvasAreaContainerProps {
   navigation: CanvasNavigationHandle;
   isSpaceDown: boolean;
   isShiftDown: boolean;
+  isCtrlDown?: boolean;
+  isAltDown?: boolean;
   heldModifierAction?: ModifierAction;
   isRotateModifier: boolean;
   isPanning: boolean;
@@ -185,9 +190,9 @@ interface CanvasAreaContainerProps {
   onPasteSelection: () => void;
   onMoveSelectionToNewLayer: () => void;
   onInvertSelection: () => void;
-  onExpandSelection: (pixels?: number) => void;
-  onContractSelection: (pixels?: number) => void;
-  onFeatherSelection: (radius?: number) => void;
+  onExpandSelection: () => void;
+  onContractSelection: () => void;
+  onFeatherSelection: () => void;
   transformSession: TransformSession | null;
   setTransformSession: React.Dispatch<React.SetStateAction<TransformSession | null>>;
   onApplyTransform: () => void;
@@ -204,6 +209,7 @@ interface CanvasAreaContainerProps {
   shapeDragPreview?: ShapeDragPreview | null;
   quickShapePreview?: QuickShapePreviewState | null;
   lassoFillPreview?: LassoFillPreview | null;
+  fillAreaPreview?: FillAreaPreview | null;
   gradientDragPreview?: GradientDragPreview | null;
   gradientMesh?: GradientMeshState | null;
   gradientMeshMarqueeRect?: GradientMeshMarqueeRect | null;
@@ -219,8 +225,12 @@ interface CanvasAreaContainerProps {
   animationTimeline: AnimationTimeline | null;
   onUpdateAnimationTimeline: (timeline: AnimationTimeline | null) => void;
   onAddAnimationCel: (frameIndex: number) => void;
+  onAnimationCelAction: (mode: AnimationCelInsertMode, targetFrame: number) => void;
+  onSymbolAction: (action: SymbolAction) => string | null;
+  onCollectCels: () => void;
   onDeleteAnimationCel: (frameIndex: number) => void;
   onSelectCelLayer: (layerId: string) => void;
+  onRenameCelLayer: (layerId: string, name: string) => void;
   isExternalFileDropActive?: boolean;
   externalFileDropKind?: ExternalFileDropPayloadKind;
   onApplyResizeCanvas?: (options: ResizeCanvasOptions) => void;
@@ -252,6 +262,7 @@ const CanvasAreaContainer: React.FC<CanvasAreaContainerProps> = React.memo((prop
   const valueCheckEnabled = useDocumentStore((s) => s.valueCheckEnabled);
 
   const showCheckerboard = useUiStore((s) => s.appSettings.showCheckerboard);
+  const showCanvasShadow = useUiStore((s) => s.appSettings.showCanvasShadow);
   const showCursorCoordinates = useUiStore((s) => s.appSettings.showCursorCoordinates);
   const showPressureInStatusBar = useUiStore((s) => s.appSettings.showPressureInStatusBar);
   const is3DLayerOpen = useUiStore((s) => s.is3DLayerOpen);
@@ -323,6 +334,8 @@ const CanvasAreaContainer: React.FC<CanvasAreaContainerProps> = React.memo((prop
       navigation={props.navigation}
       isSpaceDown={props.isSpaceDown}
       isShiftDown={props.isShiftDown}
+      isCtrlDown={props.isCtrlDown}
+      isAltDown={props.isAltDown}
       heldModifierAction={props.heldModifierAction}
       isRotateModifier={props.isRotateModifier}
       isPanning={props.isPanning}
@@ -351,6 +364,7 @@ const CanvasAreaContainer: React.FC<CanvasAreaContainerProps> = React.memo((prop
       isLayerEffectivelyVisible={effectiveCanvasLayerVisibility}
       interactionRef={props.interactionRef}
       showCheckerboard={showCheckerboard}
+      showCanvasShadow={showCanvasShadow}
       showCursorCoordinates={showCursorCoordinates}
       showPressureInStatusBar={showPressureInStatusBar}
       hasOpenDocument={hasOpenDocument}
@@ -408,6 +422,7 @@ const CanvasAreaContainer: React.FC<CanvasAreaContainerProps> = React.memo((prop
       shapeDragPreview={props.shapeDragPreview}
       quickShapePreview={props.quickShapePreview}
       lassoFillPreview={props.lassoFillPreview}
+      fillAreaPreview={props.fillAreaPreview}
       gradientDragPreview={props.gradientDragPreview}
       gradientMesh={props.gradientMesh}
       gradientMeshMarqueeRect={props.gradientMeshMarqueeRect}
@@ -424,8 +439,12 @@ const CanvasAreaContainer: React.FC<CanvasAreaContainerProps> = React.memo((prop
       animationTimeline={props.animationTimeline}
       onUpdateAnimationTimeline={props.onUpdateAnimationTimeline}
       onAddAnimationCel={props.onAddAnimationCel}
+      onAnimationCelAction={props.onAnimationCelAction}
+      onSymbolAction={props.onSymbolAction}
+      onCollectCels={props.onCollectCels}
       onDeleteAnimationCel={props.onDeleteAnimationCel}
       onSelectCelLayer={props.onSelectCelLayer}
+      onRenameCelLayer={props.onRenameCelLayer}
       softProofSettings={softProofSettings}
       valueCheckEnabled={valueCheckEnabled}
       isExternalFileDropActive={props.isExternalFileDropActive}
@@ -567,12 +586,7 @@ export interface AppShellProps {
   reorderLayers: (draggedId: string, targetId: string, position: 'above' | 'below' | 'inside') => void;
   handleToggleReferenceLayer: (id: string) => void;
   toggleTone: (id: string) => void;
-  setToneFrequency: (id: string, frequency: number) => void;
-  setToneAngle: (id: string, angle: number) => void;
-  setToneDotShape: (id: string, dotShape: HalftoneDotShape) => void;
-  setToneSettings: (id: string, patch: ToneLayerSettings) => void;
-  setToneDensity: (id: string, density: number) => void;
-  setToneDensityType: (id: string, densityType: 'specified' | 'image') => void;
+  setToneSettings: (id: string, patch: ToneLayerSettings, isPreview?: boolean) => void;
   toggleLayerColor: (id: string) => void;
   setLayerColor: (id: string, color: string) => void;
   setLayerSubColor: (id: string, color: string) => void;
@@ -581,13 +595,13 @@ export interface AppShellProps {
   setLayerMonoExpressMode: (id: string, expressBlack: boolean, expressWhite: boolean) => void;
   handleApplyExpressionColor: (id: string) => void;
   handleApplyLayerColor: (id: string) => void;
-  addLayerMask: (layerId: string) => void;
+  addLayerMask: (layerId: string, options?: { invert?: boolean }) => void;
   removeLayerMask: (layerId: string, apply?: boolean) => void;
   toggleLayerMask: (layerId: string) => void;
   toggleMaskLinked: (layerId: string) => void;
   handleOpenAdjustmentModal: (
     layerId?: string,
-    initialType?: 'curves' | 'gradient-map' | 'levels' | 'color-balance'
+    initialType?: AdjustmentType
   ) => void;
   handleOpenLayerStylesModal: (layerId?: string) => void;
   onEditVectorLayer?: (layer: LayerItem) => void;
@@ -677,12 +691,7 @@ export const AppShell: React.FC<AppShellProps> = React.memo(
     reorderLayers,
     handleToggleReferenceLayer,
     toggleTone,
-    setToneFrequency,
-    setToneAngle,
-    setToneDotShape,
     setToneSettings,
-    setToneDensity,
-    setToneDensityType,
     toggleLayerColor,
     setLayerColor,
     setLayerSubColor,
@@ -1017,12 +1026,7 @@ export const AppShell: React.FC<AppShellProps> = React.memo(
         onReorderLayers: reorderLayers,
         onToggleReferenceLayer: handleToggleReferenceLayer,
         onToggleTone: toggleTone,
-        onSetToneFrequency: setToneFrequency,
-        onSetToneAngle: setToneAngle,
-        onSetToneDotShape: setToneDotShape,
         onSetToneSettings: setToneSettings,
-        onSetToneDensity: setToneDensity,
-        onSetToneDensityType: setToneDensityType,
         onCreateToneLayer: canvasProps.onFillScreentone,
         onToggleLayerColor: toggleLayerColor,
         onSetLayerColor: setLayerColor,
@@ -1099,12 +1103,7 @@ export const AppShell: React.FC<AppShellProps> = React.memo(
         reorderLayers,
         handleToggleReferenceLayer,
         toggleTone,
-        setToneFrequency,
-        setToneAngle,
-        setToneDotShape,
         setToneSettings,
-        setToneDensity,
-        setToneDensityType,
         canvasProps.onFillScreentone,
         toggleLayerColor,
         setLayerColor,
@@ -1178,7 +1177,7 @@ export const AppShell: React.FC<AppShellProps> = React.memo(
         <input
           ref={fileInputRef}
           type="file"
-          accept=".ink,.psd,.psb,.clip,.csp,.lip,.png,.jpg,.jpeg,.webp,.bmp,.gif,.svg,.inkb,.sut,.sora"
+          accept=".ink,.psd,.psb,.clip,.csp,.lip,.png,.jpg,.jpeg,.webp,.bmp,.gif,.svg,.inkb,.sut,.sutg,.sora"
           onChange={handleFileInputChange}
           className="hidden"
         />
@@ -1264,6 +1263,7 @@ export const AppShell: React.FC<AppShellProps> = React.memo(
             onTransformSelection={canvasProps.onTransformSelection}
             onInvertSelection={canvasProps.onInvertSelection}
             onExpandSelection={canvasProps.onExpandSelection}
+            onContractSelection={canvasProps.onContractSelection}
             onFeatherSelection={canvasProps.onFeatherSelection}
             onFlipHorizontal={toggleFlipHorizontal}
             onFlipVertical={toggleFlipVertical}

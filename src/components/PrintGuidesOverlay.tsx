@@ -9,13 +9,7 @@ import { findPageIndexOfDocument, useProjectStore } from '../stores/useProjectSt
 import { CanvasDimensions } from '../types/editor';
 import { getCanvasToViewportMatrix } from '../utils/canvasUtils';
 import { mmToPixels } from '../utils/frameEngine';
-import {
-  guidesForPage,
-  numberAlign,
-  pageNumberText,
-  placeNumber,
-  renderNumberImage,
-} from '../utils/pageNumbers';
+import { getPageMarks, placeNumber, renderNumberImage } from '../utils/pageNumbers';
 
 export interface PrintGuidesOverlayProps {
   dimensions: CanvasDimensions;
@@ -33,10 +27,7 @@ export interface PrintGuidesOverlayProps {
  */
 export const PrintGuidesOverlay: React.FC<PrintGuidesOverlayProps> = React.memo(
   ({ dimensions, livePan, liveZoom, liveRotation, liveFlipX, liveFlipY, navigation }) => {
-    const pageSpec = useProjectStore((s) => s.project?.page);
-    const showPrintGuides = useProjectStore((s) => s.showPrintGuides);
-    const pageGuides = pageSpec ? guidesForPage(pageSpec, dimensions) : null;
-    const guides = showPrintGuides ? pageGuides : null;
+    const guides = useProjectStore((s) => (s.showPrintGuides ? s.project?.page.guides : null));
     const project = useProjectStore((s) => s.project);
     const pageIndex = useDocumentStore((s) =>
       findPageIndexOfDocument(
@@ -44,16 +35,15 @@ export const PrintGuidesOverlay: React.FC<PrintGuidesOverlayProps> = React.memo(
         s.documents.find((d) => d.id === s.activeDocumentId)
       )
     );
-    const numbers = project?.pageNumbers ?? null;
-    const numberText = pageNumberText(numbers, pageIndex);
-    const numberImage = useMemo(
-      () =>
-        numbers && numberText !== null
-          ? renderNumberImage(numberText, numbers, dimensions.dpi ?? 300)
-          : null,
-      [numbers, numberText, dimensions.dpi]
-    );
-    const visible = pageIndex >= 0 && Boolean(guides || numberImage);
+    const numbers = project?.pageNumbers;
+    const marks = useMemo(() => {
+      if (!project || !numbers || pageIndex < 0) return [];
+      return getPageMarks(numbers, project.pages, project.layout)[pageIndex].flatMap((mark) => {
+        const image = renderNumberImage(mark.text, numbers, dimensions.dpi ?? 300);
+        return image ? [{ ...mark, image }] : [];
+      });
+    }, [project, numbers, pageIndex, dimensions.dpi]);
+    const visible = pageIndex >= 0 && Boolean(guides || marks.length);
     const groupRef = useRef<SVGGElement>(null);
     const dimsRef = useRef(dimensions);
     dimsRef.current = dimensions;
@@ -97,12 +87,14 @@ export const PrintGuidesOverlay: React.FC<PrintGuidesOverlayProps> = React.memo(
 
     if (!visible || !project) return null;
 
-    const rect = (widthMm: number, heightMm: number) => {
+    // A spread has the guides of both of its pages.
+    const centers = project.pages[pageIndex].spread ? [0.25, 0.75] : [0.5];
+    const rect = (center: number, widthMm: number, heightMm: number) => {
       const dpi = dimensions.dpi ?? 300;
       const width = mmToPixels(widthMm, dpi);
       const height = mmToPixels(heightMm, dpi);
       return {
-        x: (dimensions.width - width) / 2,
+        x: dimensions.width * center - width / 2,
         y: (dimensions.height - height) / 2,
         width,
         height,
@@ -117,33 +109,40 @@ export const PrintGuidesOverlay: React.FC<PrintGuidesOverlayProps> = React.memo(
         className="pointer-events-none absolute inset-0 z-[24] w-full h-full overflow-hidden select-none"
       >
         <g ref={groupRef} fill="none" strokeWidth={1}>
-          {numbers && numberImage && (
-            <image
-              href={numberImage.url}
-              width={numberImage.width}
-              height={numberImage.height}
-              {...placeNumber(
-                numbers,
-                numberAlign(numbers, project.layout, pageIndex),
-                dimensions,
-                pageGuides,
-                numberImage
-              )}
-            />
-          )}
-          {guides && guides.bleedMm > 0 && (
-            <rect
-              {...rect(guides.trimWidthMm + 2 * guides.bleedMm, guides.trimHeightMm + 2 * guides.bleedMm)}
-              stroke="rgba(226, 72, 72, 0.9)"
-              strokeDasharray="6 4"
-            />
-          )}
-          {guides && (
-            <>
-              <rect {...rect(guides.trimWidthMm, guides.trimHeightMm)} stroke="rgba(56, 132, 255, 0.95)" />
-              <rect {...rect(guides.innerWidthMm, guides.innerHeightMm)} stroke="rgba(38, 166, 118, 0.95)" />
-            </>
-          )}
+          {numbers &&
+            marks.map((mark) => (
+              <image
+                key={mark.text}
+                href={mark.image.url}
+                width={mark.image.width}
+                height={mark.image.height}
+                {...placeNumber(numbers, mark, dimensions, project.page.guides, mark.image)}
+              />
+            ))}
+          {guides &&
+            centers.map((center) => (
+              <React.Fragment key={center}>
+                {guides.bleedMm > 0 && (
+                  <rect
+                    {...rect(
+                      center,
+                      guides.trimWidthMm + 2 * guides.bleedMm,
+                      guides.trimHeightMm + 2 * guides.bleedMm
+                    )}
+                    stroke="rgba(226, 72, 72, 0.9)"
+                    strokeDasharray="6 4"
+                  />
+                )}
+                <rect
+                  {...rect(center, guides.trimWidthMm, guides.trimHeightMm)}
+                  stroke="rgba(56, 132, 255, 0.95)"
+                />
+                <rect
+                  {...rect(center, guides.innerWidthMm, guides.innerHeightMm)}
+                  stroke="rgba(38, 166, 118, 0.95)"
+                />
+              </React.Fragment>
+            ))}
         </g>
       </svg>
     );

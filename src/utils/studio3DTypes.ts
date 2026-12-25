@@ -1,3 +1,5 @@
+import { t } from '../i18n';
+
 export type BuiltinStudio3DModelId =
   | 'asaro-male'
   | 'asaro-female';
@@ -1370,7 +1372,12 @@ export function createNewStudio3DLight(
   existingCount: number
 ): Studio3DLight {
   const suffix = existingCount + 1;
-  const labelPrefix = type === 'spot' ? 'Spot' : type === 'point' ? 'Point' : 'Light';
+  const name =
+    type === 'spot'
+      ? t('Spot {n}', { n: suffix })
+      : type === 'point'
+        ? t('Point {n}', { n: suffix })
+        : t('Light {n}', { n: suffix });
   // Stagger default angles so each added light immediately reveals a new side
   const presets = [
     { az: -42, el: 38, col: '#fff5e6' },
@@ -1382,7 +1389,7 @@ export function createNewStudio3DLight(
   const pick = presets[existingCount % presets.length];
   return {
     id: `light-${Date.now().toString(36)}-${suffix}`,
-    name: `${labelPrefix} ${suffix}`,
+    name,
     type,
     enabled: true,
     color: pick.col,

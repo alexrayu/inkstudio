@@ -750,6 +750,45 @@ input[type="checkbox"] {
   -webkit-backdrop-filter: none !important;
 }
 
+/* Areas the Easy Fill Brush is about to fill */
+@keyframes fill-area-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes fill-area-wait {
+  50% {
+    opacity: 0.55;
+  }
+}
+
+.fill-area-preview {
+  animation: fill-area-in 90ms ease-out;
+}
+
+/* Still looking for the rest of the area, or painting it */
+.fill-area-preview[data-partial],
+.fill-area-preview[data-phase='filling'] {
+  animation:
+    fill-area-in 90ms ease-out,
+    fill-area-wait 900ms ease-in-out 250ms infinite;
+}
+
+.fill-area-preview[data-phase='done'] {
+  animation: none;
+  opacity: 0;
+  transition: opacity 120ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fill-area-preview,
+  .fill-area-preview[data-partial],
+  .fill-area-preview[data-phase='filling'] {
+    animation: none;
+  }
+}
+
 /* Search Commands palette smooth entrance */
 @keyframes search-commands-backdrop-in {
   from {

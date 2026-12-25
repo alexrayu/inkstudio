@@ -3,6 +3,7 @@ import { AlertTriangle, Hash, X } from 'lucide-react';
 import { isImeComposing, useI18n } from '../i18n';
 import { projectManager } from '../services/projectManager';
 import { useProjectStore } from '../stores/useProjectStore';
+import { useUiStore } from '../stores/useUiStore';
 import type { ComicProject, PageNumbers } from '../types/project';
 import { mmToPixels } from '../utils/frameEngine';
 import {
@@ -10,12 +11,11 @@ import {
   MAX_NUMBER_MARGIN_MM,
   MAX_NUMBER_SIZE_MM,
   MAX_START_NUMBER,
-  numberAlign,
-  pageNumberText,
+  getPageMarks,
   placeNumber,
   renderNumberImage,
 } from '../utils/pageNumbers';
-import { arrangePages, PageRow } from '../utils/projectLayout';
+import { arrangePages, lastPageNumber, PageRow } from '../utils/projectLayout';
 import { getTextFontOptions, queryInstalledSystemFonts } from '../utils/textSettings';
 import { SegmentedControl, SegmentedOption } from './ui';
 
@@ -78,12 +78,13 @@ const PageNumbersDialog: React.FC<PageNumbersModalProps & { project: ComicProjec
     marginXMm: settings.place === 'center' ? saved.marginXMm : num('marginXMm'),
     marginYMm: num('marginYMm'),
   };
+  const lastPage = lastPageNumber(project.pages);
   const isCount = (v: number, min: number, max: number) => Number.isInteger(v) && v >= min && v <= max;
   const isMargin = (v: number) => v >= 0 && v <= MAX_NUMBER_MARGIN_MM;
   const problem = !isCount(numbers.start, 0, MAX_START_NUMBER)
     ? t('Enter a first number from 0 to {max}.', { max: MAX_START_NUMBER })
-    : !isCount(numbers.firstPage, 1, project.pages.length)
-      ? t('Enter a page from 1 to {max}.', { max: project.pages.length })
+    : !isCount(numbers.firstPage, 1, lastPage)
+      ? t('Enter a page from 1 to {max}.', { max: lastPage })
       : !(numbers.sizeMm >= 1 && numbers.sizeMm <= MAX_NUMBER_SIZE_MM)
         ? t('Enter a digit height from 1 to {max} mm.', { max: MAX_NUMBER_SIZE_MM })
         : !(isMargin(numbers.marginXMm) && isMargin(numbers.marginYMm))
@@ -103,8 +104,9 @@ const PageNumbersDialog: React.FC<PageNumbersModalProps & { project: ComicProjec
   handlersRef.current = { handleSave, onClose, isSaving };
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      // While saving, an error dialog on top owns the keyboard.
+      // A message on top owns the keyboard.
       if (isImeComposing(e) || handlersRef.current.isSaving) return;
+      if (useUiStore.getState().appDialog.isOpen) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         handlersRef.current.onClose();
@@ -319,23 +321,28 @@ const NumberPreview: React.FC<{ project: ComicProject; numbers: PageNumbers }> =
   const scale = PREVIEW_DPI / page.dpi;
   const size = { width: page.width * scale, height: page.height * scale, dpi: PREVIEW_DPI };
 
-  // First pair with a number in it, else the row of the first numbered page
-  const rows = arrangePages(project.pages, layout);
-  const isNumbered = ({ left, right }: PageRow) =>
-    Math.max(left?.index ?? -1, right?.index ?? -1) >= numbers.firstPage - 1;
-  const row = rows.find((r) => r.left && r.right && isNumbered(r)) ?? rows.find(isNumbered);
-  const pages = [row?.left, row?.right].flatMap((slot) => slot?.index ?? []);
-
-  const { start, firstPage, fontFamily, sizeMm, color, outline } = numbers;
-  const images = useMemo(
-    () =>
-      pages.map((index) => {
-        const text = pageNumberText(numbers, index);
-        return text === null ? null : renderNumberImage(text, { fontFamily, sizeMm, color, outline }, PREVIEW_DPI);
-      }),
+  // First two facing pages with a number, else the row of the first numbered page
+  const { pages } = project;
+  const { start, firstPage, fontFamily, sizeMm, color, outline, place } = numbers;
+  const sheets = useMemo(() => {
+    const marks = getPageMarks(numbers, pages, layout);
+    const rows = arrangePages(pages, layout);
+    const isNumbered = ({ left, right }: PageRow) =>
+      [left, right].some((slot) => slot && marks[slot.index].length > 0);
+    const isPair = ({ left, right }: PageRow) => Boolean((left && right) || left?.page.spread);
+    const row = rows.find((r) => isPair(r) && isNumbered(r)) ?? rows.find(isNumbered);
+    return [row?.left, row?.right].flatMap((slot) => {
+      if (!slot) return [];
+      // The halves of a spread are shown as two pages.
+      const halves = slot.page.spread ? (['left', 'right'] as const) : [null];
+      return halves.map((half) => {
+        const mark = marks[slot.index].find((m) => m.half === half);
+        const image = mark && renderNumberImage(mark.text, numbers, PREVIEW_DPI);
+        return image ? { image, align: mark.align } : null;
+      });
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [pages.join(), start, firstPage, fontFamily, sizeMm, color, outline]
-  );
+  }, [pages, layout, start, firstPage, fontFamily, sizeMm, color, outline, place]);
 
   const guide = (widthMm: number, heightMm: number, stroke: string) => {
     const width = mmToPixels(widthMm, PREVIEW_DPI);
@@ -355,28 +362,25 @@ const NumberPreview: React.FC<{ project: ComicProject; numbers: PageNumbers }> =
 
   return (
     <div data-testid="page-number-preview" aria-hidden="true" className="flex justify-center gap-1">
-      {pages.map((index, i) => {
-        const image = images[i];
-        return (
-          <svg
-            key={index}
-            viewBox={`0 0 ${size.width} ${size.height}`}
-            className="h-52 max-w-[48%] border border-ui-subtle"
-            style={{ background: page.backgroundColor }}
-          >
-            {guides && guide(guides.trimWidthMm, guides.trimHeightMm, 'rgba(56, 132, 255, 0.95)')}
-            {guides && guide(guides.innerWidthMm, guides.innerHeightMm, 'rgba(38, 166, 118, 0.95)')}
-            {image && (
-              <image
-                href={image.url}
-                width={image.width}
-                height={image.height}
-                {...placeNumber(numbers, numberAlign(numbers, layout, index), size, guides, image)}
-              />
-            )}
-          </svg>
-        );
-      })}
+      {sheets.map((sheet, i) => (
+        <svg
+          key={i}
+          viewBox={`0 0 ${size.width} ${size.height}`}
+          className="h-52 max-w-[48%] border border-ui-subtle"
+          style={{ background: page.backgroundColor }}
+        >
+          {guides && guide(guides.trimWidthMm, guides.trimHeightMm, 'rgba(56, 132, 255, 0.95)')}
+          {guides && guide(guides.innerWidthMm, guides.innerHeightMm, 'rgba(38, 166, 118, 0.95)')}
+          {sheet && (
+            <image
+              href={sheet.image.url}
+              width={sheet.image.width}
+              height={sheet.image.height}
+              {...placeNumber(numbers, { align: sheet.align, half: null }, size, guides, sheet.image)}
+            />
+          )}
+        </svg>
+      ))}
     </div>
   );
 };

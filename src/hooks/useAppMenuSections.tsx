@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  AdjustmentType,
   AnimationTimeline,
   CanvasDimensions,
   CanvasSelection,
@@ -12,6 +13,7 @@ import {
   TransformMode,
   isFolderLikeLayer,
 } from '../types/editor';
+import { ADJUSTMENT_LABELS, ADJUSTMENT_TYPES } from '../utils/adjustmentTypes';
 import { PerspectiveRuler, StraightRuler } from '../types/perspective';
 import {
   AnimationCelInsertMode,
@@ -33,7 +35,10 @@ import { isTauriDesktop } from '../utils/osFileOpen';
 import {
   buildExportableBrush,
   exportBrushToInkbFile,
+  describeBrushPackImport,
   importBrushFile,
+  importBrushPack,
+  isBrushPackFileName,
 } from '../utils/inkbBrushFormat';
 import { getCachedCustomBrushes } from '../utils/brushStorage';
 import { DEFAULT_BRUSH_PRESET_ID } from '../utils/brushPresetManager';
@@ -41,12 +46,12 @@ import { Bug } from 'lucide-react';
 import { COMMUNITY_LINKS } from '../components/SocialIcons';
 import { GITHUB_ISSUES_URL, openExternalUrl } from '../utils/externalLinks';
 import { TonalCorrectionType } from '../utils/toolConfigs';
-import { AnyFilterParams } from './useTonalAndFilterActions';
 import {
   documentStoreActions,
   toolStoreActions,
   uiStoreActions,
   useDocumentStore,
+  selectActiveSubToolPresetId,
   useToolStore,
   useUiStore,
   useWorkspaceStore,
@@ -78,6 +83,7 @@ export interface UseAppMenuSectionsParams {
   hasOpenDocument: boolean;
   dimensions: CanvasDimensions;
   layers: LayerItem[];
+  selectedLayerIds: string[];
   activeLayer: LayerItem | undefined;
   activeLayerId: string;
   selection: CanvasSelection | null;
@@ -135,9 +141,9 @@ export interface UseAppMenuSectionsParams {
   toggleTone?: (layerId: string) => void;
   handleOpenAdjustmentModal: (
     layerId?: string,
-    initialType?: 'curves' | 'gradient-map' | 'levels' | 'color-balance'
+    initialType?: AdjustmentType
   ) => void;
-  addLayerMask: (layerId: string) => void;
+  addLayerMask: (layerId: string, options?: { invert?: boolean }) => void;
   removeLayerMask: (layerId: string) => void;
   toggleLayerMask: (layerId: string) => void;
   toggleMaskLinked: (layerId: string) => void;
@@ -148,7 +154,7 @@ export interface UseAppMenuSectionsParams {
   toggleLayerColor: (layerId: string) => void;
   handleConvertLayer: (layerId: string, mode: ExpressionColor) => void;
   deleteLayer: (layerId: string) => void;
-  handleApplyFilter: (type: FilterType, params?: AnyFilterParams) => void;
+  handleOpenFilter: (type: FilterType) => void;
   zoomIn: () => void;
   zoomOut: () => void;
   resetZoomAndCenter: () => void;
@@ -173,6 +179,7 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
     hasOpenDocument,
     dimensions,
     layers,
+    selectedLayerIds,
     activeLayer,
     activeLayerId,
     selection,
@@ -237,7 +244,7 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
     toggleLayerColor,
     handleConvertLayer,
     deleteLayer,
-    handleApplyFilter: _handleApplyFilter,
+    handleOpenFilter,
     zoomIn,
     zoomOut,
     resetZoomAndCenter,
@@ -256,7 +263,9 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
     showToast,
   } = params;
 
-  const { t, td } = useI18n();
+  const { t, tc, td } = useI18n();
+  const isFilterDisabled =
+    !hasOpenDocument || !activeLayer || activeLayer.type !== 'raster' || activeLayer.locked;
   const activePreset = useWorkspaceStore((s) => s.activePreset);
   const activeSavedWorkspaceId = useWorkspaceStore((s) => s.activeSavedWorkspaceId);
   const savedWorkspaces = useWorkspaceStore((s) => s.savedWorkspaces);
@@ -298,6 +307,7 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
   }, [shortcutOverrides]);
   const searchCommandsShortcut = sc('app.searchCommands');
   const valueCheckEnabled = useDocumentStore((s) => s.valueCheckEnabled);
+  const toneArea = useUiStore((s) => s.toneArea);
   const [canvasGrid, setCanvasGrid] = useState(readCanvasGrid);
   const hasProject = useProjectStore((s) => s.project !== null);
   const showPrintGuides = useProjectStore((s) => s.showPrintGuides);
@@ -344,16 +354,20 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
           },
           {
             id: 'file-import-brush',
-            label: t('Import Brush (.inkb, .sut)...'),
+            label: t('Import Brush (.inkb, .sut, .sutg)...'),
             onClick: () => {
               const input = document.createElement('input');
               input.type = 'file';
-              input.accept = '.inkb,.sut';
+              input.accept = '.inkb,.sut,.sutg';
               input.onchange = async () => {
                 const file = input.files?.[0];
                 if (file) {
                   try {
                     uiStoreActions.setLoading(true, t('Importing Brush: {name}...', { name: file.name }));
+                    if (isBrushPackFileName(file.name)) {
+                      showToast(describeBrushPackImport(await importBrushPack(file)));
+                      return;
+                    }
                     const parsedBrush = await importBrushFile(file);
                     showToast(t('Imported brush "{name}"', { name: parsedBrush.name }));
                   } catch (err: unknown) {
@@ -368,13 +382,22 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
               input.click();
             },
           },
+          ...(isTauriEnvironment()
+            ? [
+                {
+                  id: 'file-import-clip-studio',
+                  label: t('Import from Clip Studio...'),
+                  onClick: () => uiStoreActions.setClipStudioImportOpen(true),
+                },
+              ]
+            : []),
           {
             id: 'file-export-brush',
             label: t('Export Active Brush (.inkb)...'),
             onClick: async () => {
               try {
                 const toolState = useToolStore.getState();
-                const presetId = toolState.activePresetId || DEFAULT_BRUSH_PRESET_ID;
+                const presetId = selectActiveSubToolPresetId(toolState) || DEFAULT_BRUSH_PRESET_ID;
                 const exportable = buildExportableBrush(
                   presetId,
                   getCachedCustomBrushes(),
@@ -882,26 +905,11 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
             label: t('New Adjustment Layer'),
             disabled: !hasOpenDocument,
             submenu: [
-              {
-                id: 'layer-adj-curves',
-                label: t('Tone Curves...'),
-                onClick: () => handleOpenAdjustmentModal(undefined, 'curves'),
-              },
-              {
-                id: 'layer-adj-gradient-map',
-                label: t('Gradient Map...'),
-                onClick: () => handleOpenAdjustmentModal(undefined, 'gradient-map'),
-              },
-              {
-                id: 'layer-adj-levels',
-                label: t('Levels...'),
-                onClick: () => handleOpenAdjustmentModal(undefined, 'levels'),
-              },
-              {
-                id: 'layer-adj-color-balance',
-                label: t('Color Balance...'),
-                onClick: () => handleOpenAdjustmentModal(undefined, 'color-balance'),
-              },
+              ...ADJUSTMENT_TYPES.map((type) => ({
+                id: `layer-adj-${type}`,
+                label: td(`${ADJUSTMENT_LABELS[type]}...`),
+                onClick: () => handleOpenAdjustmentModal(undefined, type),
+              })),
             ],
           },
           {
@@ -913,9 +921,17 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
                 id: 'layer-mask-add',
                 label: Boolean(activeLayer?.hasMask || activeLayer?.maskCanvas)
                   ? t('Mask Already Present')
-                  : t('Add Layer Mask (Reveal All)'),
+                  : selection
+                    ? t('Add Layer Mask from Selection')
+                    : t('Add Layer Mask (Reveal All)'),
                 disabled: Boolean(activeLayer?.hasMask || activeLayer?.maskCanvas),
                 onClick: () => addLayerMask(activeLayerId),
+              },
+              {
+                id: 'layer-mask-add-inverted',
+                label: t('Add Inverted Layer Mask'),
+                disabled: Boolean(activeLayer?.hasMask || activeLayer?.maskCanvas),
+                onClick: () => addLayerMask(activeLayerId, { invert: true }),
               },
               {
                 id: 'layer-mask-delete',
@@ -966,10 +982,13 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
           },
           {
             id: 'layer-merge-down',
-            label: t('Merge with Layer Below'),
+            label: selectedLayerIds.length > 1 ? t('Merge Selected Layers') : t('Merge with Layer Below'),
             shortcut: sc('layer.mergeDown'),
-            disabled: !hasOpenDocument || !activeLayer || activeLayer.type !== 'raster' || layers.length <= 1,
-            onClick: handleMergeDown,
+            disabled:
+              !hasOpenDocument ||
+              (selectedLayerIds.length <= 1 &&
+                (!activeLayer || activeLayer.type !== 'raster' || layers.length <= 1)),
+            onClick: () => handleMergeDown(),
           },
           {
             id: 'layer-merge-visible-new',
@@ -1185,32 +1204,153 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
         label: t('Filter'),
         items: [
           {
-            id: 'filter-gaussian-blur',
-            label: t('Gaussian Blur...'),
-            disabled:
-              !hasOpenDocument || !activeLayer || activeLayer.type !== 'raster' || activeLayer.locked,
-            onClick: () => uiStoreActions.openFilterModal('gaussian-blur'),
+            id: 'filter-color-group',
+            label: t('Color Adjustments'),
+            disabled: isFilterDisabled,
+            submenu: [
+              {
+                id: 'filter-levels',
+                label: t('Levels...'),
+                disabled: isFilterDisabled,
+                onClick: () => handleOpenTonalModal('level-correction'),
+              },
+              {
+                id: 'filter-tone-curve',
+                label: t('Tone Curves...'),
+                disabled: isFilterDisabled,
+                onClick: () => handleOpenFilter('tone-curve'),
+              },
+              {
+                id: 'filter-gradient-map',
+                label: t('Gradient Map...'),
+                disabled: isFilterDisabled,
+                onClick: () => handleOpenFilter('gradient-map'),
+              },
+              {
+                id: 'filter-color-balance',
+                label: t('Color Balance...'),
+                disabled: isFilterDisabled,
+                onClick: () => handleOpenFilter('color-balance'),
+              },
+              {
+                id: 'filter-hsl-adjust',
+                label: t('HSV/HSL Adjustment...'),
+                disabled: isFilterDisabled,
+                onClick: () => handleOpenFilter('hsl-adjust'),
+              },
+              {
+                id: 'filter-auto-contrast',
+                label: t('Auto Contrast...'),
+                disabled: isFilterDisabled,
+                onClick: () => handleOpenFilter('auto-contrast'),
+              },
+              {
+                id: 'filter-desaturate',
+                label: t('Desaturate...'),
+                disabled: isFilterDisabled,
+                onClick: () => handleOpenFilter('desaturate'),
+              },
+              {
+                id: 'filter-color-to-alpha',
+                label: t('Color to Alpha...'),
+                disabled: isFilterDisabled,
+                onClick: () => handleOpenFilter('color-to-alpha'),
+              },
+            ],
           },
           {
-            id: 'filter-motion-blur',
-            label: t('Motion Blur...'),
-            disabled:
-              !hasOpenDocument || !activeLayer || activeLayer.type !== 'raster' || activeLayer.locked,
-            onClick: () => uiStoreActions.openFilterModal('motion-blur'),
+            id: 'filter-blur-group',
+            label: tc('filterGroup', 'Blur'),
+            disabled: isFilterDisabled,
+            submenu: [
+              {
+                id: 'filter-gaussian-blur',
+                label: t('Gaussian Blur...'),
+                disabled: isFilterDisabled,
+                onClick: () => handleOpenFilter('gaussian-blur'),
+              },
+              {
+                id: 'filter-motion-blur',
+                label: t('Motion Blur...'),
+                disabled: isFilterDisabled,
+                onClick: () => handleOpenFilter('motion-blur'),
+              },
+            ],
           },
           {
-            id: 'filter-unsharp-mask',
-            label: t('Unsharp Mask...'),
-            disabled:
-              !hasOpenDocument || !activeLayer || activeLayer.type !== 'raster' || activeLayer.locked,
-            onClick: () => uiStoreActions.openFilterModal('unsharp-mask'),
+            id: 'filter-sharpen-group',
+            label: t('Sharpen'),
+            disabled: isFilterDisabled,
+            submenu: [
+              {
+                id: 'filter-sharpen',
+                label: t('Sharpen...'),
+                disabled: isFilterDisabled,
+                onClick: () => handleOpenFilter('sharpen'),
+              },
+              {
+                id: 'filter-unsharp-mask',
+                label: t('Unsharp Mask...'),
+                disabled: isFilterDisabled,
+                onClick: () => handleOpenFilter('unsharp-mask'),
+              },
+            ],
           },
           {
-            id: 'filter-film-grain',
-            label: t('Film Grain...'),
-            disabled:
-              !hasOpenDocument || !activeLayer || activeLayer.type !== 'raster' || activeLayer.locked,
-            onClick: () => uiStoreActions.openFilterModal('film-grain'),
+            id: 'filter-artistic-group',
+            label: t('Artistic'),
+            disabled: isFilterDisabled,
+            submenu: [
+              {
+                id: 'filter-halftone',
+                label: t('Halftone...'),
+                disabled: isFilterDisabled,
+                onClick: () => handleOpenFilter('halftone'),
+              },
+              {
+                id: 'filter-oil-paint',
+                label: t('Oil Paint...'),
+                disabled: isFilterDisabled,
+                onClick: () => handleOpenFilter('oil-paint'),
+              },
+              {
+                id: 'filter-pixelize',
+                label: t('Pixelize...'),
+                disabled: isFilterDisabled,
+                onClick: () => handleOpenFilter('pixelize'),
+              },
+              {
+                id: 'filter-reduce-colors',
+                label: t('Reduce Colors...'),
+                disabled: isFilterDisabled,
+                onClick: () => handleOpenFilter('reduce-colors'),
+              },
+              {
+                id: 'filter-film-grain',
+                label: t('Film Grain...'),
+                disabled: isFilterDisabled,
+                onClick: () => handleOpenFilter('film-grain'),
+              },
+            ],
+          },
+          {
+            id: 'filter-edges-group',
+            label: t('Edges & Relief'),
+            disabled: isFilterDisabled,
+            submenu: [
+              {
+                id: 'filter-edge-detect',
+                label: t('Edge Detection...'),
+                disabled: isFilterDisabled,
+                onClick: () => handleOpenFilter('edge-detect'),
+              },
+              {
+                id: 'filter-emboss',
+                label: t('Emboss...'),
+                disabled: isFilterDisabled,
+                onClick: () => handleOpenFilter('emboss'),
+              },
+            ],
           },
         ],
       },
@@ -1534,6 +1674,31 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
             },
           },
           {
+            id: 'view-tone-area',
+            label: t('Show Tone Area'),
+            disabled: !hasOpenDocument,
+            submenu: [
+              {
+                id: 'view-tone-area-off',
+                label: t('Off'),
+                checked: toneArea === 'off',
+                onClick: () => uiStoreActions.setToneArea('off'),
+              },
+              {
+                id: 'view-tone-area-selected',
+                label: t('Selected Tone'),
+                checked: toneArea === 'selected',
+                onClick: () => uiStoreActions.setToneArea('selected'),
+              },
+              {
+                id: 'view-tone-area-all',
+                label: t('All Tones'),
+                checked: toneArea === 'all',
+                onClick: () => uiStoreActions.setToneArea('all'),
+              },
+            ],
+          },
+          {
             id: 'view-navigator-preview-mode',
             label: t('Navigator Preview Mode'),
             disabled: !hasOpenDocument,
@@ -1607,6 +1772,12 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
             checked: showPrintGuides && hasProject,
             disabled: !hasProject,
             onClick: () => projectStoreActions.togglePrintGuides(),
+          },
+          {
+            id: 'view-project-settings',
+            label: t('Project Settings...'),
+            disabled: !hasProject,
+            onClick: () => uiStoreActions.setProjectSettingsModalOpen(true),
           },
           {
             id: 'view-page-previous',
@@ -2115,8 +2286,10 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
       handleInvertSelection,
       handleMergeDown,
       handleMergeFolder,
+      selectedLayerIds,
       handleMoveSelectionToNewLayer,
       handleOpenAdjustmentModal,
+      handleOpenFilter,
       handleOpenLayerStylesModal,
       handleOpenTonalModal,
       handlePasteSelectedLayer,
@@ -2134,6 +2307,7 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
       handleUpdateAnimationTimeline,
       hasOpenDocument,
       isAppearanceStudioOpen,
+      isFilterDisabled,
       onOpenCollabModal,
       isSymmetryActive,
       isTimelapseRecording,
@@ -2172,6 +2346,7 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
       toggleMaskLinked,
       toggleTone,
       valueCheckEnabled,
+      toneArea,
       visiblePanels,
       workspaceLocks,
       zoomIn,
