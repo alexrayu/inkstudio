@@ -117,26 +117,39 @@ async function parseModel(fileName: string, data: ArrayBuffer): Promise<THREE.Ob
   );
 }
 
-function renderThumbnail(model: THREE.Object3D): string {
+export interface ThumbnailView {
+  center: THREE.Vector3;
+  radius: number;
+  /** From the model toward the camera */
+  direction: THREE.Vector3;
+  up: THREE.Vector3;
+}
+
+/** Moves the model into a scene of its own. Without a view, all of it is shown. */
+export function renderThumbnail(model: THREE.Object3D, view?: ThumbnailView): string {
   let renderer: THREE.WebGLRenderer | null = null;
   try {
     model.updateMatrixWorld(true);
     const box = new THREE.Box3().setFromObject(model);
     if (box.isEmpty()) return '';
-    const sphere = box.getBoundingSphere(new THREE.Sphere());
+    const sphere = view
+      ? new THREE.Sphere(view.center, view.radius)
+      : box.getBoundingSphere(new THREE.Sphere());
     const scene = new THREE.Scene();
     scene.add(model, new THREE.HemisphereLight(0xffffff, 0x475569, 1.6));
     const light = new THREE.DirectionalLight(0xffffff, 2);
-    light.position.set(-0.5, 0.9, 1).add(sphere.center);
     light.target.position.copy(sphere.center);
     scene.add(light, light.target);
     const camera = new THREE.PerspectiveCamera(30, 1, sphere.radius * 0.1, sphere.radius * 10);
+    if (view) camera.up.copy(view.up);
     camera.position
-      .set(0.45, 0.2, 1)
+      .copy(view?.direction ?? new THREE.Vector3(0.45, 0.2, 1))
       .normalize()
       .multiplyScalar(sphere.radius * 3.9)
       .add(sphere.center);
     camera.lookAt(sphere.center);
+    if (view) light.position.set(-0.6, 0.7, 1).applyQuaternion(camera.quaternion).add(sphere.center);
+    else light.position.set(-0.5, 0.9, 1).add(sphere.center);
     renderer = createSafeWebGLRenderer({ alpha: true, antialias: true, preserveDrawingBuffer: true });
     renderer.setPixelRatio(1);
     renderer.setSize(THUMB, THUMB, false);

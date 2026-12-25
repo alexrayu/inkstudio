@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { Primitive3DType } from './primitives3D';
 import type { BonePoseSnapshot, Object3DSnapshot } from './tool3DRules';
 import type { HumanoidBones } from './mannequin3D';
-import { applyBodyShape, cloneMannequinState, type MannequinBody, type MannequinState } from './mannequinBody';
+import { applyBodyShape, areMannequinStatesEqual, cloneMannequinState, type MannequinBody, type MannequinState } from './mannequinBody';
 import type { JointHandles } from './jointHandles3D';
 
 /** One model on the 3D stage, with everything needed to pose, copy, and restore it. */
@@ -60,8 +60,8 @@ export function applyStageObjectSnapshot(obj: StageObject, snap: Object3DSnapsho
   obj.root.scale.set(...snap.scale);
   if (snap.mannequin && obj.body) {
     // Before the bones: the shape moves joints, the bone snapshot then restores the pose
-    if (JSON.stringify(snap.mannequin.shape) !== JSON.stringify(obj.mannequin?.shape)) {
-      applyBodyShape(obj.body, snap.mannequin.shape);
+    if (!areMannequinStatesEqual(snap.mannequin, obj.mannequin ?? undefined)) {
+      applyBodyShape(obj.body, snap.mannequin.shape, snap.mannequin.face);
     }
     obj.mannequin = cloneMannequinState(snap.mannequin);
   }

@@ -259,7 +259,7 @@ const PANEL_KEYWORDS: Record<DockPanelId, string[]> = {
   'sub-view': ['reference', 'ref', 'images', 'moodboard'],
   'studio-3d': ['3d', 'model', 'mannequin', 'pose', 'figure'],
   'objects-3d': ['3d', 'model', 'objects', 'scene', 'list', 'layers'],
-  'materials-3d': ['3d', 'model', 'mannequin', 'body', 'hand', 'head', 'primitive', 'library'],
+  'materials-3d': ['3d', 'model', 'mannequin', 'body', 'hand', 'head', 'face', 'primitive', 'library'],
   info: ['coordinates', 'rgb', 'hex', 'memory'],
   color: ['wheel', 'triangle', 'hue', 'hsv', 'picker'],
   'color-sliders': ['rgb', 'hsv', 'hsl', 'cmyk', 'sliders'],

@@ -16,6 +16,8 @@ import {
   MODEL_3D_ACCEPT,
   useModel3DLibrary,
 } from '../services/model3DLibrary';
+import { deletePreset3D, usePreset3DLibrary } from '../services/preset3DLibrary';
+import { PRESET_RIG_FILES, type Preset3DKind } from '../utils/presets3D';
 import { BUILTIN_MATERIALS_3D, modelAssetUrl, type Material3DCategory } from '../utils/materials3D';
 import { resolveDropZoneAtPoint } from '../utils/fileDropImport';
 import type { Primitive3DType } from '../utils/primitives3D';
@@ -28,6 +30,7 @@ interface Card {
   name: string;
   image: string;
   primitive?: Primitive3DType;
+  preset?: Preset3DKind;
 }
 
 type DropPoint = NonNullable<Load3DModelOptions['dropAt']>;
@@ -46,6 +49,7 @@ export const Materials3DPanel: React.FC = () => {
   const { t, td } = useI18n();
   const hasDocument = useDocumentStore(selectHasOpenDocument);
   const models = useModel3DLibrary();
+  const presets = usePreset3DLibrary();
   const [category, setCategory] = useState<Material3DCategory>('body');
   const [importing, setImporting] = useState(false);
   const [drag, setDrag] = useState<{ card: Card; x: number; y: number; canDrop: boolean } | null>(null);
@@ -59,7 +63,22 @@ export const Materials3DPanel: React.FC = () => {
     ['heads', t('Heads')],
     ['primitives', t('Primitives')],
     ['mine', t('My Models')],
+    ['presets', t('My Presets')],
   ];
+  const presetGroups: Array<[Preset3DKind, string]> = [
+    ['pose', t('Poses')],
+    ['hand', t('Hand Poses')],
+    ['shape', t('Body Shapes')],
+    ['face', t('Faces')],
+    ['expression', t('Expressions')],
+    ['model', t('Whole Models')],
+  ];
+
+  const fetchBuiltin = async (path: string) => {
+    const res = await fetch(modelAssetUrl(path));
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return markLibraryFile(new File([await res.blob()], path.split('/').pop() ?? path));
+  };
 
   const place = async (id: string, dropAt?: DropPoint) => {
     if (!hasDocument) {
@@ -68,25 +87,36 @@ export const Materials3DPanel: React.FC = () => {
     }
     const builtin = BUILTIN_MATERIALS_3D.find((m) => m.id === id);
     const own = models.find((m) => m.id === id);
+    const saved = presets.find((p) => p.id === id);
     try {
       if (builtin?.primitive) {
         const { primitive } = builtin;
         whenStageReady(() => scene3DBridge.createPrimitive?.(primitive, { dropAt }));
       } else if (builtin?.file) {
-        const res = await fetch(modelAssetUrl(builtin.file));
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const fileName = builtin.file.split('/').pop() ?? builtin.file;
-        const file = markLibraryFile(new File([await res.blob()], fileName));
+        const file = await fetchBuiltin(builtin.file);
         whenStageReady(() =>
           scene3DBridge.loadFile?.(file, { displayName: builtin.name, shape: builtin.shape, dropAt })
         );
       } else if (own) {
         const file = await getModel3DFile(own);
         whenStageReady(() => scene3DBridge.loadFile?.(file, { displayName: own.name, dropAt }));
+      } else if (saved) {
+        const { data } = saved;
+        // On a model that fits, it changes the model. Anywhere else it comes with a new one.
+        if (scene3DBridge.applyPreset?.(data, dropAt)) return;
+        const path = PRESET_RIG_FILES[data.rig];
+        if (!path) {
+          uiStoreActions.showToast(t('This pose only fits the imported model it was made on. Select that model first.'));
+          return;
+        }
+        const file = await fetchBuiltin(path);
+        whenStageReady(() =>
+          scene3DBridge.loadFile?.(file, { displayName: saved.name, preset: data, dropAt })
+        );
       }
     } catch (err) {
       console.error('[3D] Could not place the model:', err);
-      const name = builtin ? td(builtin.name) : (own?.name ?? '');
+      const name = builtin ? td(builtin.name) : (own?.name ?? saved?.name ?? '');
       uiStoreActions.showToast(t('Failed to load 3D model "{name}".', { name }));
     }
   };
@@ -162,8 +192,25 @@ export const Materials3DPanel: React.FC = () => {
     }
   };
 
+  const removePreset = async (id: string, name: string) => {
+    const ok = await uiStoreActions.confirmDialog({
+      variant: 'danger',
+      title: t('Delete 3D Preset'),
+      message: t('Delete "{name}" from your 3D presets? This cannot be undone.', { name }),
+      confirmLabel: t('Delete'),
+    });
+    if (!ok) return;
+    try {
+      await deletePreset3D(id);
+    } catch (err) {
+      console.error('[3D] Could not delete the preset:', err);
+    }
+  };
+
   const cards: Card[] =
-    category === 'mine'
+    category === 'presets'
+      ? presets.map((p) => ({ id: p.id, name: p.name, image: p.thumbnail, preset: p.data.kind }))
+      : category === 'mine'
       ? models.map((m) => ({ id: m.id, name: m.name, image: m.thumbnail }))
       : BUILTIN_MATERIALS_3D.filter((m) => m.category === category).map((m) => ({
           id: m.id,
@@ -171,6 +218,45 @@ export const Materials3DPanel: React.FC = () => {
           image: m.thumbnail ? modelAssetUrl(`thumbs/${m.thumbnail}`) : '',
           primitive: m.primitive,
         }));
+
+  const hint =
+    category === 'presets'
+      ? t('Drag onto a model to change it, or onto an empty spot for a new one. Double-click changes the selected model.')
+      : t('Drag onto the canvas, or double-click');
+
+  const renderCard = (card: Card) => (
+    <div key={card.id} className="relative group min-w-0">
+      <button
+        type="button"
+        data-testid={`materials-3d-card-${card.id}`}
+        title={`${card.name}\n${hint}`}
+        onPointerDown={(e) => startDrag(e, card)}
+        onDoubleClick={() => void place(card.id)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') void place(card.id);
+        }}
+        // Sideways movement starts a drag on touch and pen, up and down still scrolls
+        style={{ touchAction: 'pan-y' }}
+        className="w-full flex flex-col items-center gap-1 p-1 rounded-ui-sm border border-ui-subtle bg-ui-input hover:border-ui-accent hover:bg-ui-control-hover transition-colors cursor-grab active:cursor-grabbing"
+      >
+        <span className="w-full aspect-square flex items-center justify-center overflow-hidden">
+          <CardImage card={card} />
+        </span>
+        <span className="w-full truncate text-center text-[10px] text-ui-secondary">{card.name}</span>
+      </button>
+      {(category === 'mine' || card.preset) && (
+        <button
+          type="button"
+          onClick={() => void (card.preset ? removePreset : removeOwn)(card.id, card.name)}
+          title={t('Delete')}
+          aria-label={t('Delete')}
+          className="absolute top-0.5 right-0.5 p-1 rounded-ui-xs bg-ui-elevated text-ui-icon-muted hover:text-ui-primary opacity-0 group-hover:opacity-100 focus-visible:opacity-100 cursor-pointer"
+        >
+          <Trash2 className="w-3 h-3" />
+        </button>
+      )}
+    </div>
+  );
 
   return (
     <div
@@ -209,44 +295,28 @@ export const Materials3DPanel: React.FC = () => {
               {t('Import')}
             </button>
           )}
-          {cards.map((card) => (
-            <div key={card.id} className="relative group min-w-0">
-              <button
-                type="button"
-                data-testid={`materials-3d-card-${card.id}`}
-                title={`${card.name}\n${t('Drag onto the canvas, or double-click')}`}
-                onPointerDown={(e) => startDrag(e, card)}
-                onDoubleClick={() => void place(card.id)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') void place(card.id);
-                }}
-                // Sideways movement starts a drag on touch and pen, up and down still scrolls
-                style={{ touchAction: 'pan-y' }}
-                className="w-full flex flex-col items-center gap-1 p-1 rounded-ui-sm border border-ui-subtle bg-ui-input hover:border-ui-accent hover:bg-ui-control-hover transition-colors cursor-grab active:cursor-grabbing"
-              >
-                <span className="w-full aspect-square flex items-center justify-center overflow-hidden">
-                  <CardImage card={card} />
-                </span>
-                <span className="w-full truncate text-center text-[10px] text-ui-secondary">{card.name}</span>
-              </button>
-              {category === 'mine' && (
-                <button
-                  type="button"
-                  onClick={() => void removeOwn(card.id, card.name)}
-                  title={t('Delete')}
-                  aria-label={t('Delete')}
-                  className="absolute top-0.5 right-0.5 p-1 rounded-ui-xs bg-ui-elevated text-ui-icon-muted hover:text-ui-primary opacity-0 group-hover:opacity-100 focus-visible:opacity-100 cursor-pointer"
-                >
-                  <Trash2 className="w-3 h-3" />
-                </button>
-              )}
-            </div>
-          ))}
+          {category !== 'presets' && cards.map(renderCard)}
         </div>
+        {category === 'presets' &&
+          presetGroups.map(([kind, label]) => {
+            const inGroup = cards.filter((c) => c.preset === kind);
+            return (
+              inGroup.length > 0 && (
+                <div key={kind} className="space-y-1">
+                  <span className="text-[10px] uppercase tracking-wider text-ui-muted">{label}</span>
+                  <div className="grid grid-cols-[repeat(auto-fill,minmax(64px,1fr))] gap-1.5">
+                    {inGroup.map(renderCard)}
+                  </div>
+                </div>
+              )
+            );
+          })}
         <p className="text-[10px] leading-snug text-ui-muted">
           {category === 'mine' && cards.length === 0
             ? t('Models you import or drop onto the canvas are kept here.')
-            : t('Drag onto the canvas, or double-click')}
+            : category === 'presets' && cards.length === 0
+              ? t('Save a pose, hand, body, or face with "Save as Preset..." in the Pose settings, and it appears here.')
+              : hint}
         </p>
       </div>
 

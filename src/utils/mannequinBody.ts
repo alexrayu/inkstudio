@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { faceShapeWeights, type FaceValues } from './faceShape';
 import { resetJoint } from './jointHandles3D';
 
 /** Body sliders, each 0..1. 0.5 everywhere is the model's rest shape. */
@@ -16,6 +17,8 @@ export type HandSide = 'left' | 'right';
 export interface MannequinState {
   shape: BodyShape;
   hands: Record<HandSide, HandCurls>;
+  /** Only the head model has a face to change */
+  face: FaceValues;
 }
 
 export const FINGER_NAMES = ['thumb', 'index', 'middle', 'ring', 'pinky'] as const;
@@ -23,11 +26,13 @@ export const FINGER_NAMES = ['thumb', 'index', 'middle', 'ring', 'pinky'] as con
 export const createDefaultMannequinState = (): MannequinState => ({
   shape: { gender: 0.5, age: 0.5, muscle: 0.5, weight: 0.5 },
   hands: { left: [0, 0, 0, 0, 0], right: [0, 0, 0, 0, 0] },
+  face: {},
 });
 
 export const cloneMannequinState = (s: MannequinState): MannequinState => ({
   shape: { ...s.shape },
   hands: { left: [...s.hands.left], right: [...s.hands.right] },
+  face: { ...s.face },
 });
 
 export const areMannequinStatesEqual = (
@@ -55,6 +60,7 @@ export interface MannequinBody {
   /** Which hands this model has: both for a full figure, one for a separate hand */
   hands: HandSide[];
   isFullFigure: boolean;
+  hasFace: boolean;
 }
 
 const AXIS_ORDER: Array<keyof BodyShape> = ['gender', 'age', 'muscle', 'weight'];
@@ -116,15 +122,16 @@ export function setupMannequinBody(root: THREE.Object3D): MannequinBody | null {
     shapeDeltas,
     hands: (['left', 'right'] as const).filter((s) => extras!.joints.includes(`hand_${s[0]}`)),
     isFullFigure: extras.joints.includes('hips'),
+    hasFace: extras.joints.includes('eye_l'),
   };
   found[0].userData.restPosition = found[0].position.clone();
   return body;
 }
 
 /** Reshapes skin and skeleton together, so elbows and knees stay where the body bends. Keeps the pose. */
-export function applyBodyShape(body: MannequinBody, shape: BodyShape): void {
+export function applyBodyShape(body: MannequinBody, shape: BodyShape, face: FaceValues = {}): void {
   const { mesh, bones, parents, extras } = body;
-  const weights = shapeWeights(shape, extras.axes);
+  const weights = new Map([...shapeWeights(shape, extras.axes), ...faceShapeWeights(face)]);
 
   const position = mesh.geometry.attributes.position as THREE.BufferAttribute;
   const out = position.array as Float32Array;
@@ -172,6 +179,25 @@ const fingerBone = (body: MannequinBody, finger: string, joint: number, side: Ha
 /** Every bone by its own name, for joint handles and undo snapshots. */
 export const mannequinJointBones = (body: MannequinBody): Record<string, THREE.Bone> =>
   Object.fromEntries(body.extras.joints.map((name, i) => [name, body.bones[i]]));
+
+/** The joints worth turning by hand: eyes follow the gaze sliders, and the bust is the whole model. */
+export const mannequinHandleBones = (body: MannequinBody): Record<string, THREE.Bone> =>
+  Object.fromEntries(Object.entries(mannequinJointBones(body)).filter(([name]) => !/^(eye_|bust$)/.test(name)));
+
+const GAZE_X = 38;
+const GAZE_Y = 28;
+
+/** Turns the eyes. Positive values look to the right side of the screen, seen from the front, and up. */
+export function applyGaze(body: MannequinBody, face: FaceValues): void {
+  if (!body.hasFace) return;
+  for (const side of ['l', 'r']) {
+    const eye = body.bones[body.extras.joints.indexOf(`eye_${side}`)];
+    const yaw = THREE.MathUtils.degToRad(GAZE_X * (face[`gazeX_${side}`] ?? 0));
+    const pitch = THREE.MathUtils.degToRad(-GAZE_Y * (face[`gazeY_${side}`] ?? 0));
+    eye.quaternion.setFromEuler(new THREE.Euler(pitch, yaw, 0, 'YXZ'));
+    eye.updateMatrixWorld(true);
+  }
+}
 
 export function resetMannequinPose(body: MannequinBody): void {
   body.bones.forEach(resetJoint);

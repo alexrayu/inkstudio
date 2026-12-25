@@ -19,6 +19,7 @@ import {
   Shapes,
   GripVertical,
   PersonStanding,
+  Smile,
   Library,
 } from 'lucide-react';
 import {
@@ -28,7 +29,7 @@ import {
 } from '../utils/tool3DRules';
 import { PRIMITIVE_3D_ITEMS, Primitive3DType } from '../utils/primitives3D';
 import { LightSourceWidget } from './LightSourceWidget';
-import { MannequinBodyControls, PoseControls } from './MannequinControls';
+import { FigureControls } from './MannequinControls';
 import { Primitive3DIcon } from './Primitive3DIcon';
 import { notifyOccludersDirty } from './focus/focusHudUtils';
 import { store3DActions, use3DStore, workspaceStoreActions } from '../stores';
@@ -120,6 +121,7 @@ export const Csp3DToolbar: React.FC<Csp3DToolbarProps> = ({
   const modelKind = use3DStore((s) => s.modelKind);
   const activePrimitiveType = use3DStore((s) => s.activePrimitiveType);
   const isMannequinActive = use3DStore((s) => s.isMannequinActive);
+  const hasFace = use3DStore((s) => s.mannequinHasFace);
   const isBaking = use3DStore((s) => s.isBaking);
   const canUndo3D = use3DStore((s) => s.canUndo3D);
   const canRedo3D = use3DStore((s) => s.canRedo3D);
@@ -463,7 +465,7 @@ export const Csp3DToolbar: React.FC<Csp3DToolbarProps> = ({
           type="button"
           onClick={() => setOpenPopover((p) => (p === 'mannequin' ? null : 'mannequin'))}
           disabled={!isMannequinActive}
-          title={t('Pose, body shape, and fingers')}
+          title={t('Pose, body shape, face, and fingers')}
           data-testid="toolbar-3d-mannequin-btn"
           className={`flex items-center gap-1 px-2 py-1 rounded-ui-sm text-[11px] border transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-default ${
             openPopover === 'mannequin'
@@ -471,18 +473,18 @@ export const Csp3DToolbar: React.FC<Csp3DToolbarProps> = ({
               : 'bg-ui-input border-ui-subtle text-ui-secondary hover:text-ui-primary hover:bg-ui-control-hover'
           }`}
         >
-          <PersonStanding className="w-3 h-3 shrink-0" />
-          <span>{t('Pose')}</span>
+          {hasFace ? <Smile className="w-3 h-3 shrink-0" /> : <PersonStanding className="w-3 h-3 shrink-0" />}
+          <span>{hasFace ? t('Face') : t('Pose')}</span>
         </button>
 
         {openPopover === 'mannequin' && isMannequinActive && (
+          // Opens to the left, so the sliders do not cover the model in the middle
           <div
             data-testid="toolbar-3d-mannequin-popover"
             data-native-occluder="true"
-            className={`absolute ${popoverVerticalClass} left-0 w-60 max-h-[60vh] overflow-y-auto bg-ui-elevated border border-ui-default rounded-ui-md p-2 shadow-ui-popover z-50 space-y-2`}
+            className={`absolute ${popoverVerticalClass} right-0 w-72 max-h-[60vh] overflow-y-auto bg-ui-elevated border border-ui-default rounded-ui-md p-2 shadow-ui-popover z-50 space-y-2`}
           >
-            <PoseControls />
-            <MannequinBodyControls />
+            <FigureControls />
           </div>
         )}
       </div>

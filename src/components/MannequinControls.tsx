@@ -1,23 +1,40 @@
 import React, { useState } from 'react';
 import {
+  Baby,
+  BicepsFlexed,
+  Feather,
+  Hand,
+  type LucideIcon,
+  Mars,
+  PersonStanding,
+  Scale,
+  Smile,
+  Venus,
+  Weight,
+} from 'lucide-react';
+import {
   BodyShape,
   createDefaultMannequinState,
   HandCurls,
   HandSide,
+  MannequinState,
 } from '../utils/mannequinBody';
 import { JOINT_HANDLE_PREFIX } from '../utils/jointHandles3D';
 import { scene3DBridge, store3DActions, use3DStore } from '../stores';
+import type { FigureTab } from '../stores/use3DStore';
 import { useI18n } from '../i18n';
+import { FaceControls } from './FaceControls';
+import { FeatureSlider } from './FeatureSlider';
+import { SavePreset3D } from './SavePreset3D';
 
 const BUTTON =
   'py-1 px-1.5 rounded-ui-xs border text-[10px] transition-colors cursor-pointer truncate disabled:opacity-40 disabled:cursor-default';
 const IDLE =
   'bg-ui-input border-ui-subtle text-ui-secondary hover:text-ui-primary hover:bg-ui-control-hover';
 const ACTIVE = 'bg-ui-accent text-ui-accent-contrast border-transparent font-medium';
-const HEADING = 'text-[10px] uppercase tracking-wider text-ui-muted';
 
 /** How the figure is posed on the canvas: dragging limbs or rotating single joints. */
-export const PoseControls: React.FC = () => {
+const PoseControls: React.FC = () => {
   const { t } = useI18n();
   const poseMode = use3DStore((s) => s.poseMode);
   const hasLimbHandles = use3DStore((s) => s.hasLimbHandles);
@@ -26,7 +43,6 @@ export const PoseControls: React.FC = () => {
 
   return (
     <div className="space-y-1">
-      <span className={HEADING}>{t('Pose')}</span>
       {hasLimbHandles && (
         <div className="grid grid-cols-2 gap-1">
           <button
@@ -74,123 +90,211 @@ export const PoseControls: React.FC = () => {
   );
 };
 
-const PercentSlider: React.FC<{
-  id: string;
-  label: string;
-  value: number;
-  onChange: (value: number) => void;
-}> = ({ id, label, value, onChange }) => (
-  <label className="flex items-center gap-2 text-[10px] text-ui-secondary">
-    <span className="w-14 shrink-0 truncate" title={label}>
-      {label}
-    </span>
-    <input
-      type="range"
-      min={0}
-      max={100}
-      value={Math.round(value * 100)}
-      data-testid={`mannequin-${id}`}
-      onChange={(e) => onChange(Number(e.target.value) / 100)}
-      onPointerUp={() => scene3DBridge.commitHistoryNow?.()}
-      onKeyUp={() => scene3DBridge.commitHistoryNow?.()}
-      className="flex-1 min-w-0 cursor-pointer"
-    />
-    <span className="w-6 text-right font-ui-mono tabular-nums text-ui-muted">
-      {Math.round(value * 100)}
-    </span>
-  </label>
-);
+const commit = () => scene3DBridge.commitHistoryNow?.();
 
-/** Body sliders and finger controls of the built-in mannequin and hands. */
-export const MannequinBodyControls: React.FC = () => {
-  const { t } = useI18n();
-  const mannequin = use3DStore((s) => s.mannequin);
-  const handSides = use3DStore((s) => s.mannequinHands);
-  const [chosen, setChosen] = useState<HandSide | 'both'>('both');
-  if (!mannequin) return null;
-
-  // A separate hand has only its own side to control
-  const hand = handSides.length === 1 ? handSides[0] : chosen;
+const BodyControls: React.FC<{ mannequin: MannequinState }> = ({ mannequin }) => {
+  const { t, tc } = useI18n();
   const setShape = (patch: Partial<BodyShape>) =>
     scene3DBridge.updateMannequin?.({ ...mannequin, shape: { ...mannequin.shape, ...patch } });
-  const curls = mannequin.hands[hand === 'right' ? 'right' : 'left'];
-  const bend = (side: HandSide, finger: number, value: number) =>
-    mannequin.hands[side].map((c, i) =>
-      i === finger && (hand === 'both' || hand === side) ? value : c
-    ) as HandCurls;
-  const setFinger = (finger: number, value: number) =>
-    scene3DBridge.updateMannequin?.({
-      ...mannequin,
-      hands: { left: bend('left', finger, value), right: bend('right', finger, value) },
-    });
-
-  const bodySliders: Array<[keyof BodyShape, string, string]> = [
-    ['gender', t('Gender'), t('Left: female, right: male')],
-    ['age', t('Age'), t('Left: child, middle: adult, right: elderly')],
-    ['muscle', t('Muscle'), ''],
-    ['weight', t('Body Weight'), ''],
+  const icon = 'w-3 h-3';
+  const sliders: Array<[keyof BodyShape, string, [React.ReactNode, React.ReactNode]]> = [
+    [
+      'gender',
+      t('Gender'),
+      [
+        <React.Fragment key="low"><Venus className={icon} />{tc('3dBody', 'Female')}</React.Fragment>,
+        <React.Fragment key="high">{tc('3dBody', 'Male')}<Mars className={icon} /></React.Fragment>,
+      ],
+    ],
+    [
+      'age',
+      t('Age'),
+      [
+        <React.Fragment key="low"><Baby className={icon} />{tc('3dBody', 'Child')}</React.Fragment>,
+        tc('3dBody', 'Elderly'),
+      ],
+    ],
+    [
+      'muscle',
+      t('Muscle'),
+      [
+        tc('3dBody', 'Soft'),
+        <React.Fragment key="high">{tc('3dBody', 'Muscular')}<BicepsFlexed className={icon} /></React.Fragment>,
+      ],
+    ],
+    [
+      'weight',
+      t('Body Weight'),
+      [
+        <React.Fragment key="low"><Feather className={icon} />{tc('3dBody', 'Slim')}</React.Fragment>,
+        <React.Fragment key="high">{tc('3dBody', 'Heavy')}<Weight className={icon} /></React.Fragment>,
+      ],
+    ],
   ];
+  return (
+    <div className="space-y-3">
+      {sliders.map(([axis, label, ends]) => (
+        <FeatureSlider
+          key={axis}
+          id={axis}
+          label={label}
+          origin={0.5}
+          ends={ends}
+          value={mannequin.shape[axis]}
+          onChange={(v) => setShape({ [axis]: v })}
+          onCommit={commit}
+        />
+      ))}
+      <button
+        type="button"
+        onClick={() => {
+          setShape(createDefaultMannequinState().shape);
+          commit();
+        }}
+        className={`${BUTTON} ${IDLE} w-full`}
+      >
+        {t('Reset Body Shape')}
+      </button>
+    </div>
+  );
+};
+
+const HandControls: React.FC<{ mannequin: MannequinState; handSides: HandSide[] }> = ({ mannequin, handSides }) => {
+  const { t, tc } = useI18n();
+  const [chosen, setChosen] = useState<HandSide | 'both'>('both');
+  // A separate hand has only its own side to control
+  const hand = handSides.length === 1 ? handSides[0] : chosen;
+  const curls = mannequin.hands[hand === 'right' ? 'right' : 'left'];
+  /** `finger` null bends all of them */
+  const setFinger = (finger: number | null, value: number) => {
+    const bend = (side: HandSide) =>
+      mannequin.hands[side].map((c, i) =>
+        (finger === null || i === finger) && (hand === 'both' || hand === side) ? value : c
+      ) as HandCurls;
+    scene3DBridge.updateMannequin?.({ ...mannequin, hands: { left: bend('left'), right: bend('right') } });
+  };
   const fingers = [t('Thumb'), t('Index'), t('Middle Finger'), t('Ring Finger'), t('Pinky')];
+  // In the order they are seen from the front
   const sides: Array<[HandSide | 'both', string]> = [
-    ['both', t('Both Hands')],
-    ['left', t('L-Hand')],
-    ['right', t('R-Hand')],
+    ['right', t('Right')],
+    ['both', tc('3dFace', 'Both')],
+    ['left', t('Left')],
   ];
 
   return (
-    <>
-      <div className="space-y-1 pt-1.5 border-t border-ui-subtle">
-        <div className="flex items-center justify-between">
-          <span className={HEADING}>{t('Body Shape')}</span>
-          <button
-            type="button"
-            onClick={() => {
-              setShape(createDefaultMannequinState().shape);
-              scene3DBridge.commitHistoryNow?.();
-            }}
-            className="text-[10px] text-ui-muted hover:text-ui-primary cursor-pointer"
-          >
-            {t('Reset')}
-          </button>
+    <div className="space-y-2">
+      {handSides.length > 1 && (
+        <div className="flex p-0.5 gap-0.5 rounded-ui-sm bg-ui-input border border-ui-subtle">
+          {sides.map(([side, label]) => (
+            <button
+              key={side}
+              type="button"
+              data-testid={`hand-side-${side}`}
+              aria-pressed={hand === side}
+              onClick={() => setChosen(side)}
+              className={`flex flex-1 min-w-0 items-center justify-center gap-1 py-1 rounded-ui-xs text-[10px] transition-colors cursor-pointer ${
+                hand === side ? 'bg-ui-control-active text-ui-accent font-medium' : 'text-ui-muted hover:text-ui-primary'
+              }`}
+            >
+              {side !== 'left' && <Hand className="w-3 h-3 shrink-0" />}
+              {side !== 'right' && <Hand className="w-3 h-3 shrink-0 -scale-x-100" />}
+              <span className="truncate">{label}</span>
+            </button>
+          ))}
         </div>
-        {bodySliders.map(([axis, label, hint]) => (
-          <div key={axis} title={hint || undefined}>
-            <PercentSlider
-              id={axis}
-              label={label}
-              value={mannequin.shape[axis]}
-              onChange={(v) => setShape({ [axis]: v })}
-            />
-          </div>
-        ))}
-      </div>
-
-      <div className="space-y-1 pt-1.5 border-t border-ui-subtle">
-        <span className={HEADING}>{t('Bend Fingers')}</span>
-        {handSides.length > 1 && (
-          <div className="grid grid-cols-3 gap-1">
-            {sides.map(([side, label]) => (
-              <button
-                key={side}
-                type="button"
-                onClick={() => setChosen(side)}
-                className={`${BUTTON} ${hand === side ? ACTIVE : IDLE}`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        )}
+      )}
+      <FeatureSlider
+        id="finger-all"
+        label={t('All Fingers')}
+        ends={[tc('3dBody', 'Open'), tc('3dBody', 'Fist')]}
+        value={curls.reduce((sum, c) => sum + c, 0) / curls.length}
+        onChange={(v) => setFinger(null, v)}
+        onCommit={commit}
+      />
+      <div className="space-y-1 pt-2 border-t border-ui-subtle">
         {fingers.map((label, f) => (
-          <PercentSlider
+          <FeatureSlider
             key={label}
             id={`finger-${f}`}
             label={label}
             value={curls[f]}
             onChange={(v) => setFinger(f, v)}
+            onCommit={commit}
           />
         ))}
       </div>
-    </>
+    </div>
+  );
+};
+
+/** Settings of a posable model in tabs: pose, body, face, and hands, whichever it has. */
+export const FigureControls: React.FC<{ poseExtras?: React.ReactNode }> = ({ poseExtras }) => {
+  const { t } = useI18n();
+  const mannequin = use3DStore((s) => s.mannequin);
+  const handSides = use3DStore((s) => s.mannequinHands);
+  const hasFace = use3DStore((s) => s.mannequinHasFace);
+  const chosen = use3DStore((s) => s.figureTab);
+
+  // The first one is what the model is mostly about
+  const order: FigureTab[] = !mannequin
+    ? ['pose']
+    : hasFace
+      ? ['face', 'body', 'pose']
+      : handSides.length === 1
+        ? ['hands', 'body', 'pose']
+        : ['pose', 'body', 'hands'];
+  const tab = chosen && order.includes(chosen) ? chosen : order[0];
+  const tabs: Record<FigureTab, [LucideIcon, string]> = {
+    pose: [PersonStanding, t('Pose')],
+    body: [Scale, t('Body')],
+    face: [Smile, t('Face')],
+    hands: [Hand, t('Hands')],
+  };
+
+  return (
+    <div className="space-y-2">
+      {order.length > 1 && (
+        <div role="tablist" className="flex border-b border-ui-subtle">
+          {order.map((id) => {
+            const [TabIcon, label] = tabs[id];
+            return (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={tab === id}
+                data-testid={`figure-tab-${id}`}
+                onClick={() => store3DActions.setFigureTab(id)}
+                className={`flex flex-1 min-w-0 items-center justify-center gap-1 pb-1.5 pt-0.5 border-b-2 -mb-px text-[11px] transition-colors cursor-pointer ${
+                  tab === id
+                    ? 'border-ui-accent text-ui-primary font-medium'
+                    : 'border-transparent text-ui-muted hover:text-ui-primary'
+                }`}
+              >
+                <TabIcon className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{label}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+      {tab === 'pose' && (
+        <>
+          <PoseControls />
+          {poseExtras}
+        </>
+      )}
+      {mannequin && tab === 'body' && <BodyControls mannequin={mannequin} />}
+      {mannequin && tab === 'face' && (
+        <FaceControls
+          face={mannequin.face}
+          onChange={(face) => scene3DBridge.updateMannequin?.({ ...mannequin, face })}
+        />
+      )}
+      {mannequin && tab === 'hands' && <HandControls mannequin={mannequin} handSides={handSides} />}
+      <div className="pt-2 border-t border-ui-subtle">
+        <SavePreset3D />
+      </div>
+    </div>
   );
 };

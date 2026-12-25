@@ -22,7 +22,7 @@ import {
 } from '../utils/tool3DRules';
 import { PRIMITIVE_3D_ITEMS } from '../utils/primitives3D';
 import { LightSourceWidget } from './LightSourceWidget';
-import { MannequinBodyControls, PoseControls } from './MannequinControls';
+import { FigureControls } from './MannequinControls';
 import { Primitive3DIcon } from './Primitive3DIcon';
 import {
   scene3DBridge,
@@ -815,68 +815,67 @@ export const Tool3DPropertyInspector: React.FC = () => {
         )}
 
         {activeTab === 'pose' && isMannequinActive && (
-          <>
-            <PoseControls />
-            <MannequinBodyControls />
-
-            <div className="space-y-1.5 pt-1 border-t border-ui-subtle">
-              {poseMode === 'limbs' && (
-                <>
-                  <div className="flex items-center justify-between">
-                    <span className="text-[10px] uppercase tracking-wider text-ui-muted">
-                      {t('IK Limb Handles')}
-                    </span>
-                    {activeIKHandle && (
-                      <button
-                        type="button"
-                        onClick={() => scene3DBridge.selectIKTarget?.(null)}
-                        className="text-[10px] text-ui-muted hover:text-ui-primary cursor-pointer"
-                      >
-                        {t('Done')}
-                      </button>
-                    )}
-                  </div>
-                  <p className="text-[10px] text-ui-muted leading-snug">
-                    {t('Click any colored joint sphere on the canvas or pick a limb below to drag it.')}
-                  </p>
-                  <div className="grid grid-cols-3 gap-1">
-                    {(
-                      [
-                        ['head', 'Head'],
-                        ['leftHand', 'L-Hand'],
-                        ['rightHand', 'R-Hand'],
-                        ['leftFoot', 'L-Foot'],
-                        ['rightFoot', 'R-Foot'],
-                      ] as const
-                    ).map(([limb, lbl]) => (
-                      <button
-                        key={limb}
-                        type="button"
-                        onClick={() =>
-                          scene3DBridge.selectIKTarget?.(activeIKHandle === limb ? null : limb)
-                        }
-                        className={`py-1 px-1 rounded-ui-xs text-[10px] border transition-colors cursor-pointer ${
-                          activeIKHandle === limb
-                            ? 'bg-ui-accent text-ui-accent-contrast border-transparent font-medium'
-                            : 'bg-ui-input border-ui-subtle text-ui-secondary hover:text-ui-primary hover:bg-ui-control-hover'
-                        }`}
-                      >
-                        {t(lbl)}
-                      </button>
-                    ))}
-                  </div>
-                </>
-              )}
-              <label className="flex items-center justify-between text-[10px] text-ui-secondary pt-1 cursor-pointer">
-                <span>{t('Show Joint Spheres')}</span>
-                <input
-                  type="checkbox"
-                  checked={showIKHandles}
-                  onChange={(e) => store3DActions.setShowIKHandles(e.target.checked)}
-                />
-              </label>
-            </div>
-          </>
+          <FigureControls
+            poseExtras={
+              <div className="space-y-1.5 pt-1 border-t border-ui-subtle">
+                {poseMode === 'limbs' && (
+                  <>
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] uppercase tracking-wider text-ui-muted">
+                        {t('IK Limb Handles')}
+                      </span>
+                      {activeIKHandle && (
+                        <button
+                          type="button"
+                          onClick={() => scene3DBridge.selectIKTarget?.(null)}
+                          className="text-[10px] text-ui-muted hover:text-ui-primary cursor-pointer"
+                        >
+                          {t('Done')}
+                        </button>
+                      )}
+                    </div>
+                    <p className="text-[10px] text-ui-muted leading-snug">
+                      {t('Click any colored joint sphere on the canvas or pick a limb below to drag it.')}
+                    </p>
+                    <div className="grid grid-cols-3 gap-1">
+                      {(
+                        [
+                          ['head', 'Head'],
+                          ['leftHand', 'L-Hand'],
+                          ['rightHand', 'R-Hand'],
+                          ['leftFoot', 'L-Foot'],
+                          ['rightFoot', 'R-Foot'],
+                        ] as const
+                      ).map(([limb, lbl]) => (
+                        <button
+                          key={limb}
+                          type="button"
+                          onClick={() =>
+                            scene3DBridge.selectIKTarget?.(activeIKHandle === limb ? null : limb)
+                          }
+                          className={`py-1 px-1 rounded-ui-xs text-[10px] border transition-colors cursor-pointer ${
+                            activeIKHandle === limb
+                              ? 'bg-ui-accent text-ui-accent-contrast border-transparent font-medium'
+                              : 'bg-ui-input border-ui-subtle text-ui-secondary hover:text-ui-primary hover:bg-ui-control-hover'
+                          }`}
+                        >
+                          {t(lbl)}
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                )}
+                <label className="flex items-center justify-between text-[10px] text-ui-secondary pt-1 cursor-pointer">
+                  <span>{t('Show Joint Spheres')}</span>
+                  <input
+                    type="checkbox"
+                    checked={showIKHandles}
+                    onChange={(e) => store3DActions.setShowIKHandles(e.target.checked)}
+                  />
+                </label>
+              </div>
+            }
+          />
         )}
 
         {/* Collapsible 3D Behavior Rules Reference */}

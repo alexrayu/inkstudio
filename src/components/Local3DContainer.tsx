@@ -27,9 +27,11 @@ import {
 } from '../utils/mannequin3D';
 import {
   applyBodyShape,
+  applyGaze,
   applyHandCurls,
   createDefaultMannequinState,
   MannequinBody,
+  mannequinHandleBones,
   mannequinJointBones,
   MannequinState,
   resetMannequinPose,
@@ -50,6 +52,18 @@ import {
   placeBeside,
   StageObject,
 } from '../utils/stageObjects3D';
+import { faceGroupAt } from '../utils/faceShape';
+import { presetThumbnail } from '../services/preset3DLibrary';
+import {
+  applyPreset,
+  canApplyPreset,
+  capturePreset,
+  handAt,
+  Preset3DChoice,
+  Preset3DData,
+  presetRig,
+  sideOfHandle,
+} from '../utils/presets3D';
 import { addModel3D, isLibraryFile, markLibraryFile } from '../services/model3DLibrary';
 import {
   createPrimitive3DObject,
@@ -252,6 +266,8 @@ export const Local3DContainer: React.FC<Local3DContainerProps> = ({
   const isRestoringHistoryRef = useRef<boolean>(false);
 
   // Active canvas drag state
+  /** Where the head was pressed, to open the sliders of that part if it was only a click */
+  const facePressRef = useRef<{ part: string; x: number; y: number } | null>(null);
   const canvasDragRef = useRef<{
     action: Resolved3DPointerAction;
     startX: number;
@@ -536,7 +552,10 @@ export const Local3DContainer: React.FC<Local3DContainerProps> = ({
         Boolean(obj?.bones),
         obj?.primitiveType ?? null
       );
-      store3DActions.setMannequin(obj?.mannequin ?? null, obj?.body?.hands ?? []);
+      store3DActions.setMannequin(obj?.mannequin ?? null, {
+        hands: obj?.body?.hands ?? [],
+        hasFace: obj?.body?.hasFace ?? false,
+      });
       if (obj?.bones) store3DActions.setLimbHandles(Boolean(obj.ikHandles));
       if (obj) store3DActions.setModelTransform(readRootTransform(obj.root));
       publishObjects();
@@ -1679,7 +1698,7 @@ export const Local3DContainer: React.FC<Local3DContainerProps> = ({
       innerContent: THREE.Object3D,
       init: Pick<StageObject, 'name' | 'kind' | 'primitiveType' | 'file' | 'body' | 'mannequin'>,
       detectedBones: HumanoidBones | null,
-      { dropAt, copyOf }: Load3DModelOptions
+      { dropAt, copyOf, preset }: Load3DModelOptions
     ) => {
       const scene = sceneRef.current;
       const camera = cameraRef.current;
@@ -1710,11 +1729,12 @@ export const Local3DContainer: React.FC<Local3DContainerProps> = ({
           obj.ikHandles = handles;
           obj.ikContainer = container;
         }
-        obj.joints = createJointHandles(body ? mannequinJointBones(body) : obj.bones);
+        obj.joints = createJointHandles(body ? mannequinHandleBones(body) : obj.bones);
       }
 
       const others = objectsRef.current.filter((o) => o.visible);
       if (copyOf) applyStageObjectSnapshot(obj, { ...copyOf, visible: true });
+      if (preset) applyPreset(obj, preset);
       root.updateMatrixWorld(true);
       if (dropAt) {
         root.position.copy(
@@ -1946,13 +1966,16 @@ export const Local3DContainer: React.FC<Local3DContainerProps> = ({
     [commitHistoryNow, publishObjects, requestRender, setActiveObject]
   );
 
-  // Body and finger sliders. History is committed by the panel when a slider is released.
+  // Body, face, and finger sliders. History is committed by the panel when a slider is released.
   const updateMannequin = useCallback(
     (next: MannequinState) => {
       const body = mannequinBodyRef.current;
       const prev = use3DStore.getState().mannequin;
       if (!body || !prev) return;
-      if (JSON.stringify(prev.shape) !== JSON.stringify(next.shape)) applyBodyShape(body, next.shape);
+      if (JSON.stringify([prev.shape, prev.face]) !== JSON.stringify([next.shape, next.face])) {
+        applyBodyShape(body, next.shape, next.face);
+        applyGaze(body, next.face);
+      }
       applyHandCurls(body, 'left', next.hands.left, prev.hands.left);
       applyHandCurls(body, 'right', next.hands.right, prev.hands.right);
       setActiveMannequin(next);
@@ -1960,6 +1983,44 @@ export const Local3DContainer: React.FC<Local3DContainerProps> = ({
       requestRender();
     },
     [requestRender, setActiveMannequin]
+  );
+
+  const captureActivePreset = useCallback((choice: Preset3DChoice) => {
+    const obj = activeObjectRef.current;
+    const data = obj && capturePreset(obj, choice);
+    return data ? { data, thumbnail: presetThumbnail(obj, choice) } : null;
+  }, []);
+
+  const applyPresetToStage = useCallback(
+    (data: Preset3DData, dropAt?: Load3DModelOptions['dropAt']): boolean => {
+      let target: StageObject | null | undefined = activeObjectRef.current;
+      let side = sideOfHandle(use3DStore.getState().activeIKHandle);
+      if (dropAt) {
+        const camera = cameraRef.current;
+        if (!camera) return false;
+        const ndc = clientToNDC(dropAt.clientX, dropAt.clientY);
+        const ray = new THREE.Raycaster();
+        ray.setFromCamera(new THREE.Vector2(ndc.x, ndc.y), camera);
+        for (const { body } of objectsRef.current) {
+          // Measured for an earlier pose
+          if (body) Object.assign(body.mesh, { boundingBox: null, boundingSphere: null });
+        }
+        const hits = objectsRef.current
+          .filter((o) => o.visible)
+          .flatMap((o) => ray.intersectObject(o.root, true).slice(0, 1).map((hit) => ({ o, hit })))
+          .sort((a, b) => a.hit.distance - b.hit.distance);
+        target = hits[0]?.o;
+        side = target && handAt(target, hits[0].hit.point);
+      }
+      if (!target || !canApplyPreset(data, presetRig(target))) return false;
+      applyPreset(target, data, side);
+      setActiveObject(target);
+      syncIKHandlesToBones(target.bones, target.ikHandles);
+      requestRender();
+      commitHistoryNow();
+      return true;
+    },
+    [clientToNDC, commitHistoryNow, requestRender, setActiveObject]
   );
 
   // Select IK target limb (either from clicking sphere on canvas or clicking button in inspector)
@@ -1986,6 +2047,7 @@ export const Local3DContainer: React.FC<Local3DContainerProps> = ({
         const mannequin = use3DStore.getState().mannequin;
         if (body && mannequin) {
           resetMannequinPose(body);
+          applyGaze(body, mannequin.face); // part of the face, not of the pose
           setActiveMannequin({ ...mannequin, hands: createDefaultMannequinState().hands });
         } else {
           Object.values(bones).forEach((bone) => bone && resetJoint(bone));
@@ -2206,6 +2268,8 @@ export const Local3DContainer: React.FC<Local3DContainerProps> = ({
     scene3DBridge.duplicateObject = duplicateObject;
     scene3DBridge.removeObject = removeObject;
     scene3DBridge.updateMannequin = updateMannequin;
+    scene3DBridge.capturePreset = captureActivePreset;
+    scene3DBridge.applyPreset = applyPresetToStage;
     scene3DBridge.applyNumericTransform = applyNumericTransform;
     scene3DBridge.applyTransformDelta = applyTransformDelta;
     scene3DBridge.rotateModelYaw = rotateModelYaw;
@@ -2242,6 +2306,8 @@ export const Local3DContainer: React.FC<Local3DContainerProps> = ({
       scene3DBridge.duplicateObject = undefined;
       scene3DBridge.removeObject = undefined;
       scene3DBridge.updateMannequin = undefined;
+      scene3DBridge.capturePreset = undefined;
+      scene3DBridge.applyPreset = undefined;
       scene3DBridge.applyNumericTransform = undefined;
       scene3DBridge.applyTransformDelta = undefined;
       scene3DBridge.rotateModelYaw = undefined;
@@ -2270,6 +2336,8 @@ export const Local3DContainer: React.FC<Local3DContainerProps> = ({
     duplicateObject,
     removeObject,
     updateMannequin,
+    captureActivePreset,
+    applyPresetToStage,
     applyNumericTransform,
     applyTransformDelta,
     rotateModelYaw,
@@ -2401,11 +2469,12 @@ export const Local3DContainer: React.FC<Local3DContainerProps> = ({
     // Raycast IK handles & model meshes in exact canvas NDC space
     let hitIKName: string | null = null;
     let hitObject: StageObject | undefined;
-    if (cameraRef.current && !isGizmoHit && e.button === 0 && !e.altKey) {
+    let hitFace: THREE.Face | null | undefined;
+    if (cameraRef.current && e.button === 0 && !e.altKey) {
       const ndc = clientToNDC(e.clientX, e.clientY);
       raycasterRef.current.setFromCamera(new THREE.Vector2(ndc.x, ndc.y), cameraRef.current);
 
-      if (ikHandlesContainerRef.current && ikHandlesContainerRef.current.visible) {
+      if (!isGizmoHit && ikHandlesContainerRef.current && ikHandlesContainerRef.current.visible) {
         const ikHits = raycasterRef.current.intersectObjects(ikHandlesContainerRef.current.children, true);
         if (ikHits.length > 0) {
           const found = ikHits[0].object;
@@ -2414,7 +2483,7 @@ export const Local3DContainer: React.FC<Local3DContainerProps> = ({
         }
       }
 
-      if (jointHandlesRef.current?.points.visible) {
+      if (!isGizmoHit && jointHandlesRef.current?.points.visible) {
         const joint = jointHandlesRef.current.pick(ndc.x, ndc.y);
         if (joint) hitIKName = JOINT_HANDLE_PREFIX + joint;
       }
@@ -2427,6 +2496,7 @@ export const Local3DContainer: React.FC<Local3DContainerProps> = ({
         for (let node = hit?.object ?? null; node && !hitObject; node = node.parent) {
           hitObject = shown.find((o) => o.root === node);
         }
+        if (hitObject?.body?.hasFace) hitFace = hit?.face;
       }
     }
 
@@ -2452,6 +2522,16 @@ export const Local3DContainer: React.FC<Local3DContainerProps> = ({
     }
 
     e.stopPropagation();
+
+    // The gizmo covers part of a head, so a click that lands on it counts too
+    facePressRef.current =
+      hitFace && hitObject?.body && (action === 'gizmo-drag' || action.startsWith('model-'))
+        ? {
+            part: faceGroupAt(hitObject.body.shapeDeltas, [hitFace.a, hitFace.b, hitFace.c]),
+            x: e.clientX,
+            y: e.clientY,
+          }
+        : null;
 
     if (action === 'gizmo-drag') {
       // TransformControls owns this drag cleanly
@@ -2577,6 +2657,13 @@ export const Local3DContainer: React.FC<Local3DContainerProps> = ({
     if (gizmoSuppressedRef.current) {
       gizmoSuppressedRef.current = false;
       syncGizmoAttachment();
+    }
+
+    const press = facePressRef.current;
+    facePressRef.current = null;
+    if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) < 4) {
+      store3DActions.setFaceGroup(press.part);
+      store3DActions.setFigureTab('face');
     }
 
     const drag = canvasDragRef.current;
