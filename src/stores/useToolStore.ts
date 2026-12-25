@@ -4,6 +4,7 @@ import {
   BrushPresetId,
   CanvasColorMode,
   CspBrush,
+  SelectionCombineMode,
   WandSettings,
   FillSettings,
   TextSettings,
@@ -93,6 +94,7 @@ export interface ToolStoreState {
   isTransparentColor: boolean;
   recentColors: string[];
   quickModifiers: QuickModifiersState;
+  selectionMode: SelectionCombineMode;
   wandSettings: WandSettings;
   fillSettings: FillSettings;
   textSettings: TextSettings;
@@ -371,6 +373,7 @@ const createInitialToolState = (): ToolStoreState => {
       isShiftDown: false,
       isRotateModifier: false,
     },
+    selectionMode: 'replace',
     wandSettings: {
       tolerance: 32,
       contiguous: true,
@@ -1319,6 +1322,10 @@ export const toolStoreActions = {
     useToolStore.setState((prev) => ({
       quickModifiers: { ...prev.quickModifiers, ...patch },
     }));
+  },
+
+  setSelectionMode(selectionMode: SelectionCombineMode): void {
+    useToolStore.setState({ selectionMode });
   },
 
   updateWandSettings(patch: Partial<WandSettings>): void {

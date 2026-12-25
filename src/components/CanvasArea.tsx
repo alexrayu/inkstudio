@@ -1,6 +1,7 @@
 import React, { useState, useRef } from 'react';
 import { t } from '../i18n';
-import { useDocumentStore, useUiStore, useWorkspaceStore, uiStoreActions } from '../stores';
+import { useDocumentStore, useToolStore, useUiStore, useWorkspaceStore, uiStoreActions } from '../stores';
+import { resolveSelectionCombineMode } from '../utils/toolParams';
 import { isActiveLayerHiddenOnEmptyFrame } from '../utils/animationEngine';
 import { isInSymbol } from '../utils/layerSymbols';
 import { usesFillBrush } from '../types/editor';
@@ -131,18 +132,16 @@ export const CanvasArea: React.FC<CanvasAreaProps> = React.memo((props) => {
   const effectiveIsRotateModifier = hasRawModifierFlags
     ? effectiveHeldModifierAction === 'rotate'
     : isRotateModifier;
+  const selectionMode = useToolStore((s) => s.selectionMode);
   const selectionCombineMode: SelectionCombineCursorMode =
     !isResizeCanvasOpen &&
     isSelectionCombineTool(effectiveTool) &&
     !isSpaceDown &&
     !props.isCtrlDown
-      ? props.isShiftDown && props.isAltDown
-        ? 'intersect'
-        : props.isShiftDown
-          ? 'add'
-          : props.isAltDown
-            ? 'subtract'
-            : 'replace'
+      ? resolveSelectionCombineMode(selectionMode, {
+          shiftKey: props.isShiftDown,
+          altKey: props.isAltDown,
+        })
       : 'replace';
 
   const isNativeBrushOrEraser =
