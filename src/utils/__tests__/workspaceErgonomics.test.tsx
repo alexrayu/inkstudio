@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ALL_DOCK_PANEL_IDS,
   BUILT_IN_WORKSPACE_PRESET_IDS,
+  DOCK_PANEL_META,
+  type DockColumn,
   INK_WORKSPACE_FORMAT_ID,
   INK_WORKSPACE_SCHEMA_VERSION,
 } from '../../types/workspace';
@@ -544,7 +546,7 @@ describe('Pass 5: Workspace Archetypes, Left-Handed Mirror & Custom Workspaces',
     expect(useWorkspaceStore.getState().activePreset).toBe('photoshop-studio');
     expect(useWorkspaceStore.getState().showToolOptionsBar).toBe(true);
 
-    // Clip Studio specifics: left SubTool/ToolProperty/BrushSize + right Navigator/Color/Layers
+    // Clip Studio specifics: left SubTool/ToolProperty/Color + right Navigator/Layers
     const cspVisible = listVisiblePanelIds(CLIP_STUDIO_LAYOUT);
     for (const pid of ALL_DOCK_PANEL_IDS) {
       // The page list appears with a comic project
@@ -554,12 +556,42 @@ describe('Pass 5: Workspace Archetypes, Left-Handed Mirror & Custom Workspaces',
     expect(findPanelLocation(CLIP_STUDIO_LAYOUT, 'tool-property')?.side).toBe('left');
     expect(findPanelLocation(CLIP_STUDIO_LAYOUT, 'brush-size')?.side).toBe('left');
     expect(findPanelLocation(CLIP_STUDIO_LAYOUT, 'navigator')?.side).toBe('right');
-    expect(findPanelLocation(CLIP_STUDIO_LAYOUT, 'color')?.side).toBe('right');
+    expect(findPanelLocation(CLIP_STUDIO_LAYOUT, 'color')?.side).toBe('left');
     expect(findPanelLocation(CLIP_STUDIO_LAYOUT, 'layers')?.side).toBe('right');
 
     workspaceStoreActions.applyPreset('clip-studio');
     expect(useWorkspaceStore.getState().activePreset).toBe('clip-studio');
     expect(useWorkspaceStore.getState().showToolOptionsBar).toBe(false);
+  });
+
+  it('puts the colors of the Clip Studio layout below the brushes and leaves the layers most of the right side', () => {
+    const stack = (col: DockColumn) => col.groups.map((g) => g.panelIds);
+    const brushes = [
+      ['subtool'],
+      ['tool-property', 'brush-size'],
+      ['color', 'color-sliders', 'color-sets', 'color-history'],
+    ];
+    const right = [['navigator', 'sub-view', 'studio-3d', 'info'], ['layers']];
+    const { leftDocks, rightDocks } = getPresetLayout('clip-studio');
+    expect(stack(leftDocks[1])).toEqual(brushes);
+    expect(stack(rightDocks[1])).toEqual(right);
+
+    // Every panel on top stays usable in a window of 1280x720, where a column is 667 px high
+    for (const col of [leftDocks[1], rightDocks[1]]) {
+      const total = col.groups.reduce((sum, g) => sum + g.heightRatio, 0);
+      const height = 667 - 4 * (col.groups.length - 1);
+      for (const g of col.groups) {
+        const { minFloatHeight } = DOCK_PANEL_META[g.activePanelId];
+        expect((height * g.heightRatio) / total).toBeGreaterThanOrEqual(minFloatHeight);
+      }
+    }
+
+    // Left-handed: the same stacks on the other side
+    workspaceStoreActions.applyPreset('clip-studio');
+    workspaceStoreActions.setLeftHandedMode(true);
+    const mirrored = useWorkspaceStore.getState().layout;
+    expect(stack(mirrored.rightDocks[0])).toEqual(brushes);
+    expect(stack(mirrored.leftDocks[0])).toEqual(right);
   });
 
   it('offers the layouts of animation programs with every panel in reach', () => {
