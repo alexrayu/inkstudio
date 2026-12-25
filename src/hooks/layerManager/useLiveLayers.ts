@@ -90,8 +90,9 @@ export function useLiveLayers({
         setActiveLayerId(layerId);
       } else {
         documentStoreActions.setDocuments((tabs) =>
-          tabs.map((d) => (d.id === doc.id ? { ...d, layers, activeLayerId: layerId, isDirty: true } : d))
+          tabs.map((d) => (d.id === doc.id ? { ...d, layers, activeLayerId: layerId } : d))
         );
+        documentStoreActions.markDocumentDirty(doc.id, true);
       }
       void requestNativeThumbnails(doc.id, [layerId]);
       return layers.find((l) => l.id === layerId);

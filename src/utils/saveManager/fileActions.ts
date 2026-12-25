@@ -1,5 +1,4 @@
 import { buildLayerTree } from '../layerTree';
-import { recoveryService } from '../../services/recoveryService';
 import { buildInkStudioXmpMetadata, sanitizeWorkTimeMs } from '../artworkTimeTracker';
 import {
   exportNativeDocumentImage,
@@ -381,9 +380,6 @@ export async function promptSaveAs(
         if (dir) {
           rememberSaveDir('project', dir);
         }
-        if (data.tabId) {
-          recoveryService.markCleanSaved(data.tabId).catch(console.warn);
-        }
 
         return {
           name: normalized.fileName,
@@ -407,10 +403,6 @@ export async function promptSaveAs(
       resolvedDefaultExt
     );
     downloadFile(serialized.data, suggestedName, serialized.mimeType);
-
-    if (data.tabId) {
-      recoveryService.markCleanSaved(data.tabId).catch(console.warn);
-    }
 
     return {
       name: suggestedName,
@@ -453,7 +445,6 @@ export async function saveToExistingHandle(
       workTimeMs: data.workTimeMs,
     }).catch((err) => console.warn('[SaveManager] Failed to sync doc meta before save:', err));
     const nativeSave = await saveNativeInkDocument(data.tabId, fileInfo.path!);
-    recoveryService.markCleanSaved(data.tabId).catch(console.warn);
     return {
       size: nativeSave.bytesWritten,
       previewDataUrl: nativeSave.previewDataUrl ?? undefined,
@@ -466,9 +457,6 @@ export async function saveToExistingHandle(
     fileInfo.path!
   );
   if (directBytes !== null) {
-    if (data.tabId) {
-      recoveryService.markCleanSaved(data.tabId).catch(console.warn);
-    }
     return { size: directBytes };
   }
 
@@ -480,10 +468,6 @@ export async function saveToExistingHandle(
       'x-path': encodeURIComponent(fileInfo.path!),
     },
   });
-
-  if (data.tabId) {
-    recoveryService.markCleanSaved(data.tabId).catch(console.warn);
-  }
 
   return {
     size: bytes.byteLength,

@@ -266,9 +266,10 @@ export function App() {
         if (markDirty) {
           documentStoreActions.setDocuments((docs) =>
             docs.map((d) =>
-              d.id === docId ? { ...d, animation: timeline, isDirty: true } : d
+              d.id === docId ? { ...d, animation: timeline } : d
             )
           );
+          documentStoreActions.markDocumentDirty(docId, true);
         }
         // Mirror structural timeline changes into the native Rust Document so saves,
         // checkpoints, and snapshots always hold the up-to-date frame->cel mapping

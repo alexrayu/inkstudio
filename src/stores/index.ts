@@ -18,6 +18,8 @@ export type {
 } from './useToolStore';
 
 export {
+  countDocumentEdit,
+  getDocumentEditCount,
   useDocumentStore,
   documentStoreActions,
   INITIAL_CANVAS_DIMENSIONS,

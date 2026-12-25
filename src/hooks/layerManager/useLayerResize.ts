@@ -32,6 +32,8 @@ export interface CanvasResizeResult {
   scaleContent: boolean;
   tileDeltas: TileDelta[];
   layerTreeDelta: LayerTreeDelta;
+  /** Resolves when the engine has resized and drawn all layers. */
+  finished?: Promise<void>;
 }
 
 function transformPoint(
@@ -324,8 +326,9 @@ export function useLayerResize(ctx: LayerManagerContext) {
       }
 
       const docId = activeSessionIdRef.current;
+      let resized: Promise<void> | undefined;
       if (docId) {
-        const resized = resizeNativeCanvas({
+        resized = resizeNativeCanvas({
           docId,
           dimensions: newDims,
           offsetX,
@@ -367,6 +370,7 @@ export function useLayerResize(ctx: LayerManagerContext) {
         scaleContent,
         tileDeltas: [],
         layerTreeDelta,
+        finished: resized,
       };
     },
     [
