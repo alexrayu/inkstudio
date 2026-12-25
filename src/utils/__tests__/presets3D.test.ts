@@ -11,7 +11,7 @@ import {
   mannequinJointBones,
   setupMannequinBody,
 } from '../mannequinBody';
-import { applyPreset, canApplyPreset, capturePreset, presetChoices, presetRig, sideOfHandle } from '../presets3D';
+import { applyPreset, canApplyPreset, capturePreset, mirrorPose, presetChoices, presetRig, sideOfHandle } from '../presets3D';
 import type { StageObject } from '../stageObjects3D';
 
 async function load(name: string): Promise<StageObject> {
@@ -125,5 +125,30 @@ describe('3D presets', () => {
     expect(sideOfHandle('joint:index_02_l')).toBe('left');
     expect(sideOfHandle('rightHand')).toBe('right');
     expect(sideOfHandle('joint:chest')).toBeUndefined();
+  });
+});
+
+describe('mirroring a pose', () => {
+  it('swaps the sides, and twice brings the pose back', async () => {
+    const obj = await load('mannequin.glb');
+    const b = obj.bones!;
+    b.upperarm_l!.rotation.set(0.2, 0.4, 1.2);
+    b.shin_r!.rotation.x = 0.9;
+    b.spine!.rotation.set(0.1, 0.3, 0.2);
+    b.hips!.position.x += 0.2;
+    obj.mannequin!.hands.left = [1, 1, 1, 1, 1];
+    applyHandCurls(obj.body!, 'left', obj.mannequin!.hands.left);
+    obj.root.updateMatrixWorld(true);
+    const names = obj.body!.extras.joints;
+    const before = names.map((n) => at(obj, n));
+    mirrorPose(obj);
+    names.forEach((n, i) => {
+      const other = n.replace(/_([lr])$/, (_, s) => (s === 'l' ? '_r' : '_l'));
+      const p = at(obj, other);
+      expect(p.distanceTo(before[i].clone().setX(-before[i].x)), n).toBeLessThan(2e-3);
+    });
+    expect(obj.mannequin!.hands).toEqual({ left: [0, 0, 0, 0, 0], right: [1, 1, 1, 1, 1] });
+    mirrorPose(obj);
+    names.forEach((n, i) => expect(at(obj, n).distanceTo(before[i]), n).toBeLessThan(1e-5));
   });
 });

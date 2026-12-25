@@ -52,12 +52,14 @@ import {
   placeBeside,
   StageObject,
 } from '../utils/stageObjects3D';
+import { jointBend, limitJoint, startLimbDrag, type LimbDrag } from '../utils/jointLimits';
 import { faceGroupAt } from '../utils/faceShape';
 import { presetThumbnail } from '../services/preset3DLibrary';
 import {
   applyPreset,
   canApplyPreset,
   capturePreset,
+  mirrorPose,
   handAt,
   Preset3DChoice,
   Preset3DData,
@@ -1075,8 +1077,21 @@ export const Local3DContainer: React.FC<Local3DContainerProps> = ({
 
     transformControls.addEventListener('change', requestRender);
 
+    // What the built-in figure's elbows and knees looked like when the current drag began
+    let limbDrag: LimbDrag | null = null;
+    let lastBend: number | null = null;
+
     transformControls.addEventListener('dragging-changed', (event: any) => {
+      const dragged = transformControls.object;
+      const body = mannequinBodyRef.current;
+      limbDrag =
+        event.value && body && dragged?.name.startsWith('IKHandle_')
+          ? startLimbDrag(body, dragged.name.replace('IKHandle_', ''))
+          : null;
+      lastBend = event.value && body && dragged ? jointBend(body, dragged.name) : null;
       if (!event.value) {
+        // A handle pulled out of reach goes back to its limb
+        syncIKHandlesToBones(mannequinBonesRef.current, ikHandlesRef.current);
         commitHistoryNow();
       }
       requestRender();
@@ -1093,7 +1108,9 @@ export const Local3DContainer: React.FC<Local3DContainerProps> = ({
         const toWorldPole = (localPole: THREE.Vector3) =>
           modelRootRef.current ? modelRootRef.current.localToWorld(localPole.clone()) : localPole;
 
-        if (handleName === 'leftHand' && bones.leftUpperArm && bones.leftLowerArm && bones.leftHand) {
+        if (limbDrag) {
+          limbDrag.reach(targetPos);
+        } else if (handleName === 'leftHand' && bones.leftUpperArm && bones.leftLowerArm && bones.leftHand) {
           solveTwoBoneIK(
             bones.leftUpperArm,
             bones.leftLowerArm,
@@ -1148,6 +1165,7 @@ export const Local3DContainer: React.FC<Local3DContainerProps> = ({
         syncIKHandlesToBones(mannequinBonesRef.current, ikHandlesRef.current);
         scheduleTransformSyncToStore();
       } else if ((targetObj as THREE.Bone).isBone) {
+        if (mannequinBodyRef.current) lastBend = limitJoint(mannequinBodyRef.current, targetObj.name, lastBend);
         targetObj.updateMatrixWorld(true);
         syncIKHandlesToBones(mannequinBonesRef.current, ikHandlesRef.current);
       }
@@ -2060,6 +2078,16 @@ export const Local3DContainer: React.FC<Local3DContainerProps> = ({
     [commitHistoryNow, requestRender, setActiveMannequin]
   );
 
+  const handleMirrorPose = useCallback(() => {
+    const target = activeObjectRef.current;
+    if (!target?.body) return;
+    mirrorPose(target);
+    setActiveMannequin(target.mannequin!);
+    syncIKHandlesToBones(target.bones, target.ikHandles);
+    requestRender();
+    commitHistoryNow();
+  }, [commitHistoryNow, requestRender, setActiveMannequin]);
+
   // Load initialFile if supplied when opening 3D stage
   useEffect(() => {
     if (initialFile && isOpen && sceneRef.current) {
@@ -2279,6 +2307,7 @@ export const Local3DContainer: React.FC<Local3DContainerProps> = ({
     scene3DBridge.setCameraPreset = setCameraPreset;
     scene3DBridge.applyPerspectiveDollyZoom = applyPerspectiveDollyZoom;
     scene3DBridge.resetPose = handleResetPose;
+    scene3DBridge.mirrorPose = handleMirrorPose;
     scene3DBridge.selectIKTarget = selectIKTarget;
     scene3DBridge.syncPerspectiveRulerNow = () => schedulePerspectiveRulerSync(true);
     scene3DBridge.bakeTo2D = handleBakeTo2D;
@@ -2317,6 +2346,7 @@ export const Local3DContainer: React.FC<Local3DContainerProps> = ({
       scene3DBridge.setCameraPreset = undefined;
       scene3DBridge.applyPerspectiveDollyZoom = undefined;
       scene3DBridge.resetPose = undefined;
+      scene3DBridge.mirrorPose = undefined;
       scene3DBridge.selectIKTarget = undefined;
       scene3DBridge.syncPerspectiveRulerNow = undefined;
       scene3DBridge.bakeTo2D = undefined;
@@ -2347,6 +2377,7 @@ export const Local3DContainer: React.FC<Local3DContainerProps> = ({
     setCameraPreset,
     applyPerspectiveDollyZoom,
     handleResetPose,
+    handleMirrorPose,
     selectIKTarget,
     schedulePerspectiveRulerSync,
     handleBakeTo2D,

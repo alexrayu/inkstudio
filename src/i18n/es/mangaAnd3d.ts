@@ -704,6 +704,8 @@ export const ES_MANGA_AND_3D: TranslationDictionary = {
   '3dFace::Frown': 'Triste',
   '3dFace::Smile': 'Sonrisa',
   '3dFace::Parted': 'Separados',
+  'Mirror Pose': 'Reflejar pose',
+  'Swap the left and right sides of the pose': 'Intercambia los lados izquierdo y derecho de la pose',
   'IK Limb Handles': 'Tiradores IK de extremidades',
   'Click any colored joint sphere on the canvas or pick a limb below to drag it.': 'Haz clic en cualquier esfera de articulación coloreada del lienzo o elige una extremidad abajo para arrastrarla.',
   'Head': 'Cabeza',

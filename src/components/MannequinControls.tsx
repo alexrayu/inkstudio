@@ -3,6 +3,7 @@ import {
   Baby,
   BicepsFlexed,
   Feather,
+  FlipHorizontal2,
   Hand,
   type LucideIcon,
   Mars,
@@ -39,6 +40,8 @@ const PoseControls: React.FC = () => {
   const poseMode = use3DStore((s) => s.poseMode);
   const hasLimbHandles = use3DStore((s) => s.hasLimbHandles);
   const activeHandle = use3DStore((s) => s.activeIKHandle);
+  // A separate hand has no other side
+  const canMirror = use3DStore((s) => Boolean(s.mannequin) && s.mannequinHands.length !== 1);
   const jointSelected = Boolean(activeHandle?.startsWith(JOINT_HANDLE_PREFIX));
 
   return (
@@ -86,6 +89,18 @@ const PoseControls: React.FC = () => {
           {t('Reset Pose')}
         </button>
       </div>
+      {canMirror && (
+        <button
+          type="button"
+          data-testid="pose-mirror"
+          title={t('Swap the left and right sides of the pose')}
+          onClick={() => scene3DBridge.mirrorPose?.()}
+          className={`${BUTTON} ${IDLE} w-full flex items-center justify-center gap-1`}
+        >
+          <FlipHorizontal2 className="w-3 h-3 shrink-0" />
+          {t('Mirror Pose')}
+        </button>
+      )}
     </div>
   );
 };

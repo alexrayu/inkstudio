@@ -208,6 +208,25 @@ export function applyPreset(obj: StageObject, data: Preset3DData, side?: HandSid
   obj.root.updateMatrixWorld(true);
 }
 
+/** Swaps the left and right sides of a pose, fingers included. The model keeps facing the same way. */
+export function mirrorPose(obj: StageObject): void {
+  if (!obj.body || !obj.mannequin) return;
+  const bones = poseBones(obj);
+  const before = new Map([...bones].map(([name, bone]) => [name, toQuat(bone.quaternion)]));
+  for (const [name, bone] of bones) {
+    const other = name.replace(/_([lr])$/, (_, s: string) => (s === 'l' ? '_r' : '_l'));
+    const q = before.get(other);
+    if (q) bone.quaternion.set(...mirrorQuat(q));
+  }
+  const hips = bones.get('hips');
+  const home = hips?.userData.restPosition as THREE.Vector3 | undefined;
+  if (hips && home) hips.position.x = 2 * home.x - hips.position.x;
+  const state = cloneMannequinState(obj.mannequin);
+  obj.mannequin = { ...state, hands: { left: state.hands.right, right: state.hands.left } };
+  Object.assign(obj.body.mesh, { boundingBox: null, boundingSphere: null });
+  obj.root.updateMatrixWorld(true);
+}
+
 /** The hand of a full figure that a point in the world is on, if it is on one */
 export function handAt(obj: StageObject, point: THREE.Vector3): HandSide | undefined {
   const { body } = obj;

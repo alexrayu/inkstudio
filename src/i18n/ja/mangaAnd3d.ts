@@ -704,6 +704,8 @@ export const JA_MANGA_AND_3D: TranslationDictionary = {
   '3dFace::Frown': '不機嫌',
   '3dFace::Smile': '笑顔',
   '3dFace::Parted': '開く',
+  'Mirror Pose': 'ポーズを左右反転',
+  'Swap the left and right sides of the pose': 'ポーズの左右を入れ替えます',
   'IK Limb Handles': 'IKパーツ操作',
   'Click any colored joint sphere on the canvas or pick a limb below to drag it.': 'キャンバス上の関節球をクリックするか、下のパーツを選んでドラッグします。',
   'Head': '頭部',

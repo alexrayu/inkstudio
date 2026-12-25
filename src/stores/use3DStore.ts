@@ -365,6 +365,7 @@ export interface Scene3DCommandBridge {
   setCameraPreset?: (preset: Camera3DPreset) => void;
   applyPerspectiveDollyZoom?: (factor: number) => void;
   resetPose?: (scope: 'joint' | 'all') => void;
+  mirrorPose?: () => void;
   selectIKTarget?: (targetName: string | null) => void;
   syncPerspectiveRulerNow?: () => void;
   bakeTo2D?: (closeAfter?: boolean) => Promise<void>;
