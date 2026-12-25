@@ -20,6 +20,7 @@ import {
 import { t } from '../../i18n';
 import { createLayerTreeSnapshotDelta } from './layerTreeOps';
 import { LayerCanvasRegistryApi, LayerManagerContext } from './types';
+import { useLiveLayers } from './useLiveLayers';
 
 function pickToneFields(layer: LayerItem) {
   const { isToneLayer, toneEnabled, toneFrequency, toneAngle, toneDotShape } = layer;
@@ -43,6 +44,7 @@ export function useLayerEffects(
     suppressHistoryDepthRef,
   } = ctx;
   const { updateLayerThumbnail } = canvasRegistry;
+  const { syncLiveLayers } = useLiveLayers(ctx);
 
   const toggleTone = useCallback(
     (id: string, activeSelection?: CanvasSelection | null) => {
@@ -76,7 +78,7 @@ export function useLayerEffects(
         void (async () => {
           if (shouldFillSelection) {
             await nativeSelectionFillColor({ color: '#000000', layerId: id, docId });
-            await syncNativeLayers(docId, nextLayers, activeLayerIdRef.current);
+            await syncLiveLayers(docId);
           } else {
             await updateNativeLayer(docId, id, {
               ...pickToneFields(updatedLayer),
@@ -89,12 +91,12 @@ export function useLayerEffects(
       }
     },
     [
-      activeLayerIdRef,
       activeSessionIdRef,
       defaultToneFrequencyRef,
       layersRef,
       setLayers,
       suppressHistoryDepthRef,
+      syncLiveLayers,
       updateLayerThumbnail,
     ]
   );
@@ -299,7 +301,7 @@ export function useLayerEffects(
               recordHistory: false,
             })
           )
-          .then(() => syncNativeLayers(docId, next, activeLayerIdRef.current))
+          .then(() => syncLiveLayers(docId))
           .then(() => {
             updateLayerThumbnail(id, true);
           })
@@ -314,7 +316,14 @@ export function useLayerEffects(
       );
       return { tileDeltas: [], layerTreeDelta };
     },
-    [activeLayerIdRef, activeSessionIdRef, layersRef, setLayers, updateLayerThumbnail]
+    [
+      activeLayerIdRef,
+      activeSessionIdRef,
+      layersRef,
+      setLayers,
+      syncLiveLayers,
+      updateLayerThumbnail,
+    ]
   );
 
   const convertLayer = useCallback(
@@ -361,7 +370,7 @@ export function useLayerEffects(
               docId
             );
           }
-          await syncNativeLayers(docId, next, activeLayerIdRef.current);
+          await syncLiveLayers(docId);
           updateLayerThumbnail(id, true);
         })();
       }
@@ -374,7 +383,14 @@ export function useLayerEffects(
       );
       return { tileDeltas: [], layerTreeDelta };
     },
-    [activeLayerIdRef, activeSessionIdRef, layersRef, setLayers, updateLayerThumbnail]
+    [
+      activeLayerIdRef,
+      activeSessionIdRef,
+      layersRef,
+      setLayers,
+      syncLiveLayers,
+      updateLayerThumbnail,
+    ]
   );
 
   return {

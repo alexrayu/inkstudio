@@ -228,6 +228,20 @@ describe('stroke list of vector layers', () => {
     expect(layersRef.current[2]).toMatchObject({ name: 'edited', textData: { text: 'edited' } });
   });
 
+  it('moves back the strokes under a stroke drawn while a canvas resize is undone', async () => {
+    const [old, moved, late] = [stroke('old', 50), stroke('old', 150), stroke('late', 120)];
+    const layersRef = { current: [vectorLayer([moved])] };
+    undoOf([old], [moved], () => {
+      layersRef.current = [vectorLayer([moved, late])];
+    });
+    const undone = bridge.undo.getMockImplementation()!;
+    bridge.undo.mockImplementation(async () => ({ ...(await undone()), layersChanged: true }));
+    history(layersRef.current, layersRef).undo();
+    await vi.waitFor(() => expect(layersRef.current[0].vectorStrokes).toEqual([old, late]));
+    const paths = (bridge.rasterize.mock.calls[0] as unknown[])[1] as { id: string }[];
+    expect(paths.map((p) => p.id)).toEqual(['old', 'late']);
+  });
+
   it('keeps a stroke drawn while the canvas is being cleared, and all strokes if that fails', async () => {
     const layer = vectorLayer([stroke('old', 50)]);
     history([layer]).clearCanvas();

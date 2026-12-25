@@ -3023,10 +3023,22 @@ export async function resizeNativeCanvas(params: {
   recordHistory?: boolean;
   /** What undo has to restore in the app together with the canvas */
   documentStateDelta?: DocumentStateDelta;
+  /** Layers whose text, strokes or frames move with the pixels, in the same undo step */
+  movedLayers?: LayerItem[];
 }): Promise<NativeDocumentMetaSnapshot | null> {
   if (!cachedNativeActive || !isTauriDesktopRuntime()) return null;
-  return inVectorRasterOrder(() =>
-    invokeNative<NativeDocumentMetaSnapshot>('native_engine_resize_canvas', {
+  const contents = (params.movedLayers ?? []).map((l) => ({
+    layerId: l.id,
+    textData: l.textData,
+    vectorStrokes: l.vectorStrokes,
+    comicFrames: l.comicFrames,
+  }));
+  return inVectorRasterOrder(() => {
+    // Rust gets the full stroke lists, also those of failed drawings
+    for (const { layerId } of contents) {
+      strokesBeforeFailure.delete(strokeListKey(params.docId, layerId));
+    }
+    return invokeNative<NativeDocumentMetaSnapshot>('native_engine_resize_canvas', {
       docId: params.docId,
       dimensions: params.dimensions,
       offsetX: Math.round(params.offsetX ?? 0),
@@ -3035,8 +3047,9 @@ export async function resizeNativeCanvas(params: {
       bgHex: params.bgHex ?? '#ffffff',
       recordHistory: params.recordHistory ?? true,
       documentStateDelta: params.documentStateDelta ?? null,
-    })
-  );
+      contents,
+    });
+  });
 }
 
 /**

@@ -65,6 +65,7 @@ import {
 import { findPageIndexOfDocument, useProjectStore } from '../stores/useProjectStore';
 import { PushHistoryStepFn } from '../hooks/drawing';
 import {
+  CanvasResizeGeometry,
   CanvasResizeResult,
   transformPerspectiveRulerForResize,
   transformStraightRulerForResize,
@@ -386,6 +387,8 @@ export interface UseDocumentLifecycleParams {
     newDims: CanvasDimensions,
     options: ResizeCanvasOptions
   ) => CanvasResizeResult | void;
+  /** Moves text, strokes and frames for a resize in the engine and returns the changed layers */
+  moveLayerContents: (geometry: CanvasResizeGeometry) => LayerItem[];
   copyLayer: (id: string) => LayerItem | null;
   pasteLayer: () => Promise<{
     success: boolean;
@@ -398,7 +401,8 @@ export interface UseDocumentLifecycleParams {
   onDeselectAfterPaste?: () => void;
   getSelection?: () => CanvasSelection | null;
   clearSelectionWithoutHistory?: () => void;
-  flushPendingHistoryTasks?: () => void;
+  /** Runs a change of the document behind the undo and redo steps before it */
+  runAfterHistory: (task: () => void) => void;
   deleteLayer: (id: string) => void;
   pasteLayerFromFile: (file: File) => Promise<string>;
   importImageFileAsLayer?: (file: File) => Promise<{ id: string; name: string }>;
@@ -425,12 +429,13 @@ export function useDocumentLifecycle({
   loadDocument,
   switchDocumentSession,
   resizeCanvas,
+  moveLayerContents,
   copyLayer,
   pasteLayer,
   onDeselectAfterPaste,
   getSelection,
   clearSelectionWithoutHistory,
-  flushPendingHistoryTasks,
+  runAfterHistory,
   deleteLayer,
   pasteLayerFromFile,
   importImageFileAsLayer,
@@ -759,15 +764,8 @@ export function useDocumentLifecycle({
     [showToast]
   );
 
-  const handleResizeCanvas = useCallback(
+  const resizeCanvasNow = useCallback(
     (options: ResizeCanvasOptions) => {
-      if (multiplayerService.isConnected() && multiplayerService.getLocalRole() === 'viewer') {
-        showToast(t('Viewers have read-only access'));
-        return;
-      }
-
-      flushPendingHistoryTasks?.();
-
       const storeState = useDocumentStore.getState();
       const curDims = storeState.dimensions;
       const activeId = storeState.activeDocumentId;
@@ -873,7 +871,7 @@ export function useDocumentLifecycle({
       };
 
       if (useNativeResize && activeId) {
-        void resizeNativeCanvas({
+        const resized = resizeNativeCanvas({
           docId: activeId,
           dimensions: newDims,
           offsetX,
@@ -881,8 +879,10 @@ export function useDocumentLifecycle({
           scaleContent,
           bgHex: options.backgroundColor || '#ffffff',
           recordHistory: true,
+          movedLayers: moveLayerContents({ scaleContent, offsetX, offsetY, scaleX, scaleY }),
           ...(Object.keys(documentStateDelta).length > 0 ? { documentStateDelta } : {}),
-        });
+        }).catch((err) => console.warn('[DocumentLifecycle] Canvas resize failed:', err));
+        recoveryService.notifyCanvasResized(activeId, resized);
       }
 
       if (clearSelectionWithoutHistory) {
@@ -950,14 +950,29 @@ export function useDocumentLifecycle({
       activeLayerId,
       applyAnimationTimeline,
       clearSelectionWithoutHistory,
-      flushPendingHistoryTasks,
       getSelection,
+      moveLayerContents,
       onDeselectAfterPaste,
       pushHistoryStep,
       resetZoomAndCenter,
       resizeCanvas,
       showToast,
     ]
+  );
+
+  const handleResizeCanvas = useCallback(
+    (options: ResizeCanvasOptions) => {
+      if (multiplayerService.isConnected() && multiplayerService.getLocalRole() === 'viewer') {
+        showToast(t('Viewers have read-only access'));
+        return;
+      }
+      // Dimensions, content and rulers are read after the undo that may still change them
+      const docId = useDocumentStore.getState().activeDocumentId;
+      runAfterHistory(() => {
+        if (useDocumentStore.getState().activeDocumentId === docId) resizeCanvasNow(options);
+      });
+    },
+    [resizeCanvasNow, runAfterHistory, showToast]
   );
 
   const handleUpdateSettings = useCallback((newSettings: AppSettings) => {

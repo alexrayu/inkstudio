@@ -2669,6 +2669,7 @@ async fn native_engine_resize_canvas(
     bg_hex: Option<String>,
     record_history: Option<bool>,
     document_state_delta: Option<serde_json::Value>,
+    contents: Option<Vec<ink_engine::history::ResizedContent>>,
 ) -> Result<ink_engine::DocumentMetaSnapshot, String> {
     let rec = record_history.unwrap_or(true);
     let doc_id_emit = doc_id.clone();
@@ -2682,6 +2683,7 @@ async fn native_engine_resize_canvas(
             bg_hex.as_deref().unwrap_or("#ffffff"),
             rec,
             document_state_delta,
+            contents.unwrap_or_default(),
         )
     })
     .await

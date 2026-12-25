@@ -412,6 +412,7 @@ export function useLayerManager({
     importImageFileAsLayer: clipboard.importImageFileAsLayer,
     pasteLayerFromFile: clipboard.pasteLayerFromFile,
     resizeCanvas: resize.resizeCanvas,
+    moveLayerContents: resize.moveLayerContents,
     toggleVisibility: propertiesAndMasks.toggleVisibility,
     soloLayerId,
     toggleSoloLayer,
