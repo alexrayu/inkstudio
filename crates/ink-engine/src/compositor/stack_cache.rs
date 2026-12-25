@@ -708,6 +708,13 @@ pub struct StackCacheStats {
     pub live_stroke_zero_skips: u64,
 }
 
+fn hash_tone_area(h: &mut Fnv1a64, display: &CompositorDisplayConfig, doc: &Document) {
+    display.tone_area.hash(h);
+    if display.tone_area == super::ToneAreaDisplay::Selected {
+        doc.active_layer_id.hash(h);
+    }
+}
+
 /// Computes a fast structural topology signature covering every property that affects
 /// `build_layer_tree`, `flatten_layer_tree_to_units`, and `partition_layer_stack`.
 /// Independent of raster `layer_version`, mask tiles, and camera transform so active
@@ -877,6 +884,7 @@ impl LayerStackCacheTracker {
             camera,
             doc.color_mode,
         );
+        hash_tone_area(&mut hb, display, doc);
         hash_onion_skins(&mut hb, &display.onion_skin_frames, doc, placements);
         partition.below_units.len().hash(&mut hb);
         let cel_overrides = &display.cel_visibility_overrides;
@@ -899,6 +907,7 @@ impl LayerStackCacheTracker {
                 camera,
                 doc.color_mode,
             );
+            hash_tone_area(&mut ha, display, doc);
             (partition.above_strategy as u8).hash(&mut ha);
             (partition.above_cache_blend_mode as u8).hash(&mut ha);
             partition.above_cached_units.len().hash(&mut ha);

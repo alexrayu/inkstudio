@@ -393,6 +393,7 @@ pub fn hydrate_assembled_document(
                 });
                 meta.tone_density = tone.density;
                 meta.tone_white = Some(tone.white);
+                meta.tone_reflect_opacity = Some(tone.reflect_opacity);
             }
 
             let mut grid = SparseLayerGrid::new(tile_fmt);

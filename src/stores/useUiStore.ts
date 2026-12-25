@@ -25,6 +25,7 @@ import { AdjustmentType, CanvasDimensions, FilterType } from '../types/editor';
 import { CrashedSessionInfo } from '../services/recoveryService';
 import { TonalCorrectionType, ProcessingBounds, TileHistogramMap } from '../utils/toolConfigs';
 import type { TileSnapshotEntry } from '../utils/tauriEnv';
+import type { ToneAreaDisplay } from '../utils/nativeEngineBridge';
 import { performanceManager } from '../utils/performanceManager';
 import { applyInterfaceScale, clampInterfaceScale } from '../utils/interfaceScale';
 import { applyAppearanceToDocument } from '../utils/themeEngine';
@@ -176,6 +177,8 @@ export interface UiStoreState {
   isAppearanceStudioOpen: boolean;
   isAboutModalOpen: boolean;
   isToneModalOpen: boolean;
+  /** View > Show Tone Area */
+  toneArea: ToneAreaDisplay;
   isTimelapseExportModalOpen: boolean;
   isBrushStudioModalOpen: boolean;
   brushStudioInitialTab: string | null;
@@ -252,6 +255,7 @@ const createInitialUiState = (): UiStoreState => {
     isAppearanceStudioOpen: false,
     isAboutModalOpen: false,
     isToneModalOpen: false,
+    toneArea: 'off',
     isTimelapseExportModalOpen: false,
     isBrushStudioModalOpen: false,
     brushStudioInitialTab: null,
@@ -604,6 +608,10 @@ export const uiStoreActions = {
 
   setAboutModalOpen(open: boolean): void {
     useUiStore.setState({ isAboutModalOpen: open });
+  },
+
+  setToneArea(toneArea: ToneAreaDisplay): void {
+    useUiStore.setState({ toneArea });
   },
 
   setToneModalOpen(open: boolean): void {

@@ -748,6 +748,10 @@ impl Document {
             node.meta.tone_reflect_opacity = Some(v);
             visual_changed = true;
         }
+        if let Some(v) = patch.tone_posterize {
+            node.meta.tone_posterize = Some(v);
+            visual_changed = true;
+        }
         if let Some(v) = patch.tone_white {
             node.meta.tone_white = Some(v);
             visual_changed = true;

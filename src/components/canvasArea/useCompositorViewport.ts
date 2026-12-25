@@ -269,6 +269,7 @@ export function useCompositorViewport({
     };
   }, []);
 
+  const toneArea = useUiStore((s) => s.toneArea);
   const pushDisplayConfigRef = useRef<() => void>(() => {});
   pushDisplayConfigRef.current = () => {
     if (!nativeCanvasActive) return;
@@ -285,6 +286,7 @@ export function useCompositorViewport({
         gamutWarningColor: softProofSettings?.gamutWarningColor ?? '#808080',
       },
       valueCheckEnabled: Boolean(valueCheckEnabled),
+      toneArea,
       showPixelGrid: true,
       showCanvasShadow,
       onionSkinFrames: nativeOnionSkinFrames,
@@ -307,6 +309,7 @@ export function useCompositorViewport({
     showCanvasShadow,
     softProofSettings,
     valueCheckEnabled,
+    toneArea,
     nativeOnionSkinFrames,
     celVisibilityOverrides,
     layerPoses,

@@ -25,7 +25,12 @@ import { sanitizeAnimationCamera } from './animationCamera';
 import { sanitizeLayerMotions } from './layerMotion';
 import { sanitizeLayerSymbols } from './layerSymbols';
 import { normalizeLayerColorLabel } from './layerOrganization';
-import { MAX_TONE_FREQUENCY, isToneDotShape } from './toneCatalog';
+import {
+  MAX_TONE_FREQUENCY,
+  isToneDotShape,
+  normalizeToneAngle,
+  sanitizeTonePosterize,
+} from './toneCatalog';
 
 export const MAX_SYNC_LAYERS = 512;
 export const MAX_SYNC_VECTOR_STROKES = 20000;
@@ -80,6 +85,7 @@ const CLEARABLE_FIELDS_SET = new Set<LayerClearableField>([
   'toneTextureInvert',
   'toneReflectOpacity',
   'toneWhite',
+  'tonePosterize',
   'layerColorEnabled',
   'layerColor',
   'layerSubColor',
@@ -132,6 +138,7 @@ const SYNCED_LAYER_KEYS: ReadonlyArray<keyof WireLayerItem> = [
   'toneTextureInvert',
   'toneReflectOpacity',
   'toneWhite',
+  'tonePosterize',
   'layerColorEnabled',
   'layerColor',
   'layerSubColor',
@@ -317,7 +324,7 @@ export function sanitizeWireLayerPatch(raw: unknown): Partial<WireLayerItem> {
     out.toneFrequency = clampFinite(src.toneFrequency, 1, MAX_TONE_FREQUENCY, 60);
   }
   if (typeof src.toneAngle === 'number' && Number.isFinite(src.toneAngle)) {
-    out.toneAngle = Math.round(clampFinite(src.toneAngle, 0, 179, 45));
+    out.toneAngle = normalizeToneAngle(src.toneAngle);
   }
   if (isToneDotShape(src.toneDotShape)) {
     out.toneDotShape = src.toneDotShape;
@@ -352,6 +359,7 @@ export function sanitizeWireLayerPatch(raw: unknown): Partial<WireLayerItem> {
   if (typeof src.toneTextureInvert === 'boolean') out.toneTextureInvert = src.toneTextureInvert;
   if (typeof src.toneReflectOpacity === 'boolean') out.toneReflectOpacity = src.toneReflectOpacity;
   if (typeof src.toneWhite === 'boolean') out.toneWhite = src.toneWhite;
+  if (Array.isArray(src.tonePosterize)) out.tonePosterize = sanitizeTonePosterize(src.tonePosterize);
 
   // Layer Color Tint
   if (typeof src.layerColorEnabled === 'boolean') out.layerColorEnabled = src.layerColorEnabled;

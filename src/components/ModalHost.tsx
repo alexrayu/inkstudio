@@ -468,6 +468,7 @@ export const ModalHost: React.FC<ModalHostProps> = React.memo(
               initialFrequency={activeLayer?.toneFrequency || activeDoc?.defaultFrequency || 60}
               initialDensity={activeLayer?.toneDensity || 40}
               dpi={dimensions.dpi ?? 600}
+              hasSelection={Boolean(selectionBounds)}
             />
           </React.Suspense>
         )}

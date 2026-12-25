@@ -47,6 +47,9 @@ struct RecoveryManifest {
     color_mode: CanvasColorMode,
     #[serde(default)]
     layers: Vec<LayerNodeMeta>,
+    /// Same as in the `.ink` manifest
+    #[serde(default)]
+    tone_rules: u32,
     #[serde(default)]
     active_layer_id: Option<String>,
     #[serde(default)]
@@ -348,6 +351,7 @@ pub fn encode_document_checkpoint(
                 m
             })
             .collect(),
+        tone_rules: super::ink_format::TONE_RULES,
         active_layer_id: doc.active_layer_id.clone(),
         timestamp: crate::history::unix_now_ms(),
         work_time_ms: doc.work_time_ms,
@@ -377,8 +381,9 @@ pub fn replay_recovery_into_document(
     wal_entries: &[WalRawEntry],
     max_history_steps: usize,
 ) -> Result<(Document, usize, usize), String> {
-    let manifest: RecoveryManifest = serde_json::from_str(manifest_json)
+    let mut manifest: RecoveryManifest = serde_json::from_str(manifest_json)
         .map_err(|e| format!("Failed to parse recovery manifest: {e}"))?;
+    super::ink_format::convert_old_tones(manifest.tone_rules, &mut manifest.layers);
 
     let dims = CanvasDimensions {
         width: manifest.width.max(1),
@@ -456,6 +461,7 @@ pub fn replay_recovery_into_document(
                                 })
                                 .collect();
                             let mut next_layers = mut_payload.layers;
+                            super::ink_format::convert_old_tones(manifest.tone_rules, &mut next_layers);
                             for l in &mut next_layers {
                                 if l.vector_strokes.is_none() {
                                     if let Some(vs) = prev_vectors.get(&l.id) {

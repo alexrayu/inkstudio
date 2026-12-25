@@ -103,6 +103,7 @@ struct LayerTileUniforms {
     tone_ext: [f32; 4],
     /// `[map_mode, invert_texture, reflect_opacity, white_between_dots]`
     tone_ext_flags: [u32; 4],
+    tone_post: [f32; 16],
 }
 
 #[repr(C)]
@@ -322,6 +323,7 @@ struct LiveStrokeMergeUniforms {
     tone_ext: [f32; 4],
     tone_ext_flags: [u32; 4],
     pigment: [f32; 4],
+    tone_post: [f32; 16],
 }
 
 // ============================================================================
@@ -2509,6 +2511,7 @@ struct FrameRenderView {
     force_nearest: bool,
     /// Exports only what is on the canvas, for cameras that see past its edges.
     clip_to_canvas: bool,
+    tone_area: super::ToneAreaDisplay,
 }
 
 impl FrameRenderView {
@@ -2593,6 +2596,16 @@ impl FrameRenderView {
             camera_sig: h.finish(),
             force_nearest,
             clip_to_canvas: false,
+            tone_area: super::ToneAreaDisplay::Off,
+        }
+    }
+
+    fn show_tone_area(&mut self, tone_area: super::ToneAreaDisplay) {
+        self.tone_area = tone_area;
+        if tone_area != super::ToneAreaDisplay::Off {
+            let mut h = Fnv1a64::new();
+            (self.camera_sig, tone_area).hash(&mut h);
+            self.camera_sig = h.finish();
         }
     }
 
@@ -2942,6 +2955,8 @@ struct ToneViews<'a> {
 
 /// Resolved GPU bindings + uniform rows of a layer's screentone.
 struct LayerToneGpu {
+    params: [f32; 4],
+    post: [f32; 16],
     ext: [f32; 4],
     ext_flags: [u32; 4],
     analytic_code: u32,
@@ -2949,11 +2964,16 @@ struct LayerToneGpu {
     tex: (u64, wgpu::TextureView),
 }
 
+/// Light blue as in Clip Studio, with the high bit that tells it from `white`.
+const TONE_AREA_COLOR: u32 = 0x8000_0000 | 0xA0_D0_FF;
+
 fn resolve_layer_tone_gpu(
     cache: &mut ToneMapGpuCache,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     meta: &LayerNodeMeta,
+    dpi: u32,
+    shows_area: bool,
 ) -> LayerToneGpu {
     let tone_on = meta.tone_enabled.unwrap_or(false);
     let r = super::tone_maps::resolve_layer_tone(meta);
@@ -2965,13 +2985,23 @@ fn resolve_layer_tone_gpu(
     } else {
         (cache.fallback.clone(), cache.fallback.clone())
     };
+    let angle = meta.tone_angle.unwrap_or(45.0);
+    let (side_x, side_y) =
+        super::tone_maps::rational_basis(dpi.max(72) as f32, meta.tone_frequency.unwrap_or(60.0), angle);
     LayerToneGpu {
+        params: [
+            side_x as f32,
+            side_y as f32,
+            angle.to_radians(),
+            (meta.tone_density.unwrap_or(40.0) / 100.0).clamp(0.0, 1.0),
+        ],
+        post: super::tone_maps::pack_posterize(meta.tone_posterize.as_deref()),
         ext: [r.offset[0], r.offset[1], r.texel_px, r.mix],
         ext_flags: [
             if tone_on { r.mode } else { 0 },
             u32::from(r.invert),
             u32::from(r.reflect_opacity),
-            u32::from(r.white),
+            if shows_area { TONE_AREA_COLOR } else { u32::from(r.white) },
         ],
         analytic_code: r.analytic_code,
         cell,
@@ -3789,7 +3819,7 @@ impl WgpuCompositor {
         let mut in_stack_overlays = in_stack_overlays;
         let draft_mgr = in_stack_overlays.remote_drafts.take();
         let mut in_stack_state = InStackOverlayState::new(in_stack_overlays);
-        let view = FrameRenderView::new_scaled(
+        let mut view = FrameRenderView::new_scaled(
             doc,
             *camera,
             vp_w,
@@ -3801,6 +3831,7 @@ impl WgpuCompositor {
             liquify_active,
             false,
         );
+        view.show_tone_area(display.tone_area);
         in_stack_state.find_transform_effects(doc, view.color_mode);
         let placements = LayerPlacements::resolve(&doc.layers, &display.layer_poses);
         let posed_views = view.for_posed_layers(doc, &placements);
@@ -8454,11 +8485,12 @@ fn render_layer_raw_tiles(
         flags0: [0, 0, 0, 0],
         expr_flags: [raw_expr_mode, 1, 1, 0],
         tone_flags: [0, 0, 1, use_nearest],
-        tone_params: [60.0, 0.0, ctx.view.dimensions.dpi.max(72) as f32, 0.4],
+        tone_params: [0.0; 4],
         layer_color_and_mono: [0.0, 0.0, 0.0, mono_thresh],
         layer_sub_color: [1.0, 1.0, 1.0, is_lod0],
         tone_ext: [0.0, 0.0, 1.0, 0.0],
         tone_ext_flags: [0, 0, 1, 0],
+        tone_post: super::tone_maps::pack_posterize(None),
     };
     let (fb_id, fb_view) = ctx.tone_maps.fallback.clone();
     let tone_views = ToneViews {
@@ -9116,7 +9148,20 @@ fn render_raster_layer_tiles_direct(
     };
 
     let tone_enabled = layer.meta.tone_enabled.unwrap_or(false);
-    let tone_gpu = resolve_layer_tone_gpu(ctx.tone_maps, ctx.device, ctx.queue, &layer.meta);
+    let tone_gpu = resolve_layer_tone_gpu(
+        ctx.tone_maps,
+        ctx.device,
+        ctx.queue,
+        &layer.meta,
+        ctx.view.dimensions.dpi,
+        match ctx.view.tone_area {
+            super::ToneAreaDisplay::Off => false,
+            super::ToneAreaDisplay::Selected => {
+                ctx.doc.active_layer_id.as_deref() == Some(layer.meta.id.as_str())
+            }
+            super::ToneAreaDisplay::All => true,
+        },
+    );
     if let Some(cache) = ctx.bg_cache.as_deref_mut() {
         for evicted_id in ctx.tone_maps.drain_evicted_ids() {
             cache.invalidate_tone_map_id(evicted_id);
@@ -9163,16 +9208,12 @@ fn render_raster_layer_tiles_direct(
             tone_density_type,
             use_nearest,
         ],
-        tone_params: [
-            layer.meta.tone_frequency.unwrap_or(60.0).max(1.0),
-            layer.meta.tone_angle.unwrap_or(45.0).to_radians(),
-            ctx.view.dimensions.dpi.max(72) as f32,
-            (layer.meta.tone_density.unwrap_or(40.0) / 100.0).clamp(0.0, 1.0),
-        ],
+        tone_params: tone_gpu.params,
         layer_color_and_mono: [main_rgb[0], main_rgb[1], main_rgb[2], mono_thresh],
         layer_sub_color: [sub_rgb[0], sub_rgb[1], sub_rgb[2], is_lod0],
         tone_ext: tone_gpu.ext,
         tone_ext_flags: tone_gpu.ext_flags,
+        tone_post: tone_gpu.post,
     };
     let tone_views = ToneViews {
         cell: &tone_gpu.cell.1,
@@ -10995,7 +11036,10 @@ fn merge_live_stroke_layer(
         .unwrap_or([1.0, 1.0, 1.0]);
 
     let tone_enabled = layer.meta.tone_enabled.unwrap_or(false);
-    let tone_gpu = resolve_layer_tone_gpu(tone_maps, device, queue, &layer.meta);
+    // Strokes go to the active layer
+    let shows_area = view.tone_area != super::ToneAreaDisplay::Off;
+    let tone_gpu =
+        resolve_layer_tone_gpu(tone_maps, device, queue, &layer.meta, view.dimensions.dpi, shows_area);
     let tone_shape = tone_gpu.analytic_code;
     let tone_density_type = match layer.meta.tone_density_type.unwrap_or(ToneDensityType::Image) {
         ToneDensityType::Specified => 0u32,
@@ -11035,12 +11079,7 @@ fn merge_live_stroke_layer(
             tone_density_type,
             u32::from(merge.is_bg_eraser),
         ],
-        tone_params: [
-            layer.meta.tone_frequency.unwrap_or(60.0).max(1.0),
-            layer.meta.tone_angle.unwrap_or(45.0).to_radians(),
-            view.dimensions.dpi.max(72) as f32,
-            (layer.meta.tone_density.unwrap_or(40.0) / 100.0).clamp(0.0, 1.0),
-        ],
+        tone_params: tone_gpu.params,
         layer_color_and_mono: [main_rgb[0], main_rgb[1], main_rgb[2], mono_thresh],
         layer_sub_color: [
             sub_rgb[0],
@@ -11062,6 +11101,7 @@ fn merge_live_stroke_layer(
         tone_ext_flags: tone_gpu.ext_flags,
         // Same as the commit: 1-bit layers have no colours to mix.
         pigment: [if expr_mode == 2 { 0.0 } else { merge.pigment_strength }, 0.0, 0.0, 0.0],
+        tone_post: tone_gpu.post,
     };
     let u_off = arenas.push_uniform(device, queue, encoder, &uniforms);
 

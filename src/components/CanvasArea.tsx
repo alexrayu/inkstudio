@@ -8,6 +8,7 @@ import { FloatingBrushPill } from './FloatingBrushPill';
 import { CanvasResizeMarqueeBackdrop } from './CanvasResizeOverlay';
 import { CameraFrameBackdrop } from './CameraFrameOverlay';
 import { LayerMotionBackdrop } from './LayerMotionOverlay';
+import { ToneMoveBackdrop } from './tone/ToneMoveBackdrop';
 import {
   CanvasAreaProps,
   SelectionCombineCursorMode,
@@ -457,6 +458,7 @@ export const CanvasArea: React.FC<CanvasAreaProps> = React.memo((props) => {
 
       <CameraFrameBackdrop {...frameBackdropProps} />
       <LayerMotionBackdrop {...frameBackdropProps} layers={layers} />
+      <ToneMoveBackdrop {...frameBackdropProps} layers={layers} activeLayerId={activeLayerId ?? null} />
 
       {/* Artboard Container with 2D Affine Transformation (Pan, Zoom, Rotation, and Non-Destructive View Flip) */}
       <CanvasArtboardOverlays

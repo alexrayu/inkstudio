@@ -99,6 +99,9 @@ struct InkProjectManifest {
     /// raw 8-bit gray), so documents render identically on other machines.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     tone_textures: Vec<ToneTextureManifestEntry>,
+    /// Which rules the screentones were made for, see [`TONE_RULES`].
+    #[serde(default)]
+    tone_rules: u32,
     #[serde(default)]
     work_time_ms: u64,
     #[serde(default)]
@@ -116,6 +119,15 @@ struct ToneTextureManifestEntry {
     width: u32,
     height: u32,
     path: String,
+}
+
+/// Files without this number have tone angles that turn the other way.
+pub(super) const TONE_RULES: u32 = 1;
+
+pub(super) fn convert_old_tones(rules: u32, layers: &mut [crate::document::LayerNodeMeta]) {
+    if rules < TONE_RULES {
+        layers.iter_mut().for_each(crate::compositor::tone_maps::migrate_legacy_tone);
+    }
 }
 
 const MAX_TONE_TEXTURE_BYTES: usize = 2048 * 2048;
@@ -852,6 +864,7 @@ fn write_ink_to_writer<W: Write>(
         timelapse: doc.timelapse.clone(),
         canvas_texture: doc.canvas_texture.clone(),
         tone_textures: tone_texture_entries,
+        tone_rules: TONE_RULES,
         work_time_ms: doc.work_time_ms,
         preview: preview_manifest,
         saved_at: unix_now_ms(),
@@ -1066,8 +1079,9 @@ pub fn parse_ink_document(
         .find(|e| e.name == "manifest.json")
         .ok_or_else(|| "Invalid .ink project: missing manifest.json".to_string())?;
     let manifest_raw = inflate_zip_entry(manifest_entry, MAX_MANIFEST_BYTES)?;
-    let manifest: InkProjectManifest = serde_json::from_slice(&manifest_raw)
+    let mut manifest: InkProjectManifest = serde_json::from_slice(&manifest_raw)
         .map_err(|e| format!("Invalid .ink manifest.json: {e}"))?;
+    convert_old_tones(manifest.tone_rules, &mut manifest.layers);
 
     let width = manifest.dimensions.width;
     let height = manifest.dimensions.height;
@@ -1398,6 +1412,48 @@ pub fn parse_ink_document(
     doc.preview_data_url = preview_data_url;
 
     Ok(doc)
+}
+
+#[cfg(test)]
+mod tone_rules_tests {
+    use super::*;
+    use crate::document::{LayerNodeMeta, ToneDotShape};
+
+    #[test]
+    fn tones_of_older_files_are_converted_once() {
+        let mut meta = LayerNodeMeta::new_raster("a", "A");
+        meta.tone_enabled = Some(true);
+        meta.tone_angle = Some(30.0);
+        meta.tone_dot_shape = Some(ToneDotShape::Line);
+        let dimensions = crate::document::CanvasDimensions { width: 256, height: 256, dpi: 600 };
+        let mode = crate::document::CanvasColorMode::Color;
+        let mut doc = Document::new_blank("d", "D", dimensions, mode, "#ffffff", 60.0, 20);
+        let grid = crate::tiles::SparseLayerGrid::new(crate::tiles::TileFormat::Color32Bit);
+        doc.layers = vec![crate::document::LayerNode { meta, grid }];
+        let file = serialize_ink_document(&doc, 1, None).unwrap().bytes;
+
+        // The same file as an older version wrote it
+        let mut writer = StreamingZipWriter::new(Vec::new());
+        for entry in parse_zip_directory(&file).unwrap() {
+            let mut data = inflate_zip_entry(&entry, 1 << 24).unwrap().to_vec();
+            if entry.name == "manifest.json" {
+                let mut manifest: serde_json::Value = serde_json::from_slice(&data).unwrap();
+                let rules = manifest.as_object_mut().unwrap().remove("toneRules");
+                assert_eq!(rules, Some(TONE_RULES.into()));
+                data = serde_json::to_vec(&manifest).unwrap();
+            }
+            writer.write_entry(prepare_zip_entry(entry.name.to_string(), &data, None).unwrap()).unwrap();
+        }
+        let old_file = writer.finish().unwrap().0;
+
+        let tone = |file: &[u8]| {
+            let doc = parse_ink_document(file, "d", "d", 1).unwrap();
+            let meta = &doc.layers.iter().find(|l| l.meta.id == "a").unwrap().meta;
+            (meta.tone_angle, meta.tone_white)
+        };
+        assert_eq!(tone(&file), (Some(30.0), None));
+        assert_eq!(tone(&old_file), (Some(60.0), Some(false)));
+    }
 }
 
 #[cfg(test)]

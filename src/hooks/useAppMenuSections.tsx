@@ -307,6 +307,7 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
   }, [shortcutOverrides]);
   const searchCommandsShortcut = sc('app.searchCommands');
   const valueCheckEnabled = useDocumentStore((s) => s.valueCheckEnabled);
+  const toneArea = useUiStore((s) => s.toneArea);
   const [canvasGrid, setCanvasGrid] = useState(readCanvasGrid);
   const hasProject = useProjectStore((s) => s.project !== null);
   const showPrintGuides = useProjectStore((s) => s.showPrintGuides);
@@ -1652,6 +1653,31 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
             },
           },
           {
+            id: 'view-tone-area',
+            label: t('Show Tone Area'),
+            disabled: !hasOpenDocument,
+            submenu: [
+              {
+                id: 'view-tone-area-off',
+                label: t('Off'),
+                checked: toneArea === 'off',
+                onClick: () => uiStoreActions.setToneArea('off'),
+              },
+              {
+                id: 'view-tone-area-selected',
+                label: t('Selected Tone'),
+                checked: toneArea === 'selected',
+                onClick: () => uiStoreActions.setToneArea('selected'),
+              },
+              {
+                id: 'view-tone-area-all',
+                label: t('All Tones'),
+                checked: toneArea === 'all',
+                onClick: () => uiStoreActions.setToneArea('all'),
+              },
+            ],
+          },
+          {
             id: 'view-navigator-preview-mode',
             label: t('Navigator Preview Mode'),
             disabled: !hasOpenDocument,
@@ -2293,6 +2319,7 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
       toggleMaskLinked,
       toggleTone,
       valueCheckEnabled,
+      toneArea,
       visiblePanels,
       workspaceLocks,
       zoomIn,

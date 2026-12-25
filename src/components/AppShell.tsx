@@ -39,7 +39,6 @@ import {
   ExternalFileDropPayloadKind,
   ExternalFileDropTarget,
 } from '../utils/fileDropImport';
-import { HalftoneDotShape } from '../utils/screentoneEngine';
 import type { AnimationCelInsertMode } from '../utils/animationEngine';
 import type { SymbolAction } from '../utils/layerSymbols';
 import { applyInterfaceScale, DEFAULT_INTERFACE_SCALE, getEffectivePhysicalDpr } from '../utils/interfaceScale';
@@ -587,12 +586,7 @@ export interface AppShellProps {
   reorderLayers: (draggedId: string, targetId: string, position: 'above' | 'below' | 'inside') => void;
   handleToggleReferenceLayer: (id: string) => void;
   toggleTone: (id: string) => void;
-  setToneFrequency: (id: string, frequency: number) => void;
-  setToneAngle: (id: string, angle: number) => void;
-  setToneDotShape: (id: string, dotShape: HalftoneDotShape) => void;
-  setToneSettings: (id: string, patch: ToneLayerSettings) => void;
-  setToneDensity: (id: string, density: number) => void;
-  setToneDensityType: (id: string, densityType: 'specified' | 'image') => void;
+  setToneSettings: (id: string, patch: ToneLayerSettings, isPreview?: boolean) => void;
   toggleLayerColor: (id: string) => void;
   setLayerColor: (id: string, color: string) => void;
   setLayerSubColor: (id: string, color: string) => void;
@@ -697,12 +691,7 @@ export const AppShell: React.FC<AppShellProps> = React.memo(
     reorderLayers,
     handleToggleReferenceLayer,
     toggleTone,
-    setToneFrequency,
-    setToneAngle,
-    setToneDotShape,
     setToneSettings,
-    setToneDensity,
-    setToneDensityType,
     toggleLayerColor,
     setLayerColor,
     setLayerSubColor,
@@ -1037,12 +1026,7 @@ export const AppShell: React.FC<AppShellProps> = React.memo(
         onReorderLayers: reorderLayers,
         onToggleReferenceLayer: handleToggleReferenceLayer,
         onToggleTone: toggleTone,
-        onSetToneFrequency: setToneFrequency,
-        onSetToneAngle: setToneAngle,
-        onSetToneDotShape: setToneDotShape,
         onSetToneSettings: setToneSettings,
-        onSetToneDensity: setToneDensity,
-        onSetToneDensityType: setToneDensityType,
         onCreateToneLayer: canvasProps.onFillScreentone,
         onToggleLayerColor: toggleLayerColor,
         onSetLayerColor: setLayerColor,
@@ -1119,12 +1103,7 @@ export const AppShell: React.FC<AppShellProps> = React.memo(
         reorderLayers,
         handleToggleReferenceLayer,
         toggleTone,
-        setToneFrequency,
-        setToneAngle,
-        setToneDotShape,
         setToneSettings,
-        setToneDensity,
-        setToneDensityType,
         canvasProps.onFillScreentone,
         toggleLayerColor,
         setLayerColor,

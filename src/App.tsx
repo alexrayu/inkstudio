@@ -2185,12 +2185,14 @@ export function App() {
             if (Boolean(existing?.toneEnabled) !== enabled) {
               layerMgr.toggleTone(id);
             }
-            if (opts?.frequency !== undefined) layerMgr.setToneFrequency(id, opts.frequency);
-            if (opts?.density !== undefined) {
-              layerMgr.setToneDensityType(id, 'specified');
-              layerMgr.setToneDensity(id, opts.density);
-            }
-            if (opts?.angle !== undefined) layerMgr.setToneAngle(id, opts.angle);
+            layerMgr.setToneSettings(id, {
+              ...(opts?.frequency !== undefined && { toneFrequency: opts.frequency }),
+              ...(opts?.density !== undefined && {
+                toneDensityType: 'specified' as const,
+                toneDensity: opts.density,
+              }),
+              ...(opts?.angle !== undefined && { toneAngle: opts.angle }),
+            });
           });
         },
         fillLayer: (id, color) => {
@@ -3052,12 +3054,7 @@ export function App() {
       reorderLayers={handleGuardedReorderLayers}
       handleToggleReferenceLayer={handleToggleReferenceLayer}
       toggleTone={handleToggleTone}
-      setToneFrequency={layerMgr.setToneFrequency}
-      setToneAngle={layerMgr.setToneAngle}
-      setToneDotShape={layerMgr.setToneDotShape}
       setToneSettings={layerMgr.setToneSettings}
-      setToneDensity={layerMgr.setToneDensity}
-      setToneDensityType={layerMgr.setToneDensityType}
       toggleLayerColor={handleGuardedToggleLayerColor}
       setLayerColor={layerMgr.setLayerColor}
       setLayerSubColor={layerMgr.setLayerSubColor}

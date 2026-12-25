@@ -9,7 +9,6 @@ import {
   isFolderLikeLayer,
   ToneLayerSettings,
 } from '../../types/editor';
-import { HalftoneDotShape } from '../../utils/screentoneEngine';
 import { sanitizeTonePatch } from '../../utils/toneCatalog';
 import { ensureToneTextureRegistered } from '../../services/toneTextureLibrary';
 import {
@@ -18,8 +17,18 @@ import {
   syncNativeLayers,
   updateNativeLayer,
 } from '../../utils/nativeEngineBridge';
+import { t } from '../../i18n';
 import { createLayerTreeSnapshotDelta } from './layerTreeOps';
 import { LayerCanvasRegistryApi, LayerManagerContext } from './types';
+
+function pickToneFields(layer: LayerItem) {
+  const { isToneLayer, toneEnabled, toneFrequency, toneAngle, toneDotShape } = layer;
+  const { toneDensity, toneDensityType, toneWhite } = layer;
+  return {
+    isToneLayer, toneEnabled, toneFrequency, toneAngle, toneDotShape, toneDensity, toneDensityType,
+    toneWhite,
+  };
+}
 
 export function useLayerEffects(
   ctx: LayerManagerContext,
@@ -31,6 +40,7 @@ export function useLayerEffects(
     layersRef,
     activeLayerIdRef,
     setLayers,
+    suppressHistoryDepthRef,
   } = ctx;
   const { updateLayerThumbnail } = canvasRegistry;
 
@@ -55,6 +65,7 @@ export function useLayerEffects(
         toneDotShape: target.toneDotShape ?? 'circle',
         toneDensity: target.toneDensity ?? 40,
         toneDensityType: isToneLayer ? 'specified' : 'image',
+        toneWhite: target.toneWhite ?? true,
       };
 
       const nextLayers = prev.map((l) => (l.id === id ? updatedLayer : l));
@@ -65,8 +76,14 @@ export function useLayerEffects(
         void (async () => {
           if (shouldFillSelection) {
             await nativeSelectionFillColor({ color: '#000000', layerId: id, docId });
+            await syncNativeLayers(docId, nextLayers, activeLayerIdRef.current);
+          } else {
+            await updateNativeLayer(docId, id, {
+              ...pickToneFields(updatedLayer),
+              recordHistory: suppressHistoryDepthRef.current === 0,
+              historyLabel: newEnabled ? t('Enable Screentone') : t('Disable Screentone'),
+            });
           }
-          await syncNativeLayers(docId, nextLayers, activeLayerIdRef.current);
           updateLayerThumbnail(id, true);
         })();
       }
@@ -77,88 +94,26 @@ export function useLayerEffects(
       defaultToneFrequencyRef,
       layersRef,
       setLayers,
+      suppressHistoryDepthRef,
       updateLayerThumbnail,
     ]
-  );
-
-  const setToneFrequency = useCallback(
-    (id: string, frequency: number) => {
-      const clampedFreq = Math.max(20, Math.min(85, Math.round(frequency)));
-      const prev = layersRef.current;
-      const target = prev.find((l) => l.id === id);
-      if (!target || isFolderLikeLayer(target) || target.toneFrequency === clampedFreq) return;
-      const next = prev.map((l) => (l.id === id ? { ...l, toneFrequency: clampedFreq } : l));
-      layersRef.current = next;
-      setLayers(next);
-      if (activeSessionIdRef.current) {
-        void syncNativeLayers(activeSessionIdRef.current, next, activeLayerIdRef.current);
-      }
-    },
-    [activeLayerIdRef, activeSessionIdRef, layersRef, setLayers]
-  );
-
-  const setToneAngle = useCallback(
-    (id: string, angle: number) => {
-      const clampedAngle = Math.max(0, Math.min(90, Math.round(angle)));
-      const prev = layersRef.current;
-      const target = prev.find((l) => l.id === id);
-      if (!target || isFolderLikeLayer(target) || target.toneAngle === clampedAngle) return;
-      const next = prev.map((l) => (l.id === id ? { ...l, toneAngle: clampedAngle } : l));
-      layersRef.current = next;
-      setLayers(next);
-      if (activeSessionIdRef.current) {
-        void syncNativeLayers(activeSessionIdRef.current, next, activeLayerIdRef.current);
-      }
-    },
-    [activeLayerIdRef, activeSessionIdRef, layersRef, setLayers]
-  );
-
-  const setToneDotShape = useCallback(
-    (id: string, dotShape: HalftoneDotShape) => {
-      const prev = layersRef.current;
-      const target = prev.find((l) => l.id === id);
-      if (!target || isFolderLikeLayer(target) || target.toneDotShape === dotShape) return;
-      const next = prev.map((l) => (l.id === id ? { ...l, toneDotShape: dotShape } : l));
-      layersRef.current = next;
-      setLayers(next);
-      if (activeSessionIdRef.current) {
-        void syncNativeLayers(activeSessionIdRef.current, next, activeLayerIdRef.current);
-      }
-    },
-    [activeLayerIdRef, activeSessionIdRef, layersRef, setLayers]
-  );
-
-  const setToneDensity = useCallback(
-    (id: string, density: number) => {
-      const clampedDensity = Math.max(1, Math.min(100, Math.round(density)));
-      const prev = layersRef.current;
-      const target = prev.find((l) => l.id === id);
-      if (!target || isFolderLikeLayer(target) || target.toneDensity === clampedDensity) return;
-      const next = prev.map((l) => (l.id === id ? { ...l, toneDensity: clampedDensity } : l));
-      layersRef.current = next;
-      setLayers(next);
-      if (activeSessionIdRef.current) {
-        void syncNativeLayers(activeSessionIdRef.current, next, activeLayerIdRef.current);
-      }
-    },
-    [activeLayerIdRef, activeSessionIdRef, layersRef, setLayers]
   );
 
   /**
    * Applies any combination of screentone parameters (shape, texture, noise, offsets…) in one
    * layer update. `user:` textures are registered with the engine before the layer references
-   * them so the first composite already uses the right texture.
+   * them so the first composite already uses the right texture. Changes of the same parameters
+   * in a row become one undo step, `isPreview` ones none.
    */
   const setToneSettings = useCallback(
-    (id: string, patch: ToneLayerSettings) => {
+    (id: string, patch: ToneLayerSettings, isPreview = false) => {
       const clean = sanitizeTonePatch(patch);
+      if (clean.toneDensityType) clean.isToneLayer = clean.toneDensityType === 'specified';
       const prev = layersRef.current;
       const target = prev.find((l) => l.id === id);
       if (!target || isFolderLikeLayer(target)) return;
-      const changed = (Object.keys(clean) as (keyof ToneLayerSettings)[]).some(
-        (k) => target[k] !== clean[k]
-      );
-      if (!changed) return;
+      const keys = (Object.keys(clean) as (keyof LayerItem)[]).filter((k) => target[k] !== clean[k]);
+      if (keys.length === 0) return;
       const next = prev.map((l) => (l.id === id ? { ...l, ...clean } : l));
       layersRef.current = next;
       setLayers(next);
@@ -169,29 +124,15 @@ export function useLayerEffects(
         if (textureId?.startsWith('user:')) {
           await ensureToneTextureRegistered(textureId);
         }
-        await syncNativeLayers(docId, layersRef.current, activeLayerIdRef.current);
+        await updateNativeLayer(docId, id, {
+          ...clean,
+          recordHistory: !isPreview && suppressHistoryDepthRef.current === 0,
+          historyLabel: t('Screentone Settings'),
+          coalesceKey: `tone:${id}:${keys.join()}`,
+        });
       })();
     },
-    [activeLayerIdRef, activeSessionIdRef, layersRef, setLayers]
-  );
-
-  const setToneDensityType = useCallback(
-    (id: string, densityType: 'specified' | 'image') => {
-      const prev = layersRef.current;
-      const target = prev.find((l) => l.id === id);
-      if (!target || isFolderLikeLayer(target) || target.toneDensityType === densityType) return;
-      const next = prev.map((l) =>
-        l.id === id
-          ? { ...l, toneDensityType: densityType, isToneLayer: densityType === 'specified' }
-          : l
-      );
-      layersRef.current = next;
-      setLayers(next);
-      if (activeSessionIdRef.current) {
-        void syncNativeLayers(activeSessionIdRef.current, next, activeLayerIdRef.current);
-      }
-    },
-    [activeLayerIdRef, activeSessionIdRef, layersRef, setLayers]
+    [activeSessionIdRef, layersRef, setLayers, suppressHistoryDepthRef]
   );
 
   const toggleLayerColor = useCallback(
@@ -438,11 +379,6 @@ export function useLayerEffects(
 
   return {
     toggleTone,
-    setToneFrequency,
-    setToneAngle,
-    setToneDotShape,
-    setToneDensity,
-    setToneDensityType,
     setToneSettings,
     toggleLayerColor,
     setLayerColor,

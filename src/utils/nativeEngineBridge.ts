@@ -12,6 +12,7 @@ import type {
   LayerType,
   ToolType,
   VectorStroke,
+  TonePosterizeStep,
 } from '../types/editor';
 import type { CelFolder } from './celFolder';
 import { applyStrokeListChange, strokeListChange, type StrokeListChange } from './vectorEngine';
@@ -24,6 +25,7 @@ import type {
 import { resolveDualBrushConfig } from './dualBrushConfig';
 import { isBuiltinSurfaceTextureUrl } from './proceduralBrushTips';
 
+export type ToneAreaDisplay = 'off' | 'selected' | 'all';
 type ToneDotShape = NonNullable<LayerItem['toneDotShape']>;
 type ToneDensityType = NonNullable<LayerItem['toneDensityType']>;
 
@@ -243,6 +245,8 @@ export interface NativeCompositorDisplayConfig {
   matteColor: [number, number, number, number];
   softProof: NativeSoftProofConfig;
   valueCheckEnabled: boolean;
+  /** Which tones show the area they cover */
+  toneArea?: ToneAreaDisplay;
   showPixelGrid: boolean;
   showCanvasShadow: boolean;
   onionSkinFrames: NativeOnionSkinFrame[];
@@ -367,6 +371,7 @@ export interface NativeLayerNodeMeta {
   toneTextureInvert?: boolean;
   toneReflectOpacity?: boolean;
   toneWhite?: boolean;
+  tonePosterize?: TonePosterizeStep[];
   layerColorEnabled?: boolean;
   layerColor?: string;
   layerSubColor?: string;
@@ -415,6 +420,7 @@ export interface NativeLayerPropsPatch {
   toneTextureInvert?: boolean;
   toneReflectOpacity?: boolean;
   toneWhite?: boolean;
+  tonePosterize?: TonePosterizeStep[];
   layerColorEnabled?: boolean;
   layerColor?: string;
   layerSubColor?: string;
@@ -1588,6 +1594,9 @@ export async function hasNativeToneTexture(id: string): Promise<boolean> {
 
 export interface NativeToneSwatchRequest {
   dotShape: ToneDotShape;
+  /** Dots of an image turn into round holes above 50 %. */
+  densityType?: ToneDensityType;
+  posterize?: TonePosterizeStep[];
   frequency: number;
   angle: number;
   noiseSize?: number;

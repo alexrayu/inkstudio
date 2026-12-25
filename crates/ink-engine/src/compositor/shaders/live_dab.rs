@@ -594,7 +594,7 @@ struct LiveStrokeMergeUniforms {{
     expr_flags: vec4<u32>,
     // tone_flags = [tone_enabled, tone_dot_shape, tone_density_type, is_bg_eraser]
     tone_flags: vec4<u32>,
-    // tone_params = [tone_frequency, tone_angle_rad, tone_dpi, tone_density]
+    // tone_params = [cell_side_x, cell_side_y, tone_angle_rad, tone_density]
     tone_params: vec4<f32>,
     layer_color_and_mono: vec4<f32>,
     layer_sub_color: vec4<f32>,
@@ -606,6 +606,8 @@ struct LiveStrokeMergeUniforms {{
     tone_ext_flags: vec4<u32>,
     // pigment = [strength, _, _, _]
     pigment: vec4<f32>,
+    // Posterization steps, see `tone_maps::pack_posterize`
+    tone_post: mat4x4<f32>,
 }};
 
 @group(0) @binding(0) var<uniform> u: LiveStrokeMergeUniforms;
@@ -910,15 +912,13 @@ fn merge_live_premul(in: VsOut) -> vec4<f32> {{
             in.doc_coord,
             d_doc_x,
             d_doc_y,
-            u.tone_params.x,
-            u.tone_params.y,
-            u.tone_params.z,
+            u.tone_params,
             u.tone_flags.y,
-            u.tone_params.w,
             u.tone_flags.z,
             u.zoom,
             u.tone_ext,
             u.tone_ext_flags,
+            u.tone_post,
             tone_cell_map,
             tone_tex_map,
         );

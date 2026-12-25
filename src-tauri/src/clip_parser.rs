@@ -1025,6 +1025,34 @@ struct MipmapInfoRecord {
     next_index: i64,
 }
 
+/// Dot shapes in the order of the list in Clip Studio.
+const CSP_TONE_SHAPES: [ToneDotShape; 24] = [
+    ToneDotShape::Circle,
+    ToneDotShape::Square,
+    ToneDotShape::Diamond,
+    ToneDotShape::Line,
+    ToneDotShape::Cross,
+    ToneDotShape::Ellipse,
+    ToneDotShape::Noise,
+    ToneDotShape::SugarPlum,
+    ToneDotShape::Asterisk,
+    ToneDotShape::Star,
+    ToneDotShape::Carrot,
+    ToneDotShape::CherryRound,
+    ToneDotShape::CherryMid,
+    ToneDotShape::CherryThin,
+    ToneDotShape::FlowerRound,
+    ToneDotShape::FlowerMid,
+    ToneDotShape::FlowerThin,
+    ToneDotShape::CloverRound,
+    ToneDotShape::CloverThin,
+    ToneDotShape::NinjaStar,
+    ToneDotShape::Gem,
+    ToneDotShape::Heart,
+    ToneDotShape::Clubs,
+    ToneDotShape::Spades,
+];
+
 /// Tone effect of a layer: section `EffectTone` of `LayerEffectInfo`, big endian. After the name:
 /// u32 on, f64 resolution of the frequency, u32 dot shape, u32 density source (2 = fixed),
 /// u32 fixed density in percent, f64 lines per inch, 8 unknown bytes, u32 angle in degrees.
@@ -1036,10 +1064,13 @@ fn parse_csp_layer_tone(row: &SqlRow, dpi: u32) -> Option<LayerTone> {
     }
     let info = get_bytes(row, &["LayerEffectInfo"])?;
     // Sections start with u32 length and UTF-16 characters of their name
-    let mut name = vec![0, 0, 0, 10];
-    name.extend("EffectTone".encode_utf16().flat_map(u16::to_be_bytes));
-    let at = info.windows(name.len()).position(|w| w == name)? + name.len();
-    let tone = info.get(at..at + 44)?;
+    let section = |name: &str| {
+        let mut head = (name.len() as u32).to_be_bytes().to_vec();
+        head.extend(name.encode_utf16().flat_map(u16::to_be_bytes));
+        let at = info.windows(head.len()).position(|w| w == head)?;
+        info.get(at + head.len()..)
+    };
+    let tone = section("EffectTone")?.get(..44)?;
     let f64_at = |off: usize| read_u64_be(tone, off).map(f64::from_bits);
     if read_u32_be(tone, 0)? == 0 {
         return None;
@@ -1050,27 +1081,33 @@ fn parse_csp_layer_tone(row: &SqlRow, dpi: u32) -> Option<LayerTone> {
     if !(1.0..=dpi).contains(&frequency) {
         return None;
     }
-    // Numbered as in the list of Clip Studio. The other shapes are not known.
-    let dot_shape = match read_u32_be(tone, 12)? {
-        2 => ToneDotShape::Square,
-        3 => ToneDotShape::Diamond,
-        4 => ToneDotShape::Line,
-        5 => ToneDotShape::Cross,
-        _ => ToneDotShape::Circle,
+    // Numbered as in the list of Clip Studio, from 1. Checked against its exports: 1, 2 and 4.
+    let shape = read_u32_be(tone, 12)? as usize;
+    let dot_shape = CSP_TONE_SHAPES.get(shape.wrapping_sub(1)).copied().unwrap_or_default();
+    // The turn after which the shape looks the same
+    let turn = match shape {
+        6..=7 | 4 => 180,
+        8..=24 => 360,
+        _ => 90,
     };
-    // All shapes but lines look the same after a quarter turn
-    let turn = if dot_shape == ToneDotShape::Line { 180 } else { 90 };
+    let density_source = read_u32_be(tone, 16)?;
     Some(LayerTone {
         frequency: frequency as f32,
         angle: (read_u32_be(tone, 40)? % turn) as f32,
         dot_shape,
-        density: match read_u32_be(tone, 16)? {
+        density: match density_source {
             2 => Some(read_u32_be(tone, 20)?.clamp(1, 100) as f32),
             _ => None,
         },
-        // Unless the layer expresses black only. Color layers keep an unused setting.
-        white: !matches!(get_opt_i64(row, &["LayerColorTypeIndex"]), Some(1 | 2))
-            || get_i64(row, &["LayerColorTypeWhiteChecked"], 1) != 0,
+        // Unless the tone follows the brightness (1) or the layer expresses black only.
+        // Color layers keep an unused setting.
+        white: density_source != 1
+            && (!matches!(get_opt_i64(row, &["LayerColorTypeIndex"]), Some(1 | 2))
+                || get_i64(row, &["LayerColorTypeWhiteChecked"], 1) != 0),
+        // After the name: u32 size of the section, u32 on
+        reflect_opacity: section("EffectApplyOpacity")
+            .and_then(|s| read_u32_be(s, 4))
+            .is_none_or(|on| on != 0),
     })
 }
 
@@ -7746,6 +7783,7 @@ pub(crate) mod tests {
             dot_shape,
             density,
             white: true,
+            reflect_opacity: true,
         };
         let image = build_tone_effect(1, 600.0, 1, 0, 85.0, 45);
         assert_eq!(tone_of(1, image.clone(), 600), Some(tone(85.0, 45.0, ToneDotShape::Circle, None)));
@@ -7767,6 +7805,26 @@ pub(crate) mod tests {
             tone_of(1, build_tone_effect(1, 600.0, shape, 0, 60.0, degrees), 600).unwrap().angle
         };
         assert_eq!((angle(1, 135), angle(4, 135)), (45.0, 135.0));
+        // Hearts have an upside, and unknown shapes are drawn as circles
+        assert_eq!((angle(22, 270), angle(6, 270)), (270.0, 90.0));
+        let shape = |n| tone_of(1, build_tone_effect(1, 600.0, n, 0, 60.0, 0), 600).unwrap().dot_shape;
+        assert_eq!([shape(3), shape(7), shape(21), shape(22), shape(24)], [
+            ToneDotShape::Diamond,
+            ToneDotShape::Noise,
+            ToneDotShape::Gem,
+            ToneDotShape::Heart,
+            ToneDotShape::Spades,
+        ]);
+        assert_eq!([shape(0), shape(25), shape(u32::MAX)], [ToneDotShape::Circle; 3]);
+        // Only the brightness: the layers below show between the dots
+        assert!(!tone_of(1, build_tone_effect(1, 600.0, 1, 1, 60.0, 0), 600).unwrap().white);
+        for (on, expected) in [(1u32, true), (0, false)] {
+            let mut info = image.clone();
+            info.extend(18u32.to_be_bytes());
+            info.extend("EffectApplyOpacity".encode_utf16().flat_map(u16::to_be_bytes));
+            info.extend([8, on].map(u32::to_be_bytes).concat());
+            assert_eq!(tone_of(1, info, 600).unwrap().reflect_opacity, expected);
+        }
         // Six lines at 36 dpi are six pixels, like twelve at the 72 dpi of the renderer
         let coarse = build_tone_effect(1, 36.0, 1, 0, 6.0, 45);
         assert_eq!(tone_of(1, coarse, 36).unwrap().frequency, 12.0);
