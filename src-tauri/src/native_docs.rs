@@ -6,10 +6,12 @@
 //! layer/mask thumbnails.
 
 use crate::clip_parser;
+use crate::clip_writer;
 use crate::doc_wire::ParsedDocumentAssembled;
 use crate::native_engine;
 use crate::psd_parser;
 use crate::recovery;
+use crate::save_dialog::write_file_atomic_as;
 use crate::scratch_disk;
 use crate::timelapse;
 use ink_engine::document::{
@@ -32,8 +34,25 @@ use parking_lot::RwLock;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use sha2::{Digest, Sha256};
 use std::sync::{Arc, LazyLock, Mutex};
 use tauri::Emitter;
+
+/// The `.clip` file an open document was read from. Saving compares the document with that file, so
+/// a file changed by another program in the meantime must not be written.
+#[derive(Clone, Copy)]
+struct ClipSource {
+    hash: [u8; 32],
+    /// The file as it was opened has been put aside.
+    backed_up: bool,
+}
+
+static CLIP_SOURCES: LazyLock<Mutex<HashMap<String, ClipSource>>> = LazyLock::new(Default::default);
+
+fn remember_clip_source(doc_id: &str, bytes: &[u8], backed_up: bool) {
+    let source = ClipSource { hash: Sha256::digest(bytes).into(), backed_up };
+    CLIP_SOURCES.lock().unwrap().insert(doc_id.to_string(), source);
+}
 
 /// In-process [`ScratchBackend`] wired directly into `src-tauri/src/scratch_disk.rs`
 /// with zero Tauri IPC overhead.
@@ -158,6 +177,13 @@ pub struct SaveNativeInkResult {
     pub preview_data_url: Option<String>,
     pub tile_count: usize,
     pub mask_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveNativeClipResult {
+    pub bytes_written: usize,
+    pub preview_data_url: Option<String>,
 }
 
 /// Exact tiles a LOCAL layer operation changed, for collaborators (`None` outside collab
@@ -658,6 +684,9 @@ pub fn open_document_from_bytes(
         let _ = mgr.enforce_memory_budget();
         meta
     };
+    if lower.ends_with(".clip") {
+        remember_clip_source(&meta.id, bytes, false);
+    }
     native_engine::sync_active_document();
 
     Ok(OpenNativeDocumentResult {
@@ -727,6 +756,58 @@ pub fn save_document_ink_streaming(
     })
 }
 
+/// Writes the drawing of a document back into the `.clip` file it was opened from.
+///
+/// `<name>.clip.bak` keeps the file as it was before the app wrote it for the first time, and
+/// `<name>.clip.last.bak` as it was when it was opened this time.
+pub fn save_document_clip(
+    doc_id: &str,
+    target: &std::path::Path,
+) -> Result<SaveNativeClipResult, String> {
+    native_engine::barrier_flush_active_stroke(true);
+    let (mut snapshot, scratch) = {
+        let docs = documents_handle();
+        let mgr = docs.read();
+        let doc = mgr
+            .get_document(doc_id)
+            .ok_or_else(|| format!("Document not found: {doc_id}"))?;
+        (doc.clone_cow_snapshot_for_tool(), Arc::clone(mgr.scratch_backend()))
+    };
+    let source = CLIP_SOURCES.lock().unwrap().get(doc_id).copied();
+    let read_target = || {
+        let file = std::fs::read(target).map_err(|e| format!("Failed to read the original file: {e}"))?;
+        if source.is_some_and(|s| s.hash == <[u8; 32]>::from(Sha256::digest(&file))) {
+            return Ok(file);
+        }
+        Err("The file on disk is not the one that was opened. It may have been changed by another program.".to_string())
+    };
+    let file = read_target()?;
+    let (saved, preview) = crate::system_perf::run_on_worker_pool(|| {
+        snapshot.settle_snapshot_for_saving(Some(scratch.as_ref()))?;
+        clip_writer::save_into_clip(&file, &snapshot, Some(scratch.as_ref()))
+    })?;
+    if saved != file {
+        if source.is_some_and(|s| !s.backed_up) {
+            let beside = |suffix: &str| {
+                let mut path = target.as_os_str().to_owned();
+                path.push(suffix);
+                std::path::PathBuf::from(path)
+            };
+            let first = beside(".bak");
+            if std::fs::symlink_metadata(&first).is_err() {
+                write_file_atomic_as(&first, &file, target)?;
+            } else if !std::fs::read(&first).is_ok_and(|kept| kept == file) {
+                write_file_atomic_as(&beside(".last.bak"), &file, target)?;
+            }
+        }
+        // Large files take a while: another program may have saved in the meantime
+        read_target()?;
+        write_file_atomic_as(target, &saved, target)?;
+        remember_clip_source(doc_id, &saved, true);
+    }
+    Ok(SaveNativeClipResult { bytes_written: saved.len(), preview_data_url: preview.map(|p| png_bytes_to_data_url(&p)) })
+}
+
 pub fn switch_document(doc_id: &str) -> Result<DocumentMetaSnapshot, String> {
     native_engine::barrier_flush_active_stroke(true);
     let docs = documents_handle();
@@ -745,6 +826,7 @@ pub fn close_document(doc_id: &str) -> bool {
         let mut mgr = docs.write();
         mgr.close_document(doc_id)
     };
+    CLIP_SOURCES.lock().unwrap().remove(doc_id);
     native_engine::invalidate_document(doc_id.to_string());
     native_engine::sync_active_document();
     removed
@@ -2466,6 +2548,94 @@ mod tests {
         }
         close_document(id);
         std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn a_clip_file_is_saved_in_place_with_one_backup_and_never_over_foreign_changes() {
+        let dir = std::env::temp_dir().join(format!("ink-clip-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (path, backup) = (dir.join("page.clip"), dir.join("page.clip.bak"));
+        let original = crate::clip_writer::tests::sample();
+        std::fs::write(&path, &original).unwrap();
+        #[cfg(unix)]
+        let private = {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+            |file: &std::path::Path| std::fs::metadata(file).unwrap().permissions().mode() & 0o777 == 0o600
+        };
+        #[cfg(not(unix))]
+        let private = |_: &std::path::Path| true;
+        let id = "clip-save-test";
+        open_document_from_bytes(id.into(), "page.clip".into(), &original).unwrap();
+        let draw = |x: i32| {
+            let docs = documents_handle();
+            let mut mgr = docs.write();
+            let layers = &mut mgr.get_document_mut(id).unwrap().layers;
+            let layer = layers.iter_mut().find(|l| l.meta.name == "L2").unwrap();
+            let rect = RectI32::new(x, 300, 10, 10);
+            layer.grid.write_rgba8_rect(&[9, 9, 9, 255].repeat(100), rect, 128, None).unwrap();
+        };
+
+        // Nothing drawn: neither the file nor a backup is written
+        save_document_clip(id, &path).unwrap();
+        assert!(!backup.exists());
+
+        draw(300);
+        save_document_clip(id, &path).unwrap();
+        let first = std::fs::read(&path).unwrap();
+        assert!(first != original && std::fs::read(&backup).unwrap() == original);
+        draw(400);
+        save_document_clip(id, &path).unwrap();
+        let second = std::fs::read(&path).unwrap();
+        assert!(second != first && std::fs::read(&backup).unwrap() == original);
+
+        // Another program saved the file in between
+        draw(450);
+        std::fs::write(&path, &first).unwrap();
+        assert!(save_document_clip(id, &path).unwrap_err().contains("changed by another program"));
+        assert!(std::fs::read(&path).unwrap() == first);
+
+        // Art that is lifted with a selection is saved where it floats
+        std::fs::write(&path, &second).unwrap();
+        {
+            use ink_engine::selection::ops::{lift_floating_selection, move_floating_selection};
+            let docs = documents_handle();
+            let mut mgr = docs.write();
+            let doc = mgr.get_document_mut(id).unwrap();
+            let layer_id = doc.layers.iter().find(|l| l.meta.name == "L2").unwrap().meta.id.clone();
+            let mut selection = ink_engine::selection::SparseSelectionMask::new_all(512, 512);
+            let area = RectI32::new(450, 300, 10, 10);
+            selection.combine_rect(area, &[255; 100], ink_engine::selection::SelectionCombineMode::Replace);
+            doc.selection = Some(selection);
+            lift_floating_selection(doc, &layer_id, None).unwrap();
+            let fl = doc.selection.as_ref().unwrap().floating.as_ref().unwrap();
+            let (x, y) = (fl.x + 20, fl.y + 40);
+            move_floating_selection(doc, x, y);
+        }
+        save_document_clip(id, &path).unwrap();
+        let reopened = crate::clip_writer::open_original(&std::fs::read(&path).unwrap()).unwrap();
+        let layer = reopened.layers.iter().find(|l| l.meta.name == "L2").unwrap();
+        let ink = |x, y| layer.grid.get_pixel_rgba8(x, y, None);
+        assert_eq!((ink(455, 305)[3], ink(475, 345)), (0, [9, 9, 9, 255]));
+        assert!(documents_handle().read().get_document(id).unwrap().selection.as_ref().unwrap().floating.is_some());
+        let third = std::fs::read(&path).unwrap();
+        let last = dir.join("page.clip.last.bak");
+        assert!(third != second && !last.exists());
+        close_document(id);
+
+        // Opened again: the work done since the first backup is kept as well
+        open_document_from_bytes(id.into(), "page.clip".into(), &third).unwrap();
+        draw(120);
+        save_document_clip(id, &path).unwrap();
+        draw(140);
+        save_document_clip(id, &path).unwrap();
+        assert!(std::fs::read(&last).unwrap() == third);
+        assert!(std::fs::read(&backup).unwrap() == original);
+        assert!(private(&path) && private(&backup) && private(&last));
+
+        close_document(id);
+        assert!(!CLIP_SOURCES.lock().unwrap().contains_key(id));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

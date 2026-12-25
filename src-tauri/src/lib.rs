@@ -1,3 +1,4 @@
+mod clip_writer;
 pub mod clip_parser;
 mod csp_import;
 mod dcomp_host;
@@ -542,11 +543,19 @@ async fn validate_write_path(
     raw_path: &str,
     allowed_dirs: &[PathBuf],
 ) -> Result<PathBuf, String> {
+    validate_write_path_with(raw_path, allowed_dirs, DIRECT_SAVE_ALLOWED_EXTS)
+}
+
+fn validate_write_path_with(
+    raw_path: &str,
+    allowed_dirs: &[PathBuf],
+    extensions: &[&str],
+) -> Result<PathBuf, String> {
     if raw_path.is_empty() || raw_path.contains('\0') {
         return Err("Invalid file path".to_string());
     }
     let p = Path::new(raw_path);
-    let resolved = resolve_canonical_target_path(p, DIRECT_SAVE_ALLOWED_EXTS)?;
+    let resolved = resolve_canonical_target_path(p, extensions)?;
 
     let in_write_allowlist = AUTHORIZED_WRITE_PATHS
         .read()
@@ -2142,6 +2151,20 @@ async fn native_engine_save_ink(
         tile_count: streamed.tile_count,
         mask_count: streamed.mask_count,
     })
+}
+
+/// Saves into the `.clip` file the document was opened from.
+#[tauri::command]
+async fn native_engine_save_clip(
+    app: tauri::AppHandle,
+    doc_id: String,
+    path: String,
+) -> Result<native_docs::SaveNativeClipResult, String> {
+    // Only this command may write `.clip` files: it keeps what the app does not know
+    let target = validate_write_path_with(&path, &get_allowed_base_dirs(&app), &["clip"])?;
+    tokio::task::spawn_blocking(move || native_docs::save_document_clip(&doc_id, &target))
+        .await
+        .map_err(|e| format!("Clip Studio Paint save worker failed: {e}"))?
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -3914,6 +3937,7 @@ pub fn run() {
             native_engine_open_file,
             native_engine_open_file_bytes,
             native_engine_save_ink,
+            native_engine_save_clip,
             native_engine_save_ink_incremental,
             native_prepare_incremental_save_path,
             native_engine_save_ink_with_dialog,
