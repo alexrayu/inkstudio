@@ -76,6 +76,7 @@ import {
   isBackgroundLayerId,
   useLayerManager,
 } from './hooks/useLayerManager';
+import { useTextLayerFonts } from './hooks/usePrivateFonts';
 import { useToneTextureAutoRegistration } from './services/toneTextureLibrary';
 import {
   computeMoveLayerStep,
@@ -241,6 +242,7 @@ export function App() {
     pushHistoryStepRef,
   });
   useToneTextureAutoRegistration(layerMgr.layers);
+  useTextLayerFonts(layerMgr.layers);
 
   const activeDoc = documents.find((d) => d.id === activeDocumentId);
   const activeAnimationTimeline =

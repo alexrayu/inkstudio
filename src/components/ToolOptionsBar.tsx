@@ -74,8 +74,8 @@ import { buildPenPressureTogglePatch, hasCustomPenPressure } from '../utils/pres
 import { PenPressurePanel } from './PenPressurePanel';
 import { notifyOccludersDirty } from './focus/focusHudUtils';
 import { activateQuickBrush, resolveQuickBrush } from '../utils/quickBrushUtils';
-import { getTextFontOptions, queryInstalledSystemFonts } from '../utils/textSettings';
 import { Gizmo3DMode, Shading3DMode, Tool3DMode } from '../utils/tool3DRules';
+import { FontFamilySelect } from './FontFamilySelect';
 import {
   store3DActions,
   toolStoreActions,
@@ -1244,36 +1244,15 @@ TransformOptionsSegment.displayName = 'TransformOptionsSegment';
 const TextOptionsSegment: React.FC = React.memo(() => {
   const { t } = useI18n();
   const ts = useToolStore((s) => s.textSettings);
-  const [systemFonts, setSystemFonts] = useState<string[]>([]);
-  const fontOptions = useMemo(
-    () => getTextFontOptions(ts.fontFamily, systemFonts),
-    [ts.fontFamily, systemFonts]
-  );
-
-  const handleLoadSystemFonts = useCallback(() => {
-    if (systemFonts.length > 0) return;
-    void queryInstalledSystemFonts().then((fonts) => {
-      if (fonts.length > 0) setSystemFonts(fonts);
-    });
-  }, [systemFonts.length]);
 
   return (
     <>
       <ToolLabelBadge icon={<Type className="w-3 h-3" />} label={t('Text')} />
-      <select
-        aria-label={t('Font Family')}
+      <FontFamilySelect
         value={ts.fontFamily}
-        onFocus={handleLoadSystemFonts}
-        onChange={(e) => toolStoreActions.updateTextSettings({ fontFamily: e.target.value })}
+        onChange={(fontFamily) => toolStoreActions.updateTextSettings({ fontFamily })}
         className={`${compactSelectClass} max-w-[144px]`}
-        style={{ fontFamily: ts.fontFamily }}
-      >
-        {fontOptions.map((f) => (
-          <option key={f.value} value={f.value} style={{ fontFamily: f.value }}>
-            {f.label}
-          </option>
-        ))}
-      </select>
+      />
 
       <div className="w-[100px] shrink-0">
         <ScrubSlider

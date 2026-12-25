@@ -17,6 +17,7 @@ mod native_docs;
 mod native_engine;
 mod native_tools;
 mod os_hotkeys;
+mod private_fonts;
 mod project;
 mod prores;
 mod psd_parser;
@@ -2994,6 +2995,67 @@ async fn list_system_fonts() -> Result<Vec<String>, String> {
         .map_err(|e| format!("Failed to list system fonts: {}", e))
 }
 
+/// Runs `work` with the folder of the fonts that the user added to the app.
+async fn with_private_fonts<T: Send + 'static>(
+    app: tauri::AppHandle,
+    work: impl FnOnce(&Path) -> T + Send + 'static,
+) -> Result<T, String> {
+    let dir = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| format!("No folder for fonts: {e}"))?
+        .join("fonts");
+    tokio::task::spawn_blocking(move || work(&dir))
+        .await
+        .map_err(|e| format!("Font worker failed: {e}"))
+}
+
+#[tauri::command]
+async fn private_fonts_list(app: tauri::AppHandle) -> Result<Vec<private_fonts::PrivateFont>, String> {
+    with_private_fonts(app, |dir| private_fonts::list(dir, system_fonts::list_system_font_families)).await
+}
+
+/// Adds the font file in the request body.
+#[tauri::command]
+async fn private_fonts_add(
+    app: tauri::AppHandle,
+    request: tauri::ipc::Request<'_>,
+) -> Result<private_fonts::AddResult, String> {
+    let data = raw_body(&request)?.to_vec();
+    with_private_fonts(app, move |dir| {
+        private_fonts::add(dir, &data, system_fonts::list_system_font_families).into()
+    })
+    .await
+}
+
+/// Adds a font file that is on this computer, such as one of another program.
+#[tauri::command]
+async fn private_fonts_add_path(
+    app: tauri::AppHandle,
+    path: PathBuf,
+) -> Result<private_fonts::AddResult, String> {
+    with_private_fonts(app, move |dir| {
+        private_fonts::add_path(dir, &path, system_fonts::list_system_font_families).into()
+    })
+    .await
+}
+
+#[tauri::command]
+async fn private_fonts_read(
+    app: tauri::AppHandle,
+    id: String,
+    index: usize,
+) -> Result<tauri::ipc::Response, String> {
+    with_private_fonts(app, move |dir| private_fonts::read(dir, &id, index))
+        .await?
+        .map(tauri::ipc::Response::new)
+}
+
+#[tauri::command]
+async fn private_fonts_remove(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    with_private_fonts(app, move |dir| private_fonts::remove(dir, &id)).await?
+}
+
 #[tauri::command]
 async fn get_scratch_disk_usage() -> Result<system_perf::ScratchDiskUsageReport, String> {
     tokio::task::spawn_blocking(system_perf::collect_scratch_disk_usage)
@@ -3843,6 +3905,11 @@ pub fn run() {
             os_hotkeys_stop,
             get_system_hardware_info,
             list_system_fonts,
+            private_fonts_list,
+            private_fonts_add,
+            private_fonts_add_path,
+            private_fonts_read,
+            private_fonts_remove,
             get_scratch_disk_usage,
             apply_performance_config,
             purge_unused_scratch_files,

@@ -29,6 +29,7 @@ import {
   AnimationExportFormat,
 } from '../types/editor';
 import {
+  interactiveToolBridge,
   selectLayerMotion,
   useAnimationCameraStore,
   useDocumentStore,
@@ -159,11 +160,12 @@ const MOTION_BLUR_LABELS: Array<[MotionBlurStrength, string]> = [
 const NO_AUDIO: readonly AnimationAudioClip[] = [];
 const NO_LAYERS: ReadonlySet<string> = new Set();
 
-/** Whether a key belongs to a text field or a dialog rather than to the selected track */
+/** Whether a key belongs to a text field, a text that opens or a dialog rather than to the selected track */
 function isKeyTaken(e: KeyboardEvent): boolean {
   const target = e.target as HTMLElement | null;
   return Boolean(
     isImeComposing(e) ||
+      interactiveToolBridge.cancelTextOpening ||
       (target instanceof HTMLInputElement && target.type !== 'range') ||
       target instanceof HTMLTextAreaElement ||
       target?.isContentEditable ||

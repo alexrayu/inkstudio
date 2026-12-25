@@ -175,6 +175,7 @@ export interface UiStoreState {
   isSearchCommandsOpen: boolean;
   isAppearanceStudioOpen: boolean;
   isAboutModalOpen: boolean;
+  isFontsModalOpen: boolean;
   isToneModalOpen: boolean;
   isTimelapseExportModalOpen: boolean;
   isBrushStudioModalOpen: boolean;
@@ -251,6 +252,7 @@ const createInitialUiState = (): UiStoreState => {
     isSearchCommandsOpen: false,
     isAppearanceStudioOpen: false,
     isAboutModalOpen: false,
+    isFontsModalOpen: false,
     isToneModalOpen: false,
     isTimelapseExportModalOpen: false,
     isBrushStudioModalOpen: false,
@@ -606,6 +608,10 @@ export const uiStoreActions = {
     useUiStore.setState({ isAboutModalOpen: open });
   },
 
+  setFontsModalOpen(open: boolean): void {
+    useUiStore.setState({ isFontsModalOpen: open });
+  },
+
   setToneModalOpen(open: boolean): void {
     useUiStore.setState({ isToneModalOpen: open });
   },
@@ -805,6 +811,7 @@ export function selectIsAnyModalOpen(
     state.isSettingsModalOpen ||
     state.isSearchCommandsOpen ||
     state.isAboutModalOpen ||
+    state.isFontsModalOpen ||
     state.isToneModalOpen ||
     state.isTimelapseExportModalOpen ||
     state.isRecoveryModalOpen ||

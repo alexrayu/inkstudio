@@ -24,8 +24,8 @@ import {
   runSerializedNativeCollabOp,
   syncNativeLayers,
 } from '../../utils/nativeEngineBridge';
-import { syncVectorObjectLayerToGrid } from '../../utils/vectorLayerRenderer';
 import { toNativeVectorStrokes } from '../drawing/useVectorDrawing';
+import { drawText } from './drawText';
 import { computeBatchDeleteLayers, isBackgroundLayerId } from './layerTreeOps';
 import { LayerManagerContext } from './types';
 
@@ -82,7 +82,7 @@ export function useLayerCollabSync(
         void runSerializedNativeCollabOp(async () => {
           await addNativeLayer(docId, hydrated, insertIndex, false);
           if (hydrated.type === 'text' && hydrated.textData) {
-            syncVectorObjectLayerToGrid(hydrated, dims, docId);
+            drawText(ctx, hydrated, dims, docId);
           } else if (hydrated.type === 'vector' && hydrated.vectorStrokes?.length) {
             await nativeRasterizeVectorLayer(
               hydrated.id,
@@ -188,7 +188,7 @@ export function useLayerCollabSync(
         void runSerializedNativeCollabOp(() => syncNativeLayers(docId, next, activeId))
           .then(() => {
             if (needsTextRender) {
-              syncVectorObjectLayerToGrid(needsTextRender, dims, docId);
+              drawText(ctx, needsTextRender, dims, docId);
               updateLayerThumbnail?.(layerId, true);
             } else if (needsVectorRender) {
               const vr = needsVectorRender as LayerItem;
@@ -255,7 +255,7 @@ export function useLayerCollabSync(
         void runSerializedNativeCollabOp(() => syncNativeLayers(docId, next, nextActiveId))
           .then(() => {
             for (const layer of toRenderText) {
-              syncVectorObjectLayerToGrid(layer, dims, docId);
+              drawText(ctx, layer, dims, docId);
               updateLayerThumbnail?.(layer.id, true);
             }
             for (const layer of toRenderVector) {
@@ -412,7 +412,7 @@ export function useLayerCollabSync(
         await syncNativeLayers(docId, hydratedLayers, resolvedActive);
         for (const layer of hydratedLayers) {
           if (layer.type === 'text' && layer.textData) {
-            syncVectorObjectLayerToGrid(layer, dims, docId);
+            drawText(ctx, layer, dims, docId);
           } else if (layer.type === 'vector' && layer.vectorStrokes?.length) {
             await nativeRasterizeVectorLayer(
               layer.id,

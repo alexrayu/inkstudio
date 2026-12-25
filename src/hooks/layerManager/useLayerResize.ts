@@ -16,8 +16,9 @@ import {
   resizeNativeCanvas,
   syncNativeLayers,
 } from '../../utils/nativeEngineBridge';
-import { syncVectorObjectLayerToGrid } from '../../utils/vectorLayerRenderer';
+import { isFontFamilyMissing } from '../../utils/textSettings';
 import { toNativeVectorStrokes } from '../drawing/useVectorDrawing';
+import { drawText } from './drawText';
 import { createLayerTreeSnapshotDelta } from './layerTreeOps';
 import { LayerManagerContext } from './types';
 
@@ -353,7 +354,10 @@ export function useLayerResize(ctx: LayerManagerContext) {
             await syncNativeLayers(docId, nextLayers, curActiveLayerId);
             for (const layer of nextLayers) {
               if (layer.type === 'text' && layer.textData) {
-                await syncVectorObjectLayerToGrid(layer, newDims, docId);
+                // The engine has moved the pixels: they still show a font that is not here
+                if (!isFontFamilyMissing(layer.textData.fontFamily)) {
+                  await drawText(ctx, layer, newDims, docId);
+                }
               } else if (layer.type === 'vector' && layer.vectorStrokes && layer.vectorStrokes.length > 0) {
                 await nativeRasterizeVectorLayer(
                   layer.id,
