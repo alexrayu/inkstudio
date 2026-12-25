@@ -1091,6 +1091,8 @@ export interface FrameSettings {
   gutterHorizontalMm?: number;
 }
 
+export type SelectionCombineMode = 'replace' | 'add' | 'subtract' | 'intersect';
+
 export interface WandSettings {
   tolerance: number; // 0 - 255
   contiguous: boolean;

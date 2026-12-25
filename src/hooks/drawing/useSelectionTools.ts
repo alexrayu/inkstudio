@@ -56,6 +56,7 @@ import {
   type NativeWandReferMode,
 } from '../../utils/nativeEngineBridge';
 import { documentStoreActions, toolStoreActions, useDocumentStore, useToolStore } from '../../stores';
+import { resolveSelectionCombineMode } from '../../utils/toolParams';
 import { multiplayerService } from '../../services/multiplayerService';
 import { t } from '../../i18n';
 import { meshWarpNeedsGpuMessage } from '../../utils/nativeGpuApi';
@@ -305,12 +306,11 @@ function normalizeTransformMode(mode: unknown): TransformMode {
     : 'affine';
 }
 
-function getCombineMode(e?: React.PointerEvent<HTMLElement>): NativeSelectionCombineMode {
-  if (!e) return 'replace';
-  if (e.shiftKey && e.altKey) return 'intersect';
-  if (e.shiftKey) return 'add';
-  if (e.altKey) return 'subtract';
-  return 'replace';
+function getCombineMode(
+  baseMode: NativeSelectionCombineMode,
+  e?: React.PointerEvent<HTMLElement>
+): NativeSelectionCombineMode {
+  return resolveSelectionCombineMode(baseMode, e);
 }
 
 /** A transform copies the pixels, so a text on its way to Rust has to be there first. */
@@ -911,7 +911,7 @@ export function useSelectionTools({
 
   const handleSelectionPointerDown = useCallback(
     (e: React.PointerEvent<HTMLElement>, pt: { x: number; y: number }): boolean => {
-      const { tool, wandSettings } = useToolStore.getState();
+      const { tool, wandSettings, selectionMode } = useToolStore.getState();
       if (
         tool !== 'select-rect' &&
         tool !== 'select-lasso' &&
@@ -928,7 +928,7 @@ export function useSelectionTools({
       }
 
       e.preventDefault();
-      const combineMode = getCombineMode(e);
+      const combineMode = getCombineMode(selectionMode, e);
       const docId = documentStore.getActiveDocumentId();
 
       // Drag inside existing selection (with no modifier keys) lifts floating selection on GPU

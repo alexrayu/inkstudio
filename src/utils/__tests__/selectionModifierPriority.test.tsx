@@ -97,6 +97,7 @@ import {
 } from '../../components/canvasArea/types';
 import { useNativeEngineViewport } from '../../hooks/useNativeEngineViewport';
 import { toolStoreActions, uiStoreActions, useToolStore, useUiStore } from '../../stores';
+import { resolveSelectionCombineMode } from '../toolParams';
 import { DEFAULT_APP_SETTINGS, DEFAULT_MODIFIER_KEY_SETTINGS } from '../../types/settings';
 import type { BrushSettings, CanvasDimensions, LayerItem, ToolType } from '../../types/editor';
 
@@ -912,5 +913,121 @@ describe('Selection Tool Modifier Priority over Global Modifier Keys', () => {
         }),
       })
     );
+  });
+
+  it('resolves UI Selection Mode as base mode with Shift/Alt/Shift+Alt temporary overrides and updates CanvasArea cursor live', async () => {
+    // 1. Pure resolver matrix: no modifier uses baseMode; Shift/Alt/Shift+Alt always override
+    for (const base of ['replace', 'add', 'subtract', 'intersect'] as const) {
+      expect(resolveSelectionCombineMode(base)).toBe(base);
+      expect(resolveSelectionCombineMode(base, { shiftKey: false, altKey: false })).toBe(base);
+      expect(resolveSelectionCombineMode(base, { shiftKey: true, altKey: false })).toBe('add');
+      expect(resolveSelectionCombineMode(base, { shiftKey: false, altKey: true })).toBe('subtract');
+      expect(resolveSelectionCombineMode(base, { shiftKey: true, altKey: true })).toBe('intersect');
+    }
+
+    // 2. CanvasArea cursor reflects UI Selection Mode without modifiers and overrides while held
+    function CursorHost({
+      tool,
+      isShiftDown,
+      isAltDown,
+    }: {
+      tool: ToolType;
+      isShiftDown: boolean;
+      isAltDown: boolean;
+    }) {
+      const viewportRef = useRef<HTMLDivElement | null>(null);
+      const interactionRef = useRef<HTMLDivElement | null>(null);
+      return (
+        <CanvasArea
+          viewportRef={viewportRef}
+          interactionRef={interactionRef}
+          dimensions={DIMS}
+          brushSettings={DEFAULT_BRUSH}
+          onUpdateBrushSettings={() => {}}
+          zoom={1}
+          pan={{ x: 0, y: 0 }}
+          rotation={0}
+          isSpaceDown={false}
+          isShiftDown={isShiftDown}
+          isCtrlDown={false}
+          isAltDown={isAltDown}
+          heldModifierAction="none"
+          isRotateModifier={false}
+          isPanning={false}
+          isRotating={false}
+          onStartPan={() => {}}
+          onStartRotate={() => {}}
+          onSampleColor={() => {}}
+          isHovering={true}
+          cursorPos={{ x: 100, y: 100 }}
+          onPointerDown={() => {}}
+          onPointerMove={() => {}}
+          onPointerUp={() => {}}
+          onPointerEnter={() => {}}
+          onPointerLeave={() => {}}
+          layers={[BASE_LAYER]}
+          activeLayerId={BASE_LAYER.id}
+          getEffectiveOpacity={() => 1}
+          isLayerEffectivelyVisible={() => true}
+          tool={tool}
+          hasOpenDocument={true}
+        />
+      );
+    }
+
+    try {
+      root = createRoot(dom.container);
+      await act(async () => {
+        toolStoreActions.setSelectionMode('add');
+        root!.render(<CursorHost tool="select-rect" isShiftDown={false} isAltDown={false} />);
+        await Promise.resolve();
+      });
+      const surface = findNode(
+        dom.container,
+        (n) => n.tagName === 'MAIN' && n.className.includes('bg-ui-canvas-matte')
+      );
+      expect(surface).not.toBeNull();
+      expect(surface.style.cursor).toBe(SELECTION_COMBINE_CURSORS['select-rect'].add);
+
+      // Alt temporarily overrides Add -> Subtract
+      await act(async () => {
+        root!.render(<CursorHost tool="select-rect" isShiftDown={false} isAltDown={true} />);
+        await Promise.resolve();
+      });
+      expect(surface.style.cursor).toBe(SELECTION_COMBINE_CURSORS['select-rect'].subtract);
+
+      // Releasing Alt returns to Add
+      await act(async () => {
+        root!.render(<CursorHost tool="select-rect" isShiftDown={false} isAltDown={false} />);
+        await Promise.resolve();
+      });
+      expect(surface.style.cursor).toBe(SELECTION_COMBINE_CURSORS['select-rect'].add);
+
+      // Switching UI Selection Mode to Intersect updates cursor immediately for Lasso & Wand too
+      await act(async () => {
+        toolStoreActions.setSelectionMode('intersect');
+        root!.render(<CursorHost tool="select-lasso" isShiftDown={false} isAltDown={false} />);
+        await Promise.resolve();
+      });
+      expect(surface.style.cursor).toBe(SELECTION_COMBINE_CURSORS['select-lasso'].intersect);
+
+      await act(async () => {
+        root!.render(<CursorHost tool="select-wand" isShiftDown={false} isAltDown={false} />);
+        await Promise.resolve();
+      });
+      expect(surface.style.cursor).toBe(SELECTION_COMBINE_CURSORS['select-wand'].intersect);
+
+      // Shift temporarily overrides Intersect -> Add
+      await act(async () => {
+        root!.render(<CursorHost tool="select-wand" isShiftDown={true} isAltDown={false} />);
+        await Promise.resolve();
+      });
+      expect(surface.style.cursor).toBe(SELECTION_COMBINE_CURSORS['select-wand'].add);
+    } finally {
+      await act(async () => {
+        toolStoreActions.setSelectionMode('replace');
+        await Promise.resolve();
+      });
+    }
   });
 });

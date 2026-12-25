@@ -90,6 +90,7 @@ import {
   workspaceStoreActions,
 } from '../stores';
 import { isOpenShape } from '../utils/shapeEngine';
+import { isSelectionCombineTool } from '../utils/shortcutManager';
 import {
   FILL_METHOD_LABELS,
   LIQUIFY_MODE_OPTIONS,
@@ -102,6 +103,7 @@ import {
 } from '../utils/toolParams';
 import { ScrubSlider } from './ui';
 import { BRUSH_COMBINE_OPTIONS } from './brushCombineOptions';
+import { SelectionModeControl } from './SelectionModeControl';
 import { TATE_CHU_YOKO_HINT } from './TateChuYokoControl';
 import { isImeComposing, useI18n } from '../i18n';
 import { EYEDROPPER_AREA_OPTIONS, useEyedropperOptions } from '../hooks/useEyedropperOptions';
@@ -906,6 +908,7 @@ const SelectionOptionsSegment: React.FC<{
     onFeatherSelection,
   }) => {
     const { t, tc } = useI18n();
+    const selectionMode = useToolStore((s) => s.selectionMode);
     const wandSettings = useToolStore((s) => s.wandSettings);
     const brushSize = useToolStore((s) => s.brushSettings.size);
 
@@ -936,6 +939,18 @@ const SelectionOptionsSegment: React.FC<{
             </button>
           ))}
         </div>
+
+        {isSelectionCombineTool(tool) && (
+          <>
+            <BarDivider />
+            <SelectionModeControl
+              value={selectionMode}
+              onChange={toolStoreActions.setSelectionMode}
+              className="border border-ui-subtle shrink-0"
+              testIdPrefix="tool-options-selection-mode"
+            />
+          </>
+        )}
 
         {tool === 'select-wand' && (
           <>

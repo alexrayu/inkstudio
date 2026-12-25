@@ -105,7 +105,9 @@ import {
 } from '../stores';
 import { PigmentBlendControl } from './PigmentBlendControl';
 import { PenPressurePanel } from './PenPressurePanel';
+import { SelectionModeControl } from './SelectionModeControl';
 import { TATE_CHU_YOKO_HINT, TateChuYokoControl } from './TateChuYokoControl';
+import { isSelectionCombineTool } from '../utils/shortcutManager';
 
 const LazyTool3DPropertyInspector = React.lazy(() =>
   import('./Tool3DPropertyInspector').then((m) => ({ default: m.Tool3DPropertyInspector }))
@@ -356,6 +358,7 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
     const primaryColor = useToolStore((s) => s.primaryColor);
     const secondaryColor = useToolStore((s) => s.secondaryColor);
     const isTransparentColor = useToolStore((s) => s.isTransparentColor);
+    const selectionMode = useToolStore((s) => s.selectionMode);
     const wandSettings = useToolStore((s) => s.wandSettings);
     const isHidden = useUiStore((s) => s.isLeftPanelHidden);
     const appearance = useUiStore((s) => s.appSettings.appearance);
@@ -2039,6 +2042,18 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
                 </button>
               ))}
             </div>
+
+            {isSelectionCombineTool(currentTool) && (
+              <div className="space-y-1">
+                <div className="text-[10px] text-ui-muted">{t('Selection Mode')}</div>
+                <SelectionModeControl
+                  fullWidth
+                  value={selectionMode}
+                  onChange={toolStoreActions.setSelectionMode}
+                  testIdPrefix="tool-property-selection-mode"
+                />
+              </div>
+            )}
 
             {(currentTool === 'select-pen' || currentTool === 'select-eraser') && (
               <CompactSlider

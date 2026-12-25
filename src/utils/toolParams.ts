@@ -2,6 +2,7 @@ import type {
   FillMethod,
   LiquifyMode,
   RetouchMode,
+  SelectionCombineMode,
   ShapeKind,
   WandSettings,
 } from '../types/editor';
@@ -81,6 +82,26 @@ export const WAND_REFER_OPTIONS: ReadonlyArray<Option<WandSettings['referMode']>
   { value: 'all', label: 'All' },
   { value: 'reference', label: 'Ref' },
 ];
+
+export const SELECTION_MODE_OPTIONS: ReadonlyArray<{
+  value: SelectionCombineMode;
+  tooltip: string;
+}> = [
+  { value: 'replace', tooltip: 'New selection' },
+  { value: 'add', tooltip: 'Add to selection' },
+  { value: 'subtract', tooltip: 'Subtract from selection' },
+  { value: 'intersect', tooltip: 'Intersect with selection' },
+];
+
+export function resolveSelectionCombineMode(
+  baseMode: SelectionCombineMode,
+  modifiers?: { shiftKey?: boolean; altKey?: boolean } | null
+): SelectionCombineMode {
+  if (modifiers?.shiftKey && modifiers?.altKey) return 'intersect';
+  if (modifiers?.shiftKey) return 'add';
+  if (modifiers?.altKey) return 'subtract';
+  return baseMode;
+}
 
 export const FILL_METHOD_LABELS: Record<FillMethod, string> = {
   'refer-all': 'All Visible',
