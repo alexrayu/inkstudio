@@ -960,7 +960,6 @@ export const JA_BRUSHES: TranslationDictionary = {
   'Sub Tool Shortcut': 'サブツールショートカット',
   'Sub Tool options for {name} (move group, shortcut, export)':
     '「{name}」のサブツール設定（グループ移動・ショートカット・書き出し）',
-  '+ Group': '+ グループ',
   '+ Add Sub Tools': '+ サブツールを追加',
   '+ Create New Group': '+ 新規グループを作成',
   'New Group': '新規グループ',
