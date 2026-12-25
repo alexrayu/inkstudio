@@ -375,6 +375,7 @@ describe('export entry points', () => {
     const Probe = () => {
       sections = useAppMenuSections({
         layers: [],
+        selectedLayerIds: [],
         softProofSettings: {},
       } as unknown as UseAppMenuSectionsParams);
       return null;
@@ -422,7 +423,11 @@ describe('PageNumbersModal', () => {
     useProjectStore.setState({ project: project(2) });
     let sections: ReturnType<typeof useAppMenuSections> = [];
     const Probe = () => {
-      sections = useAppMenuSections({ layers: [], softProofSettings: {} } as unknown as UseAppMenuSectionsParams);
+      sections = useAppMenuSections({
+        layers: [],
+        selectedLayerIds: [],
+        softProofSettings: {},
+      } as unknown as UseAppMenuSectionsParams);
       return null;
     };
     await render(

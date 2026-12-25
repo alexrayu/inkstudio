@@ -215,6 +215,8 @@ describe('Document tab layer isolation across CLIP/PSD open, switch, and close',
         loadDocument: layerMgr.loadDocument,
         switchDocumentSession: layerMgr.switchDocumentSession,
         resizeCanvas: layerMgr.resizeCanvas,
+        moveLayerContents: layerMgr.moveLayerContents,
+        runAfterHistory: (task) => task(),
         copyLayer: layerMgr.copyLayer,
         pasteLayer: layerMgr.pasteLayer,
         deleteLayer: layerMgr.deleteLayer,
@@ -306,6 +308,30 @@ describe('Document tab layer isolation across CLIP/PSD open, switch, and close',
     (globalThis as Record<string, unknown>).document = prevDoc;
     (globalThis as Record<string, unknown>).window = prevWin;
     (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = prevAct;
+  });
+
+  it('keeps solo mode when undo changes no visibility and ends it otherwise', () => {
+    mountAppHarness();
+    createDefaultCanvas();
+    act(() => {
+      layerMgrApi!.addLayer('raster');
+    });
+    const soloId = layerMgrApi!.layers[0].id;
+    act(() => layerMgrApi!.toggleSoloLayer(soloId));
+    expect(layerMgrApi!.soloLayerId).toBe(soloId);
+
+    const undoTo = (change: (l: LayerItem) => LayerItem) => {
+      const beforeLayers = layerMgrApi!.layers;
+      const afterLayers = beforeLayers.map(change);
+      act(() => {
+        layerMgrApi!.applyLayerTreeDelta({ beforeLayers, afterLayers }, 'redo');
+      });
+    };
+    undoTo((l) => (l.id === soloId ? { ...l, name: 'old text' } : l));
+    expect(layerMgrApi!.layers[0].name).toBe('old text');
+    expect(layerMgrApi!.soloLayerId).toBe(soloId);
+    undoTo((l) => ({ ...l, visible: true }));
+    expect(layerMgrApi!.soloLayerId).toBeNull();
   });
 
   it('starts on Home with no documents, opens a PSD as the only tab and clears layers completely on close', async () => {

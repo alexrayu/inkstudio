@@ -23,6 +23,7 @@ import {
   subscribeNativeStrokeCommitted,
 } from '../utils/nativeEngineBridge';
 import { recoveryService } from '../services/recoveryService';
+import { performanceManager } from '../utils/performanceManager';
 import { formatRotationDegrees } from '../utils/canvasUtils';
 import {
   applyPerceptualGrayscaleToImageData,
@@ -857,6 +858,7 @@ export const NavigatorPanel: React.FC<NavigatorPanelProps> = React.memo(
           triggerRefresh();
         }
       });
+      const unsubPurge = performanceManager.subscribePurge(triggerRefresh);
       // Flush right at pen-up, not after the recovery service's ~1.5 s post-stroke grace window.
       const unsubDrawing = recoveryService.subscribeStrokeInProgress((inProgress) => {
         if (!inProgress && pendingRefreshRef.current) {
@@ -880,6 +882,7 @@ export const NavigatorPanel: React.FC<NavigatorPanelProps> = React.memo(
         unsubStroke();
         unsubHistory();
         unsubPixels();
+        unsubPurge();
         unsubDrawing();
         unsubNativeActive();
         if (typeof document !== 'undefined') {

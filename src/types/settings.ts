@@ -308,6 +308,8 @@ export interface AppSettings {
   quickShapeEnabled: boolean;
   /** Drawing on an empty animation frame adds a cel (a new layer) for it. */
   autoCreateAnimationCels: boolean;
+  /** New cels go into a folder with the others instead of on top of the layer list. */
+  groupAnimationCels: boolean;
   maxHistorySteps: number;
 
   // Shortcuts, Modifier Keys, Touch Gestures & Pen Pressure Calibration
@@ -381,6 +383,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   smoothingEnabled: true,
   quickShapeEnabled: false,
   autoCreateAnimationCels: true,
+  groupAnimationCels: false,
   maxHistorySteps: 50,
 
   shortcuts: {},
@@ -859,6 +862,7 @@ export function loadAppSettings(): AppSettings {
         defaultBgColor: validDefaultBgColor,
         quickShapeEnabled: validQuickShapeEnabled,
         autoCreateAnimationCels: parsed.autoCreateAnimationCels !== false,
+        groupAnimationCels: parsed.groupAnimationCels === true,
         maxHistorySteps: validMaxHistorySteps,
         collabSignalingUrl: validCollabSignalingUrl,
         collabTurnUrl: validCollabTurnUrl,

@@ -25,11 +25,12 @@ use ink_engine::selection::{
 use ink_engine::tiles::{parse_hex_rgba8, RectI32, TileCoord};
 use ink_engine::tools::{
     apply_image_op_to_document, commit_gradient_to_document, commit_shape_to_document,
-    compute_layer_histogram, enclose_and_fill_document, flood_fill_document, lasso_fill_document,
+    compute_layer_histogram, easy_fill_document, easy_fill_preview, enclose_and_fill_document, flood_fill_document, lasso_fill_document,
     paint_unfilled_document, pick_color_document_for_layer_with_radius, rasterize_bezier_path,
     rasterize_vector_layer,
     recognize_quick_shape, render_gradient_rgba8, render_image_op_layer_preview_rgba, render_shape_rgba8,
-    shape_bounds, BezierPathParams, EncloseFillParams, FillOutcome, FilterApplyResult,
+    shape_bounds, BezierPathParams, EasyFillCache, EasyFillParams,
+    EasyFillPreviewOptions, EncloseFillParams, FillOutcome, FilterApplyResult,
     FloodFillParams, GradientCommitResult, GradientParams, ImageOpSpec, LassoFillParams,
     LayerHistogram, LiquifyStepParams, PaintUnfilledParams, PickedColorDto, QuickShapeResult,
     RetouchCommitResult, RetouchStepParams, ShapeCommitResult, ShapeParams, TransformCommitResult,
@@ -1393,6 +1394,116 @@ pub async fn native_paint_unfilled_doc(
     Ok(res)
 }
 
+/// The drawing as the Easy Fill Brush sees it, shared by the previews of a stroke and its fill.
+/// Always locked before the worker pool and the documents, never inside of them.
+static EASY_FILL_CACHE: std::sync::Mutex<Option<EasyFillCache>> = std::sync::Mutex::new(None);
+/// Counts the uses of the cache, so it is only freed when nobody needed it for a while.
+static EASY_FILL_USES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+const EASY_FILL_CACHE_IDLE: std::time::Duration = std::time::Duration::from_secs(20);
+
+fn with_easy_fill_cache<R>(op: impl FnOnce(&mut EasyFillCache) -> R) -> R {
+    let mut slot = EASY_FILL_CACHE.lock().unwrap_or_else(|poisoned| {
+        // A panic can leave it half built
+        let mut slot = poisoned.into_inner();
+        *slot = None;
+        EASY_FILL_CACHE.clear_poison();
+        slot
+    });
+    op(slot.get_or_insert_default())
+}
+
+/// It takes up to a few hundred MB on large pages, so it does not stay around.
+fn free_easy_fill_cache_later() {
+    use std::sync::atomic::Ordering;
+    let used = EASY_FILL_USES.fetch_add(1, Ordering::SeqCst) + 1;
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(EASY_FILL_CACHE_IDLE).await;
+        if EASY_FILL_USES.load(Ordering::SeqCst) == used {
+            let _ = tokio::task::spawn_blocking(|| with_easy_fill_cache(EasyFillCache::clear)).await;
+        }
+    });
+}
+
+/// The areas the Easy Fill Brush is going to fill, while it is still being dragged. Packed as
+/// `[serial, partial, x, y, width, height, mask width, mask height]` (i32 LE) and the mask bytes.
+#[tauri::command]
+pub async fn native_easy_fill_preview(
+    doc_id: Option<String>,
+    params: EasyFillParams,
+    options: EasyFillPreviewOptions,
+) -> Result<tauri::ipc::Response, String> {
+    let did = resolve_doc_id(doc_id.as_deref())?;
+    let preview = tokio::task::spawn_blocking(move || {
+        with_easy_fill_cache(|cache| {
+            native_engine::barrier_flush_active_stroke(true);
+            let (snap, scratch) = {
+                let docs = documents_handle();
+                let mgr = docs.read();
+                let doc = mgr
+                    .get_document(&did)
+                    .ok_or_else(|| format!("Document not found: {did}"))?;
+                (
+                    doc.clone_cow_snapshot_for_tool(),
+                    std::sync::Arc::clone(mgr.scratch_backend()),
+                )
+            };
+            crate::system_perf::run_on_worker_pool(|| {
+                easy_fill_preview(&snap, &params, &options, cache, Some(scratch.as_ref()))
+            })
+        })
+    })
+    .await
+    .map_err(|e| format!("Easy fill preview worker failed: {e}"))??;
+    free_easy_fill_cache_later();
+    let r = preview.rect;
+    let header = [
+        preview.serial as i32,
+        i32::from(preview.partial),
+        r.x,
+        r.y,
+        r.width as i32,
+        r.height as i32,
+        preview.width as i32,
+        preview.height as i32,
+    ];
+    let mut out = Vec::with_capacity(32 + preview.mask.len());
+    header.iter().for_each(|v| out.extend_from_slice(&v.to_le_bytes()));
+    out.extend_from_slice(&preview.mask);
+    Ok(tauri::ipc::Response::new(out))
+}
+
+#[tauri::command]
+pub async fn native_easy_fill_doc(
+    app: tauri::AppHandle,
+    doc_id: Option<String>,
+    params: EasyFillParams,
+) -> Result<FillOutcome, String> {
+    let did = resolve_doc_id(doc_id.as_deref())?;
+    let did_clone = did.clone();
+    let (res, collab) = tokio::task::spawn_blocking(move || -> Result<(FillOutcome, Option<CollabLocalPixelsPayload>), String> {
+        with_easy_fill_cache(|cache| {
+            // The operation may run twice, but never at the same time
+            let cache = std::sync::Mutex::new(cache);
+            run_off_lock_single_layer_op(
+                &did_clone,
+                |doc, scratch| {
+                    let mut cache = cache.lock().map_err(|e| e.to_string())?;
+                    easy_fill_document(doc, &params, &mut cache, scratch)
+                },
+                |r| r.modified.then_some(r.layer_id.as_str()),
+            )
+        })
+    })
+    .await
+    .map_err(|e| format!("Easy fill worker failed: {e}"))??;
+    free_easy_fill_cache_later();
+    if res.modified {
+        notify_after_doc_mutation(&app, &did, vec![res.layer_id.clone()]);
+    }
+    emit_collab_local_pixels(&app, collab);
+    Ok(res)
+}
+
 #[tauri::command]
 pub async fn native_pick_color(
     doc_id: Option<String>,
@@ -2305,6 +2416,23 @@ pub async fn native_engine_export_image(
     Ok(tauri::ipc::Response::new(encoded))
 }
 
+/// Renders the document as a ProRes 4444 frame for a QuickTime file.
+#[tauri::command]
+pub async fn native_engine_render_prores_frame(
+    doc_id: Option<String>,
+    options: Option<FlattenOptions>,
+) -> Result<tauri::ipc::Response, String> {
+    let opts = options.unwrap_or_default();
+    let frame = tokio::task::spawn_blocking(move || {
+        native_engine::barrier_flush_active_stroke(true);
+        let (width, height, rgba) = native_docs::flatten_document_rgba(doc_id, opts)?;
+        crate::prores::encode_frame(&rgba, width, height)
+    })
+    .await
+    .map_err(|e| format!("ProRes worker failed: {e}"))??;
+    Ok(tauri::ipc::Response::new(frame))
+}
+
 #[tauri::command]
 pub async fn native_engine_import_image_layer(
     app: tauri::AppHandle,
@@ -2403,6 +2531,36 @@ pub async fn native_engine_read_layer_rgba(
     .await
     .map_err(|e| format!("Read layer RGBA worker failed: {e}"))??;
     Ok(tauri::ipc::Response::new(bytes))
+}
+
+/// Smallest rectangle around everything painted on these layers together.
+#[tauri::command]
+pub async fn native_engine_layer_content_bounds(
+    doc_id: Option<String>,
+    layer_ids: Vec<String>,
+) -> Result<Option<RectI32>, String> {
+    let did = resolve_doc_id(doc_id.as_deref())?;
+    tokio::task::spawn_blocking(move || {
+        native_engine::barrier_flush_active_stroke(true);
+        native_docs::layers_content_bounds(&did, &layer_ids)
+    })
+    .await
+    .map_err(|e| format!("Layer bounds worker failed: {e}"))?
+}
+
+/// Which of these layers are painted at their point.
+#[tauri::command]
+pub async fn native_engine_painted_layers(
+    doc_id: Option<String>,
+    points: Vec<native_docs::LayerPoint>,
+) -> Result<Vec<String>, String> {
+    let did = resolve_doc_id(doc_id.as_deref())?;
+    tokio::task::spawn_blocking(move || {
+        native_engine::barrier_flush_active_stroke(true);
+        native_docs::painted_layers(&did, &points)
+    })
+    .await
+    .map_err(|e| format!("Layer hit test worker failed: {e}"))?
 }
 
 /// Returns layer mask as `[has: u8, default_val: u8, w: u32 LE, h: u32 LE, rgba8...]` for zero-canvas PSD export.

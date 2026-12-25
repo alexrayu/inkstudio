@@ -200,6 +200,20 @@ export async function encodeAudio(pcm: PcmAudio, container: VideoContainer): Pro
   };
 }
 
+/** 16-bit little-endian stereo samples */
+export function toPcm16(pcm: PcmAudio): Bytes {
+  const out = new Uint8Array(pcm.length * CHANNELS * 2);
+  const view = new DataView(out.buffer);
+  for (let c = 0; c < CHANNELS; c++) {
+    const data = pcm.getChannelData(Math.min(c, pcm.numberOfChannels - 1));
+    for (let i = 0; i < data.length; i++) {
+      const sample = Math.max(-1, Math.min(1, data[i]));
+      view.setInt16((i * CHANNELS + c) * 2, Math.round(sample * 0x7fff), true);
+    }
+  }
+  return out;
+}
+
 /** 16-bit stereo WAV file */
 export function writeWav(pcm: PcmAudio): Bytes {
   const blockAlign = CHANNELS * 2;
@@ -220,12 +234,6 @@ export function writeWav(pcm: PcmAudio): Bytes {
   view.setUint16(34, 16, true);
   text(36, 'data');
   view.setUint32(40, dataLength, true);
-  for (let c = 0; c < CHANNELS; c++) {
-    const data = pcm.getChannelData(Math.min(c, pcm.numberOfChannels - 1));
-    for (let i = 0; i < data.length; i++) {
-      const sample = Math.max(-1, Math.min(1, data[i]));
-      view.setInt16(44 + i * blockAlign + c * 2, Math.round(sample * 0x7fff), true);
-    }
-  }
+  out.set(toPcm16(pcm), 44);
   return out;
 }

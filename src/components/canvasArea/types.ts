@@ -23,6 +23,7 @@ import {
 } from '../../types/editor';
 import type { CloneSourceIndicator } from '../../hooks/drawing/useRetouchTool';
 import type { GradientMeshMarqueeRect } from '../../hooks/drawing/useGradientTool';
+import type { FillAreaPreview } from '../../hooks/drawing/easyFillPreview';
 import type { LassoFillPreview } from '../../hooks/drawing/useShapeAndFillTools';
 import type { QuickShapePreviewState } from '../../utils/quickShapeEngine';
 import type { FrameEditOverlay } from '../../utils/frameEditGeometry';
@@ -31,6 +32,7 @@ import { PerspectiveRuler, StraightRuler, ConstraintAxis } from '../../types/per
 import { ModifierAction, ResizeCanvasOptions } from '../../types/settings';
 import { ExternalFileDropPayloadKind } from '../../utils/fileDropImport';
 import type { AnimationCelInsertMode } from '../../utils/animationEngine';
+import type { SymbolAction } from '../../utils/layerSymbols';
 import type { WorkspaceCommandHandlers } from '../CommandBar';
 import { isNaturalPaintBrush } from '../../utils/brushMath';
 
@@ -235,6 +237,7 @@ export interface CanvasAreaProps {
   shapeDragPreview?: ShapeDragPreview | null;
   quickShapePreview?: QuickShapePreviewState | null;
   lassoFillPreview?: LassoFillPreview | null;
+  fillAreaPreview?: FillAreaPreview | null;
   gradientDragPreview?: GradientDragPreview | null;
   gradientMesh?: GradientMeshState | null;
   gradientMeshMarqueeRect?: GradientMeshMarqueeRect | null;
@@ -256,6 +259,8 @@ export interface CanvasAreaProps {
   onUpdateAnimationTimeline?: (timeline: AnimationTimelineType) => void;
   onAddAnimationCel?: (frameIndex: number) => void;
   onAnimationCelAction?: (mode: AnimationCelInsertMode, targetFrame: number) => void;
+  onSymbolAction?: (action: SymbolAction) => string | null;
+  onCollectCels?: () => void;
   onDeleteAnimationCel?: (frameIndex: number) => void;
   onSelectCelLayer?: (layerId: string) => void;
   onRenameCelLayer?: (layerId: string, name: string) => void;
@@ -615,7 +620,7 @@ export function getCursorStyle({
   if (tool === 'text') {
     return { cursor: 'text' };
   }
-  if (tool === 'fill' && fillMethod === 'paint-unfilled') {
+  if (tool === 'easy-fill' || (tool === 'fill' && fillMethod === 'paint-unfilled')) {
     return { cursor: isOverCanvas ? 'none' : 'default' };
   }
   if (tool === 'select-rect') {

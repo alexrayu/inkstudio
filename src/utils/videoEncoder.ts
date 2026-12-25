@@ -1,5 +1,5 @@
 /**
- * Frame-by-frame video export (.webm / .mp4).
+ * Frame-by-frame video export (.webm / .mp4), and the container for ProRes frames (.mov).
  *
  * Pictures are compressed with WebCodecs and written into the container here, so every frame gets
  * an exact timestamp and rendering speed never changes the length of the video. Where WebCodecs
@@ -7,7 +7,13 @@
  */
 
 import { t } from '../i18n';
-import { EncodedAudio, PcmAudio, encodeAudio, isAudioExportSupported } from './audioEncoder';
+import {
+  EncodedAudio,
+  PcmAudio,
+  encodeAudio,
+  isAudioExportSupported,
+  toPcm16,
+} from './audioEncoder';
 
 export type VideoContainer = 'webm' | 'mp4';
 
@@ -43,6 +49,8 @@ export interface VideoTrackInfo {
 }
 
 type Bytes = Uint8Array<ArrayBuffer>;
+/** Blobs may live on the disk, so long files don't have to fit into memory */
+type FilePart = Bytes | Blob;
 
 const COLOR_BITRATE = 8_000_000;
 const ALPHA_BITRATE = 4_000_000;
@@ -279,14 +287,22 @@ function box(type: string, ...content: Bytes[]): Bytes[] {
   return [u32(8 + byteLength(content)), ascii(type), ...content];
 }
 
+const u64 = (value: number): Bytes => u32(Math.floor(value / 0x100000000), value % 0x100000000);
+
 const UNITY_MATRIX = [0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000];
 /** Length of the alternating pieces of picture and sound in the file */
-const MP4_CHUNK_SEC = 1;
+const MOVIE_CHUNK_SEC = 1;
+/** Larger files need 64-bit positions */
+const MOVIE_32_BIT_LIMIT = 0xf0000000;
+const FRAME_TICKS = 1000;
 
-interface Mp4Track {
+interface MovieTrack {
   timescale: number;
   sampleTicks: number;
-  samples: readonly Bytes[];
+  sampleCount: number;
+  /** One size for all samples, or the size of each */
+  sampleSizes: number | readonly number[];
+  readSamples: (from: number, to: number) => readonly FilePart[];
   /** Position of the first real sample; earlier ones are encoder padding */
   mediaStart: number;
   handler: 'vide' | 'soun';
@@ -330,78 +346,185 @@ function aacSampleEntry(audio: EncodedAudio): Bytes[] {
   );
 }
 
-export function writeMp4(
-  track: VideoTrackInfo & { avcC: Bytes },
-  samples: readonly EncodedSample[],
-  audio?: EncodedAudio | null
+function videoSampleEntry(
+  codec: string,
+  { width, height }: VideoTrackInfo,
+  { name, depth }: { name: string; depth: number },
+  ...extensions: Bytes[]
 ): Bytes[] {
-  const { width, height, fps } = track;
-  const frameTicks = 1000;
-  const timescale = fps * frameTicks;
-  const duration = samples.length * frameTicks;
-
-  const sampleEntry = box(
-    'avc1',
+  const label = new Uint8Array(32);
+  label.set([name.length, ...ascii(name)]);
+  return box(
+    codec,
     new Uint8Array(6),
     u16(1),
     new Uint8Array(16),
     u16(width, height),
     u32(0x480000, 0x480000, 0),
     u16(1),
-    new Uint8Array(32),
-    u16(0x18, 0xffff),
+    label,
+    u16(depth, 0xffff),
+    ...extensions
+  );
+}
+
+function videoTrack(
+  { width, height, fps }: VideoTrackInfo,
+  frames: readonly FilePart[],
+  sampleEntry: Bytes[],
+  keyframes?: number[]
+): MovieTrack {
+  return {
+    timescale: fps * FRAME_TICKS,
+    sampleTicks: FRAME_TICKS,
+    sampleCount: frames.length,
+    sampleSizes: frames.map((frame) => (frame instanceof Blob ? frame.size : frame.length)),
+    readSamples: (from, to) => frames.slice(from, to),
+    mediaStart: 0,
+    handler: 'vide',
+    mediaHeader: box('vmhd', u32(1, 0, 0)),
+    sampleEntry,
+    ...(keyframes ? { keyframes } : {}),
+    width,
+    height,
+  };
+}
+
+export function writeMp4(
+  track: VideoTrackInfo & { avcC: Bytes },
+  samples: readonly EncodedSample[],
+  audio?: EncodedAudio | null
+): FilePart[] {
+  const sampleEntry = videoSampleEntry(
+    'avc1',
+    track,
+    { name: '', depth: 0x18 },
     ...box('avcC', track.avcC),
     ...box('colr', ascii('nclx'), u16(BT709_CODE, BT709_CODE, BT709_CODE), new Uint8Array(1))
   );
-  const tracks: Mp4Track[] = [
-    {
-      timescale,
-      sampleTicks: frameTicks,
-      samples: samples.map((s) => s.data),
-      mediaStart: 0,
-      handler: 'vide',
-      mediaHeader: box('vmhd', u32(1, 0, 0)),
-      sampleEntry,
-      keyframes: samples.flatMap((s, i) => (s.key ? [i + 1] : [])),
-      width,
-      height,
-    },
-  ];
+  const video = videoTrack(
+    track,
+    samples.map((s) => s.data),
+    sampleEntry,
+    samples.flatMap((s, i) => (s.key ? [i + 1] : []))
+  );
+  const sound: MovieTrack[] = audio
+    ? [
+        {
+          timescale: audio.sampleRate,
+          sampleTicks: audio.samplesPerPacket,
+          sampleCount: audio.packets.length,
+          sampleSizes: audio.packets.map((packet) => packet.length),
+          readSamples: (from, to) => audio.packets.slice(from, to),
+          mediaStart: audio.priming,
+          handler: 'soun',
+          mediaHeader: box('smhd', u32(0, 0)),
+          sampleEntry: aacSampleEntry(audio),
+          width: 0,
+          height: 0,
+        },
+      ]
+    : [];
+  return writeMovie('mp4', video, ...sound);
+}
+
+/** The picture size in the header of a ProRes frame */
+export function getProResSize(frame: Bytes): { width: number; height: number } {
+  const view = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
+  return { width: view.getUint16(16), height: view.getUint16(18) };
+}
+
+/** QuickTime file with ProRes 4444 frames and uncompressed sound, which video editors prefer */
+export function writeMov(
+  track: VideoTrackInfo,
+  frames: readonly FilePart[],
+  audio?: PcmAudio | null
+): FilePart[] {
+  const sampleEntry = videoSampleEntry(
+    'ap4h',
+    track,
+    // 32 bits: with alpha
+    { name: 'ProRes 4444', depth: 0x20 },
+    ...box('fiel', Uint8Array.of(1, 0)),
+    ...box('colr', ascii('nclc'), u16(BT709_CODE, BT709_CODE, BT709_CODE))
+  );
+  const sound: MovieTrack[] = [];
   if (audio) {
-    tracks.push({
+    const pcm = toPcm16(audio);
+    const sampleSize = pcm.length / audio.length;
+    sound.push({
       timescale: audio.sampleRate,
-      sampleTicks: audio.samplesPerPacket,
-      samples: audio.packets,
-      mediaStart: audio.priming,
+      sampleTicks: 1,
+      sampleCount: audio.length,
+      sampleSizes: sampleSize,
+      readSamples: (from, to) => [pcm.subarray(from * sampleSize, to * sampleSize)],
+      mediaStart: 0,
       handler: 'soun',
       mediaHeader: box('smhd', u32(0, 0)),
-      sampleEntry: aacSampleEntry(audio),
+      sampleEntry: box(
+        'sowt',
+        new Uint8Array(6),
+        u16(1),
+        new Uint8Array(8),
+        u16(sampleSize / 2, 16, 0, 0),
+        u32(audio.sampleRate * 0x10000)
+      ),
       width: 0,
       height: 0,
     });
   }
+  return writeMovie('mov', videoTrack(track, frames, sampleEntry), ...sound);
+}
+
+/** MP4 grew out of QuickTime files, so both are almost the same */
+function writeMovie(
+  container: 'mp4' | 'mov',
+  video: MovieTrack,
+  ...sound: MovieTrack[]
+): FilePart[] {
+  const tracks = [video, ...sound];
+  const { timescale } = video;
+  const duration = video.sampleCount * video.sampleTicks;
+  const isMov = container === 'mov';
 
   // Picture and sound alternate, so a player doesn't have to jump between two ends of the file
-  const media: Bytes[] = [];
+  const media: FilePart[] = [];
   const chunks = tracks.map(() => [] as Array<{ offset: number; count: number }>);
   const written = tracks.map(() => 0);
   let mediaLength = 0;
-  for (let second = MP4_CHUNK_SEC; written.some((n, i) => n < tracks[i].samples.length); second += MP4_CHUNK_SEC) {
+  for (
+    let second = MOVIE_CHUNK_SEC;
+    written.some((n, i) => n < tracks[i].sampleCount);
+    second += MOVIE_CHUNK_SEC
+  ) {
     tracks.forEach((tr, i) => {
       const from = written[i];
-      const to = Math.min(tr.samples.length, Math.ceil((second * tr.timescale) / tr.sampleTicks));
+      const to = Math.min(tr.sampleCount, Math.ceil((second * tr.timescale) / tr.sampleTicks));
       if (to <= from) return;
       chunks[i].push({ offset: mediaLength, count: to - from });
-      for (let s = from; s < to; s++) {
-        media.push(tr.samples[s]);
-        mediaLength += tr.samples[s].length;
+      for (const part of tr.readSamples(from, to)) {
+        media.push(part);
+        mediaLength += part instanceof Blob ? part.size : part.length;
       }
       written[i] = to;
     });
   }
+  const isLarge = mediaLength > MOVIE_32_BIT_LIMIT;
 
-  const writeTrack = (tr: Mp4Track, index: number, mediaOffset: number): Bytes[] => {
-    const mediaDuration = tr.samples.length * tr.sampleTicks;
+  const handlerBox = (kind: string, type: string, name: string): Bytes[] =>
+    box(
+      'hdlr',
+      u32(0),
+      isMov ? ascii(kind) : u32(0),
+      ascii(type),
+      u32(0, 0, 0),
+      // QuickTime puts the length first, MP4 a zero last
+      ...(isMov ? [Uint8Array.of(name.length), ascii(name)] : [ascii(`${name}\0`)])
+    );
+
+  const writeTrack = (tr: MovieTrack, index: number, mediaOffset: number): Bytes[] => {
+    const mediaDuration = tr.sampleCount * tr.sampleTicks;
+    const offsets = chunks[index].map((c) => mediaOffset + c.offset);
     // Runs of chunks with the same number of samples
     const runs = chunks[index].flatMap(({ count }, i, all) =>
       i === 0 || count !== all[i - 1].count ? [i + 1, count, 1] : []
@@ -419,29 +542,33 @@ export function writeMp4(
         : []),
       ...box(
         'mdia',
-        ...box('mdhd', u32(0, 0, 0, tr.timescale, mediaDuration), u16(0x55c4, 0)),
+        // No language
         ...box(
-          'hdlr',
-          u32(0, 0),
-          ascii(tr.handler),
-          u32(0, 0, 0),
-          ascii(tr.handler === 'soun' ? 'SoundHandler\0' : 'VideoHandler\0')
+          'mdhd',
+          u32(0, 0, 0, tr.timescale, mediaDuration),
+          u16(isMov ? 0x7fff : 0x55c4, 0)
         ),
+        ...handlerBox('mhlr', tr.handler, tr.handler === 'soun' ? 'SoundHandler' : 'VideoHandler'),
         ...box(
           'minf',
           ...tr.mediaHeader,
+          ...(isMov ? handlerBox('dhlr', 'url ', 'DataHandler') : []),
           ...box('dinf', ...box('dref', u32(0, 1), ...box('url ', u32(1)))),
           ...box(
             'stbl',
             ...box('stsd', u32(0, 1), ...tr.sampleEntry),
-            ...box('stts', u32(0, 1, tr.samples.length, tr.sampleTicks)),
+            ...box('stts', u32(0, 1, tr.sampleCount, tr.sampleTicks)),
             ...(tr.keyframes ? box('stss', u32(0, tr.keyframes.length, ...tr.keyframes)) : []),
             ...box('stsc', u32(0, runs.length / 3, ...runs)),
-            ...box('stsz', u32(0, 0, tr.samples.length, ...tr.samples.map((s) => s.length))),
             ...box(
-              'stco',
-              u32(0, chunks[index].length, ...chunks[index].map((c) => mediaOffset + c.offset))
-            )
+              'stsz',
+              typeof tr.sampleSizes === 'number'
+                ? u32(0, tr.sampleSizes, tr.sampleCount)
+                : u32(0, 0, tr.sampleCount, ...tr.sampleSizes)
+            ),
+            ...(isLarge
+              ? box('co64', u32(0, offsets.length), ...offsets.map(u64))
+              : box('stco', u32(0, offsets.length, ...offsets)))
           )
         )
       )
@@ -460,15 +587,16 @@ export function writeMp4(
       ...tracks.flatMap((tr, i) => writeTrack(tr, i, mediaOffset))
     );
 
-  const ftyp = box('ftyp', ascii('isom'), u32(0x200), ascii('isomiso2avc1mp41'));
+  const ftyp = isMov
+    ? box('ftyp', ascii('qt  '), u32(0x200), ascii('qt  '))
+    : box('ftyp', ascii('isom'), u32(0x200), ascii('isomiso2avc1mp41'));
+  const mdat = isLarge
+    ? [u32(1), ascii('mdat'), u64(16 + mediaLength)]
+    : [u32(8 + mediaLength), ascii('mdat')];
   const moovLength = byteLength(writeMoov(0));
+  const mediaOffset = byteLength(ftyp) + moovLength + byteLength(mdat);
   // Long videos have too many parts to pass as arguments
-  return [
-    ftyp,
-    writeMoov(byteLength(ftyp) + moovLength + 8),
-    [u32(8 + mediaLength), ascii('mdat')],
-    media,
-  ].flat();
+  return [ftyp, writeMoov(mediaOffset), mdat, media].flat<FilePart[][]>();
 }
 
 // ---------------------------------------------------------------------------
@@ -708,7 +836,7 @@ async function encodeWithWebCodecs(
 
     const track: VideoTrackInfo = { width, height, fps };
     const samples = color.chunks.map((chunk, i) => ({ ...chunk, alpha: alpha?.chunks[i].data }));
-    let parts: Bytes[];
+    let parts: FilePart[];
     if (container === 'mp4') {
       const description = color.decoderConfig?.description;
       if (!description) throw new Error('The video encoder returned no H.264 header.');

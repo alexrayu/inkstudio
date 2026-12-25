@@ -34,6 +34,7 @@ export const JA_BRUSHES: TranslationDictionary = {
   'grainMap::Flow': 'ストローク追従',
   'textureMode::Compare': '濃度比較',
   'textureMode::Height': '高さ',
+  'textureMode::Height (Linear)': '高さ（リニア）',
   'textureMode::Outline': '輪郭',
   'dualBlend::Lin Burn': 'リニア焼込',
   'dualBlend::Col Burn': '焼込カラー',
@@ -959,7 +960,6 @@ export const JA_BRUSHES: TranslationDictionary = {
   'Sub Tool Shortcut': 'サブツールショートカット',
   'Sub Tool options for {name} (move group, shortcut, export)':
     '「{name}」のサブツール設定（グループ移動・ショートカット・書き出し）',
-  '+ Group': '+ グループ',
   '+ Add Sub Tools': '+ サブツールを追加',
   '+ Create New Group': '+ 新規グループを作成',
   'New Group': '新規グループ',
@@ -1037,7 +1037,6 @@ export const JA_BRUSHES: TranslationDictionary = {
   'Reset brush to default': 'ブラシを初期設定に戻す',
   'Brush reset to default': 'ブラシを初期設定に戻しました',
   'Delete Brush': 'ブラシを削除',
-  'Delete brush': 'ブラシを削除',
   'Are you sure you want to delete this brush?': 'このブラシを削除してもよろしいですか？',
   'This permanently removes the brush from your library and cannot be undone.':
     'ライブラリから完全に削除されます。この操作は元に戻せません。',
@@ -1070,7 +1069,6 @@ export const JA_BRUSHES: TranslationDictionary = {
   'Export .inkb': '.inkb 書き出し',
   'Export Brush (.inkb)': 'ブラシを書き出し (.inkb)',
   'Export Active Brush (.inkb)': '選択中のブラシを書き出し (.inkb)',
-  'Export {name} (.inkb)': '「{name}」を書き出し (.inkb)',
   'Exported {fileName}': '{fileName} を書き出しました',
   'Export failed': '書き出しに失敗しました',
   'Brush Export Failed': 'ブラシの書き出しに失敗しました',
@@ -1503,7 +1501,9 @@ export const JA_BRUSHES: TranslationDictionary = {
   Studio: 'スタジオ',
   Stab: '補正',
   Stabilization: '手ブレ補正',
-  'Stabilization & Stroke': '手ブレ補正・ストローク',
+  'Steadies the line while you draw. 0 turns it off, except in Pull-String mode (status bar).':
+    '描画中の線のブレを補正します。0でオフになります(ステータスバーの糸引き補正モードを除く)。',
+  Stroke: 'ストローク',
   'Brush Tip': 'ブラシ先端',
   'Texture & Spray': '紙質・散布効果',
   'Dynamics & Jitter': '筆圧・ジッター',
@@ -1585,6 +1585,16 @@ export const JA_BRUSHES: TranslationDictionary = {
     '髪の毛などの線画を囲むと、背景に影響せず閉じた内側だけを一括で塗れます。Esc でキャンセル。',
   'Brush over outlines and tight corners to fill only tiny enclosed unfilled pixels. Press [ / ] to resize, Esc to cancel.':
     '線の際や細かい角をなぞると、小さな塗り残しだけを埋めます。[ / ] でサイズ変更、Esc でキャンセル。',
+
+  // Easy Fill Brush
+  'Easy Fill Brush': 'かんたん塗りブラシ',
+  Hatching: 'ハッチング',
+  'Ignore Hatching': 'ハッチングを無視',
+  'Brush over lineart to fill every area the stroke crosses': '線画の上をなぞり、通った領域をすべて塗りつぶします',
+  'Hatching and texture lines up to this wide do not stop the fill. 0 turns it off':
+    'この幅までのハッチングや質感の線では塗りが止まりません。0 でオフ',
+  'Brush across the areas you want to fill. Each one is filled up to its outline when you release. Press [ / ] to resize, Esc to cancel.':
+    '塗りたい領域をなぞってください。離すと、それぞれが輪郭線まで塗りつぶされます。[ / ] でサイズ変更、Esc でキャンセル。',
 
   // Selection Tools
   Rect: '長方形',

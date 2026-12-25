@@ -344,6 +344,7 @@ export function buildSearchCommandCatalog(params: BuildSearchCatalogParams): Sea
     'tool.selectWand': ['auto select', 'contiguous', 'magic', 'wand'],
     'tool.selectPen': ['selection brush', 'mask pen', 'paint selection'],
     'tool.fill': ['paint bucket', 'flood fill', 'bucket'],
+    'tool.easyFill': ['smart fill', 'flatting', 'flats', 'fill brush', 'bucket', 'recolor'],
     'tool.gradient': ['linear', 'radial', 'conical', 'diamond', 'mesh', 'fade'],
     'tool.retouch': ['smudge', 'blur', 'dodge', 'burn', 'sponge', 'clone', 'heal'],
     'tool.shape': ['line', 'rectangle', 'ellipse', 'circle', 'triangle', 'polygon', 'star', 'arrow', 'figure'],

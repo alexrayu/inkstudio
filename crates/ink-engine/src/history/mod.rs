@@ -6,7 +6,7 @@
 
 pub mod merge;
 
-use crate::document::types::{CanvasDimensions, LayerId, LayerNodeMeta};
+use crate::document::types::{CanvasDimensions, ComicFrame, LayerId, LayerNodeMeta, LayerType};
 use crate::selection::SparseSelectionMask;
 use crate::tiles::{CowTileDelta, SparseLayerGrid, TileCoord, TileKind};
 use serde::{Deserialize, Serialize};
@@ -87,6 +87,26 @@ pub struct CanvasResizeDelta {
     pub after_dimensions: CanvasDimensions,
     pub before_grids: Vec<(LayerId, SparseLayerGrid)>,
     pub after_grids: Vec<(LayerId, SparseLayerGrid)>,
+    pub contents: Vec<ResizedContentDelta>,
+}
+
+/// Text, strokes and frames of a layer at their place on the resized canvas, as the app sends them.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResizedContent {
+    pub layer_id: LayerId,
+    pub text_data: Option<serde_json::Value>,
+    pub vector_strokes: Option<Vec<serde_json::Value>>,
+    pub comic_frames: Option<Vec<ComicFrame>>,
+}
+
+/// Content that a canvas resize moved, as (before, after).
+#[derive(Debug, Clone)]
+pub struct ResizedContentDelta {
+    pub layer_id: LayerId,
+    pub text: Option<(serde_json::Value, serde_json::Value)>,
+    pub frames: Option<(Vec<ComicFrame>, Vec<ComicFrame>)>,
+    pub strokes: Option<StrokeListDelta>,
 }
 
 /// Selection mask before and after a step that moves it together with its pixels.
@@ -188,6 +208,32 @@ impl StrokeListDelta {
     }
 }
 
+/// What a layer is besides its pixels.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LayerContent {
+    pub name: String,
+    pub layer_type: LayerType,
+    pub text_data: Option<serde_json::Value>,
+    pub vector_strokes: Option<serde_json::Value>,
+}
+
+/// Content of a layer before and after a text edit or rasterizing. Only this layer is kept, so
+/// layers that collaborators added in the meantime survive an undo.
+#[derive(Debug, Clone)]
+pub struct ContentDelta {
+    pub layer_id: LayerId,
+    pub before: LayerContent,
+    pub after: LayerContent,
+    /// Digests of the raster tiles when the layer was rasterized. Empty for text edits.
+    pub rasterized: Vec<(TileCoord, u32)>,
+}
+
+impl ContentDelta {
+    pub fn is_rasterizing(&self) -> bool {
+        self.after.layer_type == LayerType::Raster
+    }
+}
+
 /// Full Rust-side CoW history entry (kept strictly in Rust memory; only `meta` crosses IPC).
 #[derive(Debug, Clone)]
 pub struct HistoryEntry {
@@ -199,6 +245,7 @@ pub struct HistoryEntry {
     pub document_state_delta: Option<serde_json::Value>,
     pub selection_delta: Option<SelectionDelta>,
     pub stroke_list_delta: Option<StrokeListDelta>,
+    pub content_delta: Option<ContentDelta>,
     pub peer_id: Option<String>,
     pub stroke_id: Option<String>,
     pub is_mask_edit: bool,
@@ -375,6 +422,7 @@ impl HistoryStack {
             document_state_delta: None,
             selection_delta: None,
             stroke_list_delta: None,
+            content_delta: None,
             peer_id: None,
             stroke_id: None,
             is_mask_edit: false,
@@ -483,6 +531,44 @@ impl HistoryStack {
         self.enforce_max_steps();
     }
 
+    /// Puts the first content of a new text layer into the step that added the layer, so that one
+    /// undo removes both and redo brings both back. `false` when there is no such step.
+    pub(crate) fn complete_added_text_layer(
+        &mut self,
+        meta: &LayerNodeMeta,
+        grid: &SparseLayerGrid,
+    ) -> bool {
+        if self.index + 1 != self.entries.len() as isize {
+            return false;
+        }
+        // Strokes of collaborators on other layers can have come in between
+        let Some(tree) = self
+            .entries
+            .iter_mut()
+            .rev()
+            .take_while(|e| {
+                e.content_delta.is_none()
+                    && e.canvas_resize_delta.is_none()
+                    && e.tile_deltas.iter().all(|d| d.layer_id != meta.id)
+            })
+            .find_map(|e| e.layer_tree_delta.as_mut())
+        else {
+            return false;
+        };
+        if tree.before_layers.iter().any(|l| l.id == meta.id) {
+            return false;
+        }
+        let Some(added) =
+            tree.after_layers.iter_mut().find(|l| l.id == meta.id && l.text_data.is_none())
+        else {
+            return false;
+        };
+        *added = meta.clone();
+        tree.after_grids.retain(|(id, _)| *id != meta.id);
+        tree.after_grids.push((meta.id.clone(), grid.clone_cow()));
+        true
+    }
+
     fn enforce_max_steps(&mut self) {
         let mut evicted = false;
         while self.entries.len() > self.max_steps {
@@ -512,6 +598,7 @@ impl HistoryStack {
                 }
                 if let Some(ref mut cr) = base.canvas_resize_delta {
                     cr.before_grids.clear();
+                    cr.contents.clear();
                 }
             }
         }
@@ -779,6 +866,7 @@ mod tests {
             document_state_delta: None,
             selection_delta: None,
             stroke_list_delta: None,
+            content_delta: None,
             peer_id: peer.map(ToString::to_string),
             stroke_id: Some(id.to_string()),
             is_mask_edit: false,

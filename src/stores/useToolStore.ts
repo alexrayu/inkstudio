@@ -386,6 +386,7 @@ const createInitialToolState = (): ToolStoreState => {
       smartCloseGap: 10,
       smartAreaScale: 1,
       brushSize: 24,
+      easyFillDetail: 8,
     },
     textSettings: loadInitialTextSettings(),
     frameSettings: {
@@ -1348,6 +1349,7 @@ export const toolStoreActions = {
   resetTextSettings(): void {
     const next: TextSettings = { ...DEFAULT_TEXT_SETTINGS };
     saveTextSettings(next);
+    interactiveToolBridge.fontChoice = undefined;
     useToolStore.setState({ textSettings: next });
   },
 
@@ -1506,6 +1508,14 @@ export interface InteractiveToolActionsBridge {
   toggleSelectedPenAnchorSmooth?: () => void;
   updateSelectedFramePanel?: (patch: Partial<SelectedFramePanelStyle>) => void;
   deleteSelectedFramePanel?: () => void;
+  /** Set while a text editor waits for its font: keys belong to it. */
+  cancelTextOpening?: () => void;
+  /** Stands for the text in the editor: another object for each text that is opened. */
+  openText?: { isNew: boolean };
+  /** Counts the texts stored by the editor. */
+  textsStored: number;
+  /** The newest font choice that is not applied yet; a reset of the style takes it back. */
+  fontChoice?: object;
 }
 
-export const interactiveToolBridge: InteractiveToolActionsBridge = {};
+export const interactiveToolBridge: InteractiveToolActionsBridge = { textsStored: 0 };

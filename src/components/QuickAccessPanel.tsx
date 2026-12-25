@@ -11,6 +11,7 @@ import {
   Eraser,
   Pipette,
   PaintBucket,
+  PaintRoller,
   BoxSelect,
   Lasso,
   Wand2,
@@ -96,6 +97,7 @@ const QUICK_TOOL_CATALOG: Array<{ id: ToolType; label: string }> = [
   { id: 'pipette', label: 'Eyedropper' },
   { id: 'liquify', label: 'Liquify' },
   { id: 'fill', label: 'Fill Bucket' },
+  { id: 'easy-fill', label: 'Easy Fill Brush' },
   { id: 'gradient', label: 'Gradient' },
   { id: 'retouch', label: 'Retouch / Blend' },
   { id: 'shape', label: 'Shapes' },
@@ -209,6 +211,8 @@ function renderToolIcon(tool: ToolType): React.ReactNode {
       return <LiquifyIcon className={cls} />;
     case 'fill':
       return <PaintBucket className={cls} />;
+    case 'easy-fill':
+      return <PaintRoller className={cls} />;
     case 'gradient':
       return <Blend className={cls} />;
     case 'retouch':

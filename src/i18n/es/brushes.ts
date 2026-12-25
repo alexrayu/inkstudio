@@ -34,6 +34,7 @@ export const ES_BRUSHES: TranslationDictionary = {
   'grainMap::Flow': 'Sigue el trazo',
   'textureMode::Compare': 'Densidad comparada',
   'textureMode::Height': 'Altura',
+  'textureMode::Height (Linear)': 'Altura (lineal)',
   'textureMode::Outline': 'Contorno',
   'dualBlend::Lin Burn': 'Subexponer lineal',
   'dualBlend::Col Burn': 'Subexponer color',
@@ -959,7 +960,6 @@ export const ES_BRUSHES: TranslationDictionary = {
   'Sub Tool Shortcut': 'Atajo de subherramienta',
   'Sub Tool options for {name} (move group, shortcut, export)':
     'Opciones de subherramienta para {name} (mover de grupo, atajo, exportar)',
-  '+ Group': '+ Grupo',
   '+ Add Sub Tools': '+ Añadir subherramientas',
   '+ Create New Group': '+ Crear grupo nuevo',
   'New Group': 'Grupo nuevo',
@@ -1037,7 +1037,6 @@ export const ES_BRUSHES: TranslationDictionary = {
   'Reset brush to default': 'Restablecer el pincel a los valores predeterminados',
   'Brush reset to default': 'Pincel restablecido a los valores predeterminados',
   'Delete Brush': 'Eliminar pincel',
-  'Delete brush': 'Eliminar pincel',
   'Are you sure you want to delete this brush?': '¿Seguro que quieres eliminar este pincel?',
   'This permanently removes the brush from your library and cannot be undone.':
     'El pincel se quitará de forma permanente de la biblioteca y no se podrá deshacer.',
@@ -1070,7 +1069,6 @@ export const ES_BRUSHES: TranslationDictionary = {
   'Export .inkb': 'Exportar .inkb',
   'Export Brush (.inkb)': 'Exportar pincel (.inkb)',
   'Export Active Brush (.inkb)': 'Exportar el pincel activo (.inkb)',
-  'Export {name} (.inkb)': 'Exportar {name} (.inkb)',
   'Exported {fileName}': 'Se exportó {fileName}',
   'Export failed': 'Error de exportación',
   'Brush Export Failed': 'Error al exportar el pincel',
@@ -1503,7 +1501,9 @@ export const ES_BRUSHES: TranslationDictionary = {
   Studio: 'Estudio',
   Stab: 'Estab',
   Stabilization: 'Estabilización',
-  'Stabilization & Stroke': 'Estabilización y trazo',
+  'Steadies the line while you draw. 0 turns it off, except in Pull-String mode (status bar).':
+    'Estabiliza la línea mientras dibujas. 0 la desactiva, salvo en el modo Cuerda tensa (barra de estado).',
+  Stroke: 'Trazo',
   'Brush Tip': 'Punta del pincel',
   'Texture & Spray': 'Textura y pulverización',
   'Dynamics & Jitter': 'Dinámica y vibración',
@@ -1585,6 +1585,17 @@ export const ES_BRUSHES: TranslationDictionary = {
     'Rodea un lineart (por ejemplo, mechones de pelo) para rellenar solo las zonas cerradas de dentro sin afectar al fondo. Pulsa Esc para cancelar.',
   'Brush over outlines and tight corners to fill only tiny enclosed unfilled pixels. Press [ / ] to resize, Esc to cancel.':
     'Pasa el pincel por los bordes de las líneas y las esquinas cerradas para rellenar solo los píxeles pequeños sin rellenar. Pulsa [ / ] para cambiar el tamaño y Esc para cancelar.',
+
+  // Easy Fill Brush
+  'Easy Fill Brush': 'Pincel de relleno fácil',
+  Hatching: 'Tramado',
+  'Ignore Hatching': 'Ignorar el tramado',
+  'Brush over lineart to fill every area the stroke crosses':
+    'Pasa el pincel sobre el lineart para rellenar todas las zonas que cruce el trazo',
+  'Hatching and texture lines up to this wide do not stop the fill. 0 turns it off':
+    'El tramado y las líneas de textura de hasta este ancho no detienen el relleno. 0 lo desactiva',
+  'Brush across the areas you want to fill. Each one is filled up to its outline when you release. Press [ / ] to resize, Esc to cancel.':
+    'Pasa el pincel por las zonas que quieras rellenar. Al soltar, cada una se rellena hasta su contorno. Pulsa [ / ] para cambiar el tamaño y Esc para cancelar.',
 
   // Selection Tools
   Rect: 'Rectángulo',

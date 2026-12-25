@@ -2,8 +2,15 @@ import React, { act, useState } from 'react';
 import { createRoot, Root } from 'react-dom/client';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { AnimationTimeline } from '../AnimationTimeline';
-import { uiStoreActions, useUiStore } from '../../stores';
+import {
+  interactiveToolBridge,
+  uiStoreActions,
+  useAnimationCameraStore,
+  useLayerMotionStore,
+  useUiStore,
+} from '../../stores';
 import { AnimationTimeline as TimelineData, LayerItem } from '../../types/editor';
+import type { SymbolAction } from '../../utils/layerSymbols';
 import {
   AnimationCelInsertMode,
   createDefaultAnimationTimeline,
@@ -383,11 +390,17 @@ describe('AnimationTimeline UI — Cel Rearrangement & Individual Frame Counts',
       onAddCel?: (frameIndex: number) => void;
       onCelAction?: (mode: AnimationCelInsertMode, targetFrame: number) => void;
       onRenameCel?: (layerId: string, name: string) => void;
+      onSymbolAction?: (action: SymbolAction) => string | null;
+      onSelectLayer?: (layerId: string) => void;
+      onCollectCels?: () => void;
+      activeLayerId?: string;
+      layers?: LayerItem[];
     }
   ) {
     let latest = initial;
     const Harness: React.FC = () => {
       const [tl, setTl] = useState<TimelineData>(initial);
+      const [activeLayerId, setActiveLayerId] = useState(handlers?.activeLayerId ?? '');
       latest = tl;
       return (
         <AnimationTimeline
@@ -397,10 +410,17 @@ describe('AnimationTimeline UI — Cel Rearrangement & Individual Frame Counts',
             onCommit?.(next);
             setTl(next);
           }}
-          layers={layers}
+          layers={handlers?.layers ?? layers}
+          activeLayerId={activeLayerId}
           dimensions={{ width: 800, height: 600 }}
           onAddCel={handlers?.onAddCel ?? (() => {})}
           onCelAction={handlers?.onCelAction}
+          onSymbolAction={handlers?.onSymbolAction}
+          onCollectCels={handlers?.onCollectCels}
+          onSelectCelLayer={(id) => {
+            handlers?.onSelectLayer?.(id);
+            setActiveLayerId(id);
+          }}
           onDeleteCel={() => {}}
           onRenameCel={handlers?.onRenameCel}
         />
@@ -970,6 +990,274 @@ describe('AnimationTimeline UI — Cel Rearrangement & Individual Frame Counts',
     expect(getLatest().audioClips).toHaveLength(1);
   });
 
+  it('adds camera keys on the playhead, moves and deletes them, and keeps them while it is off', async () => {
+    let commits = 0;
+    const { Harness, getLatest } = createHarness(
+      { ...createDefaultAnimationTimeline(), totalFrames: 32 },
+      () => commits++
+    );
+    await mount(<Harness />);
+    const find = (testId: string) => dom.container.findByTestId(testId);
+    // The track is 960 px wide: 30 px per frame
+    const press = (testId: string, clientX: number) =>
+      act(() => {
+        invokeReactProp(find(testId), 'onPointerDown', {
+          button: 0,
+          clientX,
+          preventDefault: () => {},
+          stopPropagation: () => {},
+        });
+      });
+    const send = (type: string, init: Record<string, unknown> = {}) =>
+      act(() => {
+        dom.window.dispatchEvent({
+          type,
+          target: null,
+          preventDefault: () => {},
+          stopPropagation: () => {},
+          ...init,
+        });
+      });
+    const click = (testId: string) => act(() => invokeReactProp(find(testId), 'onClick'));
+    const type = (testId: string, value: string) => {
+      act(() => invokeReactProp(find(testId), 'onChange', { target: { value } }));
+      act(() => invokeReactProp(find(testId), 'onBlur'));
+    };
+    const frames = () => getLatest().camera!.keys.map((k) => k.frame);
+
+    expect(find('animation-camera-row')).toBeNull();
+    click('animation-camera-toggle');
+    expect(getLatest().camera).toMatchObject({ enabled: true, width: 800, height: 600 });
+    expect(useAnimationCameraStore.getState().isSelected).toBe(true);
+
+    // A change on a frame without a key adds one there
+    press('animation-camera-row', 10 * 30 + 5);
+    expect(getLatest().currentFrame).toBe(10);
+    type('animation-camera-zoom', '200');
+    expect(getLatest().camera!.keys[1]).toMatchObject({ frame: 10, x: 400, y: 300, zoom: 2 });
+    const before = commits;
+    type('animation-camera-zoom', '200');
+    type('animation-camera-zoom', 'abc');
+    expect(commits).toBe(before);
+
+    press('animation-camera-key-10', 315);
+    send('pointermove', { clientX: 315 + 90 });
+    expect(frames()).toEqual([0, 10]);
+    send('pointerup');
+    expect(frames()).toEqual([0, 13]);
+    expect(commits).toBe(before + 1);
+
+    press('animation-camera-key-13', 405);
+    send('pointermove', { clientX: 600 });
+    send('keydown', { key: 'Escape' });
+    expect(frames()).toEqual([0, 13]);
+
+    // A click goes to the key, Delete removes it, the last one stays
+    press('animation-camera-key-13', 405);
+    send('pointerup');
+    expect(getLatest().currentFrame).toBe(13);
+    // The keys belong to a text that opens
+    interactiveToolBridge.cancelTextOpening = () => {};
+    send('keydown', { key: 'Delete' });
+    interactiveToolBridge.cancelTextOpening = undefined;
+    expect(frames()).toEqual([0, 13]);
+    send('keydown', { key: 'Delete' });
+    expect(frames()).toEqual([0]);
+    press('animation-camera-key-0', 15);
+    send('pointerup');
+    send('keydown', { key: 'Delete' });
+    expect(frames()).toEqual([0]);
+
+    act(() => useAnimationCameraStore.setState({ isLookingThrough: true }));
+    click('animation-camera-toggle');
+    expect(getLatest().camera).toMatchObject({ enabled: false, keys: [{ frame: 0 }] });
+    expect(find('animation-camera-row')).toBeNull();
+    expect(useAnimationCameraStore.getState()).toMatchObject({
+      isSelected: false,
+      isLookingThrough: false,
+    });
+  });
+
+  it('animates the active layer, moves its keys and leaves it selected on the canvas', async () => {
+    const { Harness, getLatest } = createHarness(
+      { ...createDefaultAnimationTimeline(), totalFrames: 32, currentFrame: 4 },
+      undefined,
+      { activeLayerId: 'pose-2' }
+    );
+    await mount(<Harness />);
+    const find = (testId: string) => dom.container.findByTestId(testId);
+    const event = { button: 0, preventDefault: () => {}, stopPropagation: () => {} };
+    const press = (testId: string, clientX: number) =>
+      act(() => invokeReactProp(find(testId), 'onPointerDown', { ...event, clientX }));
+    const send = (type: string, init: Record<string, unknown> = {}) =>
+      act(() => dom.window.dispatchEvent({ ...event, type, target: null, ...init }));
+    const click = (testId: string) =>
+      act(async () => {
+        invokeReactProp(find(testId), 'onClick');
+        await Promise.resolve();
+      });
+    const type = (testId: string, value: string) => {
+      act(() => invokeReactProp(find(testId), 'onChange', { target: { value } }));
+      act(() => invokeReactProp(find(testId), 'onBlur'));
+    };
+    const motions = () => getLatest().motions!;
+    const selected = () => useLayerMotionStore.getState().selectedLayerId;
+
+    await click('animation-motion-add');
+    await vi.waitFor(() => expect(selected()).toBe('pose-2'));
+    // Without the engine the size of the drawing is unknown: the middle of the canvas
+    expect(motions()).toEqual([
+      {
+        layerId: 'pose-2',
+        pivotX: 400,
+        pivotY: 300,
+        keys: [{ frame: 4, x: 0, y: 0, scale: 1, rotation: 0, easing: 'ease' }],
+      },
+    ]);
+
+    press('animation-motion-pose-2-row', 10 * 30 + 5);
+    expect(getLatest().currentFrame).toBe(10);
+    type('animation-motion-x', '120');
+    type('animation-motion-scale', '50');
+    expect(motions()[0].keys[1]).toMatchObject({ frame: 10, x: 120, scale: 0.5 });
+    press('animation-motion-pose-2-key-10', 315);
+    send('pointermove', { clientX: 315 + 60 });
+    send('pointerup');
+    expect(motions()[0].keys.map((k) => k.frame)).toEqual([4, 12]);
+
+    // The same button only selects a motion that is already there
+    send('keydown', { key: 'Escape' });
+    expect(selected()).toBeNull();
+    await click('animation-motion-add');
+    expect(selected()).toBe('pose-2');
+    expect(motions()).toHaveLength(1);
+
+    // Delete takes the key on the playhead and never the last one
+    press('animation-motion-pose-2-key-12', 375);
+    send('pointerup');
+    send('keydown', { key: 'Delete' });
+    expect(motions()[0].keys.map((k) => k.frame)).toEqual([4]);
+    press('animation-motion-pose-2-key-4', 135);
+    send('pointerup');
+    send('keydown', { key: 'Delete' });
+    expect(motions()[0].keys).toHaveLength(1);
+
+    // One track is selected at a time
+    await click('animation-camera-toggle');
+    expect(selected()).toBeNull();
+    await click('animation-motion-header-pose-2');
+    expect(useAnimationCameraStore.getState().isSelected).toBe(false);
+    await click('animation-motion-delete');
+    expect(motions()).toEqual([]);
+    expect(selected()).toBeNull();
+  });
+
+  it('chooses the drawing of a symbol for a frame and goes on drawing on it', async () => {
+    const inMouth = (id: string) => ({ ...makeLayer(id, id), parentId: 'mouth' });
+    const symbolLayers: LayerItem[] = [
+      { ...makeLayer('mouth', 'Mouth'), type: 'folder' },
+      inMouth('open'),
+      inMouth('closed'),
+      makeLayer('cel', 'Cel'),
+    ];
+    const actions: SymbolAction[] = [];
+    const chosen: string[] = [];
+    const { Harness, getLatest } = createHarness(
+      {
+        ...createDefaultAnimationTimeline(),
+        totalFrames: 32,
+        cels: { 5: 'cel' },
+        symbols: [{ layerId: 'mouth', keys: [{ frame: 0, drawing: 'closed', easing: 'hold' }] }],
+      },
+      undefined,
+      {
+        layers: symbolLayers,
+        activeLayerId: 'closed',
+        onSelectLayer: (id) => chosen.push(id),
+        onSymbolAction: (action) => {
+          actions.push(action);
+          return 'symbolId' in action ? action.symbolId : null;
+        },
+      }
+    );
+    await mount(<Harness />);
+    const find = (testId: string) => dom.container.findByTestId(testId);
+    const event = { button: 0, preventDefault: () => {}, stopPropagation: () => {} };
+    const goTo = (frame: number) =>
+      act(() =>
+        invokeReactProp(find('animation-symbol-mouth-row'), 'onPointerDown', {
+          ...event,
+          clientX: frame * 30 + 5,
+        })
+      );
+    const click = (testId: string) => act(() => invokeReactProp(find(testId), 'onClick'));
+    const send = (type: string, init: Record<string, unknown> = {}) =>
+      act(() => dom.window.dispatchEvent({ ...event, type, target: null, ...init }));
+    const keys = () => getLatest().symbols![0].keys.map((k) => [k.frame, k.drawing]);
+
+    // The button selects the symbol of the active layer instead of making another one
+    click('animation-symbol-create');
+    expect(actions).toEqual([]);
+    goTo(5);
+    // Drawing goes on in the symbol, not on the cel of the frame
+    expect(chosen).toEqual([]);
+    click('animation-symbol-drawing-open');
+    expect(keys()).toEqual([
+      [0, 'closed'],
+      [5, 'open'],
+    ]);
+    expect(chosen).toEqual(['open']);
+    // The drawing that is already shown needs no other key
+    goTo(6);
+    click('animation-symbol-drawing-open');
+    expect(keys()).toHaveLength(2);
+    goTo(8);
+    click('animation-symbol-nothing');
+    expect(keys()[2]).toEqual([8, null]);
+    goTo(2);
+    expect(chosen).toEqual(['open', 'mouth', 'closed']);
+
+    click('animation-symbol-add');
+    click('animation-symbol-duplicate');
+    expect(actions).toEqual([
+      { type: 'add', symbolId: 'mouth' },
+      { type: 'duplicate', symbolId: 'mouth', drawingId: 'closed' },
+    ]);
+
+    // Delete belongs to the canvas once one has clicked there
+    goTo(8);
+    send('pointerdown', { target: null });
+    send('keydown', { key: 'Delete' });
+    expect(keys()).toHaveLength(3);
+    goTo(8);
+    send('pointerdown', { target: find('animation-symbol-mouth-row') });
+    send('keydown', { key: 'Delete' });
+    expect(keys()).toHaveLength(2);
+    click('animation-symbol-delete');
+    expect(getLatest().symbols).toEqual([]);
+  });
+
+  it('stays on another layer while drawing and goes to the cel of a new frame', async () => {
+    const chosen: string[] = [];
+    const initial = { ...createDefaultAnimationTimeline(), cels: { 0: 'pose-1', 1: 'pose-2' } };
+    const handlers = { onSelectLayer: (id: string) => chosen.push(id), layers };
+    const { Harness } = createHarness(initial, undefined, handlers);
+    await mount(<Harness />);
+    expect(chosen).toEqual(['pose-1']);
+    // A new thumbnail after a stroke
+    handlers.layers = layers.map((l) => ({ ...l, thumbnailUrl: 'data:' }));
+    act(() => root!.render(<Harness />));
+    expect(chosen).toEqual(['pose-1']);
+    const event = { button: 0, preventDefault: () => {}, stopPropagation: () => {} };
+    act(() =>
+      invokeReactProp(dom.container.findByTestId('animation-frame-ruler'), 'onPointerDown', {
+        ...event,
+        clientX: 960 / initial.totalFrames + 5,
+      })
+    );
+    expect(chosen).toEqual(['pose-1', 'pose-2']);
+  });
+
   it('switches automatic cels off from the Add Cel menu', async () => {
     const before = useUiStore.getState().appSettings;
     const { Harness } = createHarness(createDefaultAnimationTimeline());
@@ -984,6 +1272,34 @@ describe('AnimationTimeline UI — Cel Rearrangement & Individual Frame Counts',
         });
       });
       expect(useUiStore.getState().appSettings.autoCreateAnimationCels).toBe(false);
+    } finally {
+      act(() => uiStoreActions.updateAppSettings(before));
+    }
+  });
+
+  it('collects the cels when the user wants them in a folder', async () => {
+    const before = useUiStore.getState().appSettings;
+    const onCollectCels = vi.fn();
+    const { Harness } = createHarness(createDefaultAnimationTimeline(), undefined, {
+      onCollectCels,
+    });
+    await mount(<Harness />);
+    const toggle = (checked: boolean) =>
+      act(() => {
+        invokeReactProp(dom.container.findByTestId('animation-group-cels'), 'onChange', {
+          target: { checked },
+        });
+      });
+    try {
+      act(() => {
+        invokeReactProp(dom.container.findByTestId('animation-cel-actions-btn'), 'onClick');
+      });
+      toggle(true);
+      expect(useUiStore.getState().appSettings.groupAnimationCels).toBe(true);
+      expect(onCollectCels).toHaveBeenCalledTimes(1);
+      toggle(false);
+      expect(useUiStore.getState().appSettings.groupAnimationCels).toBe(false);
+      expect(onCollectCels).toHaveBeenCalledTimes(1);
     } finally {
       act(() => uiStoreActions.updateAppSettings(before));
     }

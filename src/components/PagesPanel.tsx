@@ -386,8 +386,8 @@ export const PagesPanel: React.FC<PagesPanelProps> = React.memo(({ onOpenFile })
             <X className="w-3 h-3" />
           </button>
         </div>
-        <div className="grid grid-cols-2 gap-1">
-          <div className="col-span-2 flex items-center gap-1">
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(70px,1fr))] gap-1">
+          <div className="col-span-full flex items-center gap-1">
             <select
               aria-label={t('Page View')}
               value={layout.facing ? 'facing' : 'single'}
@@ -470,7 +470,7 @@ export const PagesPanel: React.FC<PagesPanelProps> = React.memo(({ onOpenFile })
         ))}
       </div>
 
-      <div className="px-1.5 py-1 flex items-center justify-between border-t border-ui-subtle bg-ui-header shrink-0">
+      <div className="px-1.5 py-1 flex flex-wrap items-center justify-between border-t border-ui-subtle bg-ui-header shrink-0">
         <button type="button" disabled={activeIndex === 0} onClick={() => void projectManager.stepPage(-1)} title={t('Previous Page')} className={ICON_BUTTON}>
           <ChevronLeft className="w-3.5 h-3.5" />
         </button>

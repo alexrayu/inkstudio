@@ -1245,6 +1245,31 @@ mod thumbnail_tests {
     }
 
     #[test]
+    fn preview_of_a_frame_follows_the_mask_and_opacity_of_the_folder_around_it() {
+        use crate::document::LayerType;
+        let mut doc = framed_document(true);
+        let mut meta = LayerNodeMeta::new_raster("outer", "Outer");
+        meta.layer_type = LayerType::Folder;
+        meta.opacity = 0.5;
+        let mut outer = LayerNode::new(meta, TileFormat::Color32Bit);
+        // Hides the left half of the page
+        outer.grid.has_mask = true;
+        outer.meta.has_mask = true;
+        outer.grid.write_mask8_rect(&vec![0u8; 50 * 100], RectI32::new(0, 0, 50, 100), None).unwrap();
+        doc.layers[0].meta.parent_id = Some("outer".to_string());
+        doc.layers.insert(0, outer);
+
+        assert_eq!(preview_pixel(&doc, 30, 40), [255, 255, 255, 255], "masked layer");
+        assert_eq!(preview_pixel(&doc, 30, 20), [255, 255, 255, 255], "masked border");
+        let half = |[r, g, b, _]: [u8; 4]| [r, g, b].map(|v| v.abs_diff(128) <= 1);
+        let layer = preview_pixel(&doc, 65, 40);
+        assert!(layer[2] == 255 && half(layer)[..2] == [true, true], "half of the layer: {layer:?}");
+        let border = preview_pixel(&doc, 65, 20);
+        assert!(border[0] == 255 && half(border)[1..] == [true, true], "half of the border: {border:?}");
+        assert_eq!(preview_pixel(&doc, 65, 80), [255, 255, 255, 255], "outside the frame");
+    }
+
+    #[test]
     fn preview_of_a_frame_without_clipping_lets_layers_through() {
         assert_eq!(preview_pixel(&framed_document(false), 50, 80), [0, 0, 255, 255]);
     }

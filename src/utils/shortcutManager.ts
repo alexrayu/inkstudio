@@ -230,6 +230,15 @@ export const DEFAULT_COMMANDS: readonly CommandDefinition[] = [
     springLoaded: true,
   },
   {
+    id: 'tool.easyFill',
+    label: 'Easy Fill Brush',
+    description: 'Brush over lineart to fill every area the stroke crosses',
+    category: 'Tools',
+    defaultShortcut: '',
+    toolId: 'easy-fill',
+    springLoaded: true,
+  },
+  {
     id: 'tool.lassoErase',
     label: 'Lasso Erase',
     description: 'Draw a freehand lasso to erase inside the enclosed area',
@@ -655,7 +664,7 @@ export const DEFAULT_COMMANDS: readonly CommandDefinition[] = [
   {
     id: 'layer.mergeDown',
     label: 'Merge with Layer Below',
-    description: 'Merge the active layer into the raster layer below it',
+    description: 'Merge the selected layers, or the active layer into the raster layer below it',
     category: 'Layer',
     defaultShortcut: 'Ctrl+E',
   },

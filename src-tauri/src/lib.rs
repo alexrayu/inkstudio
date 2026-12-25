@@ -1,6 +1,8 @@
 mod clip_correction;
 pub mod clip_parser;
 mod clip_writer;
+mod csp_fonts;
+mod csp_import;
 mod dcomp_host;
 mod deep_link;
 mod doc_wire;
@@ -19,9 +21,11 @@ mod native_docs;
 mod native_engine;
 mod native_tools;
 mod os_hotkeys;
+mod private_fonts;
 mod project;
 mod project_clip_import;
 mod project_export;
+mod prores;
 mod psd_parser;
 mod raster_journal;
 mod raster_ops;
@@ -1631,6 +1635,7 @@ async fn native_engine_render_navigator_preview(
     apply_value_check: Option<bool>,
 ) -> Result<tauri::ipc::Response, String> {
     let opts = ink_engine::FlattenOptions {
+        view: None,
         max_dim: Some(max_dim.unwrap_or(512).clamp(64, 1024)),
         region: None,
         fill_white_background: !show_checkerboard.unwrap_or(false),
@@ -1639,6 +1644,8 @@ async fn native_engine_render_navigator_preview(
         soft_proof: soft_proof.unwrap_or_default(),
         apply_value_check: apply_value_check.unwrap_or(false),
         cel_visibility_overrides: std::collections::HashMap::new(),
+        layer_poses: std::collections::HashMap::new(),
+        moments: Vec::new(),
         onion_skin_frames: Vec::new(),
     };
     let (w, h, rgba) = tokio::task::spawn_blocking(move || {
@@ -2557,6 +2564,7 @@ async fn native_engine_update_layer(
     Ok(snap)
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 async fn native_engine_sync_layers(
     app: tauri::AppHandle,
@@ -2566,6 +2574,7 @@ async fn native_engine_sync_layers(
     record_history: Option<bool>,
     history_label: Option<String>,
     duplicates: Option<Vec<(String, String)>>,
+    document_state_delta: Option<serde_json::Value>,
 ) -> Result<ink_engine::DocumentMetaSnapshot, String> {
     native_engine::wait_for_init().await;
     let rec = record_history.unwrap_or(false);
@@ -2578,6 +2587,7 @@ async fn native_engine_sync_layers(
             rec,
             history_label,
             &duplicates.unwrap_or_default(),
+            document_state_delta,
         )
     })
     .await
@@ -2666,6 +2676,24 @@ async fn native_engine_merge_folder(
 }
 
 #[tauri::command]
+async fn native_engine_merge_layers(
+    app: tauri::AppHandle,
+    doc_id: String,
+    layer_ids: Vec<String>,
+    new_layer_id: String,
+) -> Result<ink_engine::DocumentMetaSnapshot, String> {
+    let doc_id_emit = doc_id.clone();
+    let (snap, collab) = tauri::async_runtime::spawn_blocking(move || {
+        native_docs::merge_layers(&doc_id, layer_ids, new_layer_id)
+    })
+    .await
+    .map_err(|e| format!("Merge layers worker failed: {e}"))??;
+    emit_doc_history(&app, &doc_id_emit, &snap.history);
+    native_tools::emit_collab_local_pixels(&app, collab);
+    Ok(snap)
+}
+
+#[tauri::command]
 async fn native_engine_merge_visible_to_new_layer(
     app: tauri::AppHandle,
     doc_id: String,
@@ -2748,6 +2776,8 @@ async fn native_engine_resize_canvas(
     scale_content: Option<bool>,
     bg_hex: Option<String>,
     record_history: Option<bool>,
+    document_state_delta: Option<serde_json::Value>,
+    contents: Option<Vec<ink_engine::history::ResizedContent>>,
 ) -> Result<ink_engine::DocumentMetaSnapshot, String> {
     let rec = record_history.unwrap_or(true);
     let doc_id_emit = doc_id.clone();
@@ -2760,6 +2790,8 @@ async fn native_engine_resize_canvas(
             scale_content.unwrap_or(false),
             bg_hex.as_deref().unwrap_or("#ffffff"),
             rec,
+            document_state_delta,
+            contents.unwrap_or_default(),
         )
     })
     .await
@@ -2811,6 +2843,36 @@ async fn native_engine_ingest_dirty_rect(
         emit_doc_history(&app, &doc_id_for_emit, &snap.history);
     }
     native_tools::emit_collab_local_pixels(&app, collab);
+    Ok(snap)
+}
+
+#[tauri::command]
+async fn native_engine_commit_text_layer(
+    app: tauri::AppHandle,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ink_engine::DocumentMetaSnapshot, String> {
+    let body = raw_body(&request)?.to_vec();
+    let (snap, collab) =
+        tauri::async_runtime::spawn_blocking(move || native_docs::commit_text_layer(&body))
+            .await
+            .map_err(|e| format!("Text layer commit worker failed: {e}"))??;
+    emit_doc_history(&app, &snap.id, &snap.history);
+    native_tools::emit_collab_local_pixels(&app, collab);
+    Ok(snap)
+}
+
+#[tauri::command]
+async fn native_engine_rasterize_layer(
+    app: tauri::AppHandle,
+    doc_id: String,
+    layer_id: String,
+) -> Result<ink_engine::DocumentMetaSnapshot, String> {
+    let snap = tauri::async_runtime::spawn_blocking(move || {
+        native_docs::rasterize_layer(&doc_id, &layer_id)
+    })
+    .await
+    .map_err(|e| format!("Rasterize layer worker failed: {e}"))??;
+    emit_doc_history(&app, &snap.id, &snap.history);
     Ok(snap)
 }
 
@@ -3035,13 +3097,73 @@ async fn get_system_hardware_info() -> Result<system_perf::SystemHardwareInfo, S
         .map_err(|e| format!("Failed to query system hardware info: {}", e))
 }
 
-/// Installed font family names for the Text tool, for WebViews without `queryLocalFonts`
-/// (WebKitGTK). Empty on platforms whose WebView has that API.
+/// Installed font family names for the Text tool.
 #[tauri::command]
 async fn list_system_fonts() -> Result<Vec<String>, String> {
     tokio::task::spawn_blocking(system_fonts::list_system_font_families)
         .await
         .map_err(|e| format!("Failed to list system fonts: {}", e))
+}
+
+/// Runs `work` with the folder of the fonts that the user added to the app.
+async fn with_private_fonts<T: Send + 'static>(
+    app: tauri::AppHandle,
+    work: impl FnOnce(&Path) -> T + Send + 'static,
+) -> Result<T, String> {
+    let dir = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| format!("No folder for fonts: {e}"))?
+        .join("fonts");
+    tokio::task::spawn_blocking(move || work(&dir))
+        .await
+        .map_err(|e| format!("Font worker failed: {e}"))
+}
+
+#[tauri::command]
+async fn private_fonts_list(app: tauri::AppHandle) -> Result<Vec<private_fonts::PrivateFont>, String> {
+    with_private_fonts(app, |dir| private_fonts::list(dir, system_fonts::list_system_font_families)).await
+}
+
+/// Adds the font file in the request body.
+#[tauri::command]
+async fn private_fonts_add(
+    app: tauri::AppHandle,
+    request: tauri::ipc::Request<'_>,
+) -> Result<private_fonts::AddResult, String> {
+    let data = raw_body(&request)?.to_vec();
+    with_private_fonts(app, move |dir| {
+        private_fonts::add(dir, &data, system_fonts::list_system_font_families).into()
+    })
+    .await
+}
+
+/// Adds a font file that is on this computer, such as one of another program.
+#[tauri::command]
+async fn private_fonts_add_path(
+    app: tauri::AppHandle,
+    path: PathBuf,
+) -> Result<private_fonts::AddResult, String> {
+    with_private_fonts(app, move |dir| {
+        private_fonts::add_path(dir, &path, system_fonts::list_system_font_families).into()
+    })
+    .await
+}
+
+#[tauri::command]
+async fn private_fonts_read(
+    app: tauri::AppHandle,
+    id: String,
+    index: usize,
+) -> Result<tauri::ipc::Response, String> {
+    with_private_fonts(app, move |dir| private_fonts::read(dir, &id, index))
+        .await?
+        .map(tauri::ipc::Response::new)
+}
+
+#[tauri::command]
+async fn private_fonts_remove(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    with_private_fonts(app, move |dir| private_fonts::remove(dir, &id)).await?
 }
 
 #[tauri::command]
@@ -3732,6 +3854,11 @@ pub fn run() {
             native_save_file_with_dialog,
             parse_sut_sqlite,
             parse_sutg_sqlite,
+            csp_import::csp_import_choose,
+            csp_import::csp_import_scan,
+            csp_import::csp_import_scan_fonts,
+            csp_import::csp_import_read_file,
+            csp_import::csp_import_read_group,
             native_flate_compress,
             native_flate_decompress,
             tablet_start_input,
@@ -3801,11 +3928,14 @@ pub fn run() {
             native_engine_set_background_color,
             native_engine_merge_down,
             native_engine_merge_folder,
+            native_engine_merge_layers,
             native_engine_merge_visible_to_new_layer,
             native_engine_add_mask,
             native_engine_remove_mask,
             native_engine_resize_canvas,
             native_engine_ingest_dirty_rect,
+            native_engine_commit_text_layer,
+            native_engine_rasterize_layer,
             native_engine_undo,
             native_engine_redo,
             native_engine_jump_history,
@@ -3849,6 +3979,8 @@ pub fn run() {
             native_tools::native_lasso_fill_doc,
             native_tools::native_enclose_fill_doc,
             native_tools::native_paint_unfilled_doc,
+            native_tools::native_easy_fill_doc,
+            native_tools::native_easy_fill_preview,
             native_tools::native_pick_color,
             native_tools::native_transform_begin,
             native_tools::native_transform_update,
@@ -3887,11 +4019,19 @@ pub fn run() {
             native_engine_export_image_to_path,
             native_tools::native_engine_import_image_layer,
             native_tools::native_engine_read_layer_rgba,
+            native_tools::native_engine_layer_content_bounds,
+            native_tools::native_engine_painted_layers,
+            native_tools::native_engine_render_prores_frame,
             native_tools::native_engine_read_layer_mask_rgba,
             os_hotkeys_sync,
             os_hotkeys_stop,
             get_system_hardware_info,
             list_system_fonts,
+            private_fonts_list,
+            private_fonts_add,
+            private_fonts_add_path,
+            private_fonts_read,
+            private_fonts_remove,
             get_scratch_disk_usage,
             apply_performance_config,
             purge_unused_scratch_files,

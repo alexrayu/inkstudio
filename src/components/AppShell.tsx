@@ -30,6 +30,7 @@ import {
   FrameDragPreview,
   LassoFillPreview,
 } from '../hooks/drawing/useShapeAndFillTools';
+import type { FillAreaPreview } from '../hooks/drawing/easyFillPreview';
 import { extractPersistableTextStyle } from '../utils/textSettings';
 import type { GradientMeshMarqueeRect } from '../hooks/drawing/useGradientTool';
 import type { FrameEditOverlay } from '../utils/frameEditGeometry';
@@ -40,6 +41,7 @@ import {
 } from '../utils/fileDropImport';
 import { HalftoneDotShape } from '../utils/screentoneEngine';
 import type { AnimationCelInsertMode } from '../utils/animationEngine';
+import type { SymbolAction } from '../utils/layerSymbols';
 import { applyInterfaceScale, DEFAULT_INTERFACE_SCALE, getEffectivePhysicalDpr } from '../utils/interfaceScale';
 import { LinuxWindowIntegration } from './LinuxWindowIntegration';
 import { MacNativeMenuSync } from './MacNativeMenuSync';
@@ -208,6 +210,7 @@ interface CanvasAreaContainerProps {
   shapeDragPreview?: ShapeDragPreview | null;
   quickShapePreview?: QuickShapePreviewState | null;
   lassoFillPreview?: LassoFillPreview | null;
+  fillAreaPreview?: FillAreaPreview | null;
   gradientDragPreview?: GradientDragPreview | null;
   gradientMesh?: GradientMeshState | null;
   gradientMeshMarqueeRect?: GradientMeshMarqueeRect | null;
@@ -224,6 +227,8 @@ interface CanvasAreaContainerProps {
   onUpdateAnimationTimeline: (timeline: AnimationTimeline | null) => void;
   onAddAnimationCel: (frameIndex: number) => void;
   onAnimationCelAction: (mode: AnimationCelInsertMode, targetFrame: number) => void;
+  onSymbolAction: (action: SymbolAction) => string | null;
+  onCollectCels: () => void;
   onDeleteAnimationCel: (frameIndex: number) => void;
   onSelectCelLayer: (layerId: string) => void;
   onRenameCelLayer: (layerId: string, name: string) => void;
@@ -418,6 +423,7 @@ const CanvasAreaContainer: React.FC<CanvasAreaContainerProps> = React.memo((prop
       shapeDragPreview={props.shapeDragPreview}
       quickShapePreview={props.quickShapePreview}
       lassoFillPreview={props.lassoFillPreview}
+      fillAreaPreview={props.fillAreaPreview}
       gradientDragPreview={props.gradientDragPreview}
       gradientMesh={props.gradientMesh}
       gradientMeshMarqueeRect={props.gradientMeshMarqueeRect}
@@ -435,6 +441,8 @@ const CanvasAreaContainer: React.FC<CanvasAreaContainerProps> = React.memo((prop
       onUpdateAnimationTimeline={props.onUpdateAnimationTimeline}
       onAddAnimationCel={props.onAddAnimationCel}
       onAnimationCelAction={props.onAnimationCelAction}
+      onSymbolAction={props.onSymbolAction}
+      onCollectCels={props.onCollectCels}
       onDeleteAnimationCel={props.onDeleteAnimationCel}
       onSelectCelLayer={props.onSelectCelLayer}
       onRenameCelLayer={props.onRenameCelLayer}

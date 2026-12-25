@@ -3068,6 +3068,9 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
               targetLayer.maskThumbnailUrl
           );
           const isAdj = targetLayer.type === 'adjustment';
+          const isMultiSelection = Boolean(
+            selectedLayerIds && selectedLayerIds.length > 1 && selectedLayerIds.includes(targetLayer.id)
+          );
 
           // Portal to <body>: each dock column is its own stacking context (z-10), so a
           // menu rendered inside it is painted under the neighbouring column.
@@ -3086,6 +3089,20 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
               <div className="px-2.5 py-1 text-[10px] text-ui-muted truncate">
                 {targetLayer.name}
               </div>
+
+              {onMergeDown && isMultiSelection && (
+                <button
+                  type="button"
+                  data-testid="context-menu-merge-selected"
+                  onClick={() => {
+                    onMergeDown();
+                    setContextMenu(null);
+                  }}
+                  className="w-full text-left px-2.5 py-1 rounded-ui-xs hover:bg-ui-control-hover cursor-pointer"
+                >
+                  {t('Merge Selected Layers')}
+                </button>
+              )}
 
               {/* Layer Color Label Quick Picker */}
               {onSetLayerColorLabel && (
@@ -3362,7 +3379,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                         : t('Lock Transparent Pixels')}
                     </button>
                   )}
-                  {onMergeDown && targetLayer.type === 'raster' && (
+                  {onMergeDown && !isMultiSelection && targetLayer.type === 'raster' && (
                     <button
                       type="button"
                       data-testid="context-menu-merge-down"

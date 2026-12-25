@@ -158,6 +158,7 @@ export interface UseDrawingHistoryResult {
   canRedo: boolean;
   pushHistoryStep: PushHistoryStepFn;
   flushPendingHistoryTasks: () => void;
+  runAfterHistory: (task: () => void) => void;
   enqueueHistoryTask: (task: () => void) => void;
   jumpToHistoryIndex: (targetIndex: number) => Promise<void>;
   undo: () => void;
@@ -250,7 +251,8 @@ export function useDrawingHistory({
     [resolveSnapshotIndex]
   );
 
-  /** Stroke lists when the running undo or redo was sent: a different list now means an edit. */
+  /** Texts and stroke lists when the running undo or redo was sent: another one means an edit. */
+  const textsBeforeStepRef = useRef(new Map<string, LayerItem['textData']>());
   const strokeListsBeforeStepRef = useRef(new Map<string, VectorStroke[] | undefined>());
 
   const applyNativeMutationResult = useCallback(
@@ -284,9 +286,25 @@ export function useDrawingHistory({
         dimensionsRef.current = res.doc.dimensions;
         documentStoreActions.setDimensions(res.doc.dimensions, res.doc.id);
       }
+      const redraw = new Set<LayerItem>();
       if (res.layersChanged) {
-        const hydrated = res.doc.layers.map(fromNativeLayerNodeMeta);
         const prevLayers = layersRef.current ?? [];
+        const hydrated = res.doc.layers.map(fromNativeLayerNodeMeta).map((layer) => {
+          const live = prevLayers.find((l) => l.id === layer.id);
+          if (!live || !textsBeforeStepRef.current.has(layer.id)) return layer;
+          // The engine gets edits made during the step after it
+          if (live.textData !== textsBeforeStepRef.current.get(layer.id)) {
+            return { ...layer, name: live.name, type: live.type, textData: live.textData };
+          }
+          if (live.vectorStrokes === strokeListsBeforeStepRef.current.get(layer.id)) return layer;
+          const edited = { ...layer, vectorStrokes: live.vectorStrokes };
+          for (const { layerId, change } of res.strokeChanges ?? []) {
+            if (layerId !== layer.id) continue;
+            edited.vectorStrokes = applyStrokeListChange(edited.vectorStrokes ?? [], change);
+            redraw.add(edited);
+          }
+          return edited;
+        });
         const prevActive = activeLayerIdRef.current;
         const nextActive = res.doc.activeLayerId ?? hydrated[0]?.id ?? '';
         layersRef.current = hydrated;
@@ -305,7 +323,6 @@ export function useDrawingHistory({
       }
       // The rest of the layer tree stays as it is: replacing it would end solo mode
       if (!res.layersChanged) {
-        const redraw = new Set<LayerItem>();
         for (const { layerId, change } of res.strokeChanges ?? []) {
           const layer = layersRef.current?.find((l) => l.id === layerId);
           if (!layer) continue;
@@ -314,11 +331,11 @@ export function useDrawingHistory({
           strokeListsBeforeStepRef.current.set(layerId, edited ? undefined : layer.vectorStrokes);
           if (edited) redraw.add(layer);
         }
-        // An edit made during the step was drawn with the strokes from before it
-        for (const layer of redraw) {
-          const paths = toNativeVectorStrokes(layer.vectorStrokes ?? []);
-          void nativeRasterizeVectorLayer(layer.id, paths, false, res.doc.id).catch(() => {});
-        }
+      }
+      // An edit made during the step was drawn with the strokes from before it
+      for (const layer of redraw) {
+        const paths = toNativeVectorStrokes(layer.vectorStrokes ?? []);
+        void nativeRasterizeVectorLayer(layer.id, paths, false, res.doc.id).catch(() => {});
       }
       if (res.changedLayerIds.length > 0) {
         void requestNativeThumbnails(res.doc.id, res.changedLayerIds);
@@ -330,6 +347,10 @@ export function useDrawingHistory({
         res.documentStateDelta
       ) {
         documentStoreActions.markDocumentDirty(res.doc.id, true);
+      }
+      // A canvas resize was undone or redone
+      if (res.dimensionsChanged) {
+        recoveryService.notifyCanvasResized(res.doc.id, Promise.resolve());
       }
       return true;
     },
@@ -507,6 +528,9 @@ export function useDrawingHistory({
             strokeListsBeforeStepRef.current = new Map(
               (layersRef.current ?? []).map((l) => [l.id, l.vectorStrokes])
             );
+            textsBeforeStepRef.current = new Map(
+              (layersRef.current ?? []).map((l) => [l.id, l.textData])
+            );
             const result = await executor({ docId, opSeq, docGen });
             finish(result);
           } catch (err) {
@@ -523,6 +547,25 @@ export function useDrawingHistory({
       });
     },
     [abortActiveStrokeRef, drainHistoryOpQueue, flushPendingHistoryTasks, isDrawingRef, layersRef]
+  );
+
+  /**
+   * Runs `task` at once, or in its turn behind undo and redo steps that are still on their way.
+   * Dropped with them when the document changes.
+   */
+  const runAfterHistory = useCallback(
+    (task: () => void) => {
+      const run = () => {
+        flushPendingHistoryTasks();
+        task();
+      };
+      if (!historyOpInFlightRef.current && historyOpQueueRef.current.length === 0) {
+        run();
+        return;
+      }
+      historyOpQueueRef.current.push({ run: async () => run(), cancel: () => {} });
+    },
+    [flushPendingHistoryTasks]
   );
 
   const emitHistoryActionToast = useCallback(
@@ -818,6 +861,7 @@ export function useDrawingHistory({
     canRedo,
     pushHistoryStep,
     flushPendingHistoryTasks,
+    runAfterHistory,
     enqueueHistoryTask,
     jumpToHistoryIndex,
     undo,

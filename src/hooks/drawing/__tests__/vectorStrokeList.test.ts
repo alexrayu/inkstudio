@@ -76,7 +76,7 @@ describe('stroke list of vector layers', () => {
     peers.connected = false;
   });
 
-  function history(layers: LayerItem[]) {
+  function history(layers: LayerItem[], layersRef = { current: layers }) {
     const ref = <T,>(current: T) => ({ current });
     return useDrawingHistory({
       activeSessionId: 'doc',
@@ -85,7 +85,7 @@ describe('stroke list of vector layers', () => {
       dimensions: dims,
       dimensionsRef: ref(dims),
       activeLayerIdRef: ref('v'),
-      layersRef: ref(layers),
+      layersRef,
       isDrawingRef: ref(false),
       lastStrokeEndRef: ref(null),
       abortActiveStrokeRef: ref(() => {}),
@@ -199,6 +199,47 @@ describe('stroke list of vector layers', () => {
     );
     // Peers get the exact tiles: a list would make them wipe pixels that no stroke describes
     expect(peers.sendLayerUpdate).not.toHaveBeenCalled();
+  });
+
+  it('keeps edits of other layers made during an undo that replaces the layers', async () => {
+    const [old, late] = [stroke('old', 50), stroke('late', 120)];
+    const text = (id: string, words: string) =>
+      ({ id, name: words, type: 'text', visible: true, textData: { text: words } }) as LayerItem;
+    const layers = [vectorLayer([old]), text('t', 'new'), text('other', 'other')];
+    const layersRef = { current: layers };
+    bridge.undo.mockImplementation(async () => {
+      layersRef.current = [vectorLayer([old, late]), layers[1], text('other', 'edited')];
+      return {
+        doc: {
+          id: 'doc',
+          dimensions: dims,
+          layers: [vectorLayer([old]), text('t', 'old'), text('other', 'other')],
+          history: { entries: [], index: 0, canUndo: false, canRedo: true },
+        },
+        layersChanged: true,
+        dimensionsChanged: false,
+        changedLayerIds: ['t'],
+        changedTiles: {},
+      };
+    });
+    history(layers, layersRef).undo();
+    await vi.waitFor(() => expect(layersRef.current[1].name).toBe('old'));
+    expect(layersRef.current[0].vectorStrokes).toEqual([old, late]);
+    expect(layersRef.current[2]).toMatchObject({ name: 'edited', textData: { text: 'edited' } });
+  });
+
+  it('moves back the strokes under a stroke drawn while a canvas resize is undone', async () => {
+    const [old, moved, late] = [stroke('old', 50), stroke('old', 150), stroke('late', 120)];
+    const layersRef = { current: [vectorLayer([moved])] };
+    undoOf([old], [moved], () => {
+      layersRef.current = [vectorLayer([moved, late])];
+    });
+    const undone = bridge.undo.getMockImplementation()!;
+    bridge.undo.mockImplementation(async () => ({ ...(await undone()), layersChanged: true }));
+    history(layersRef.current, layersRef).undo();
+    await vi.waitFor(() => expect(layersRef.current[0].vectorStrokes).toEqual([old, late]));
+    const paths = (bridge.rasterize.mock.calls[0] as unknown[])[1] as { id: string }[];
+    expect(paths.map((p) => p.id)).toEqual(['old', 'late']);
   });
 
   it('keeps a stroke drawn while the canvas is being cleared, and all strokes if that fails', async () => {

@@ -83,6 +83,7 @@ export interface UseAppMenuSectionsParams {
   hasOpenDocument: boolean;
   dimensions: CanvasDimensions;
   layers: LayerItem[];
+  selectedLayerIds: string[];
   activeLayer: LayerItem | undefined;
   activeLayerId: string;
   selection: CanvasSelection | null;
@@ -178,6 +179,7 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
     hasOpenDocument,
     dimensions,
     layers,
+    selectedLayerIds,
     activeLayer,
     activeLayerId,
     selection,
@@ -379,6 +381,15 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
               input.click();
             },
           },
+          ...(isTauriEnvironment()
+            ? [
+                {
+                  id: 'file-import-clip-studio',
+                  label: t('Import from Clip Studio...'),
+                  onClick: () => uiStoreActions.setClipStudioImportOpen(true),
+                },
+              ]
+            : []),
           {
             id: 'file-export-brush',
             label: t('Export Active Brush (.inkb)...'),
@@ -970,10 +981,13 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
           },
           {
             id: 'layer-merge-down',
-            label: t('Merge with Layer Below'),
+            label: selectedLayerIds.length > 1 ? t('Merge Selected Layers') : t('Merge with Layer Below'),
             shortcut: sc('layer.mergeDown'),
-            disabled: !hasOpenDocument || !activeLayer || activeLayer.type !== 'raster' || layers.length <= 1,
-            onClick: handleMergeDown,
+            disabled:
+              !hasOpenDocument ||
+              (selectedLayerIds.length <= 1 &&
+                (!activeLayer || activeLayer.type !== 'raster' || layers.length <= 1)),
+            onClick: () => handleMergeDown(),
           },
           {
             id: 'layer-merge-visible-new',
@@ -2240,6 +2254,7 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
       handleInvertSelection,
       handleMergeDown,
       handleMergeFolder,
+      selectedLayerIds,
       handleMoveSelectionToNewLayer,
       handleOpenAdjustmentModal,
       handleOpenFilter,

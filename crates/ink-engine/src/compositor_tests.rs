@@ -2635,9 +2635,9 @@ fn test_wave2a_unit_cursor_tilt_extent_tree_cache_and_ants_throttle() {
     let mut tracker = LayerStackCacheTracker::new();
     let display = CompositorDisplayConfig::default();
     let cam = CameraState::default();
-    let _ = tracker.evaluate_cached(&doc, &display, 256, 256, 1.0, &cam);
-    let _ = tracker.evaluate_cached(&doc, &display, 256, 256, 1.0, &cam);
-    let _ = tracker.evaluate_cached(&doc, &display, 256, 256, 1.0, &cam);
+    let _ = tracker.evaluate_cached(&doc, &display, &Default::default(), 256, 256, 1.0, &cam);
+    let _ = tracker.evaluate_cached(&doc, &display, &Default::default(), 256, 256, 1.0, &cam);
+    let _ = tracker.evaluate_cached(&doc, &display, &Default::default(), 256, 256, 1.0, &cam);
     let (hits, misses) = tracker.tree_cache_stats();
     assert_eq!(misses, 1, "Unchanged topology must compile tree only once");
     assert_eq!(hits, 2, "Repeated unchanged frames must hit compiled tree cache");
@@ -5458,5 +5458,333 @@ fn test_cpu_preview_draws_comic_frames_like_the_gpu() {
                 assert_same_picture(&case.doc.id, "preview", &gpu, &preview.unwrap().2);
             }
         }
+    }
+}
+
+/// Frames of a 2D camera (`FlattenOptions::view`)
+mod camera_picture {
+    use super::*;
+    use crate::compositor::FlattenView;
+    use crate::io::camera_view::sample_view_rgba;
+
+    const RED: [u8; 4] = [255, 0, 0, 255];
+    const BLUE: [u8; 4] = [0, 0, 255, 255];
+
+    /// Red with a blue top left quarter
+    fn quarter_doc(w: u32, h: u32) -> Document {
+        let mut doc = make_empty_doc("doc-camera", w, h);
+        doc.layers.push(LayerNode {
+            meta: LayerNodeMeta::new_raster("art", "Art"),
+            grid: SparseLayerGrid::new(TileFormat::Color32Bit),
+        });
+        fill_layer_rect(&mut doc, "art", RectI32::new(0, 0, w, h), RED);
+        fill_layer_rect(&mut doc, "art", RectI32::new(0, 0, w / 2, h / 2), BLUE);
+        doc
+    }
+
+    fn view(width: u32, height: u32, zoom: f32, rotation: f32) -> FlattenView {
+        let (pan_x, pan_y) = (width as f32 / 2.0, height as f32 / 2.0);
+        let camera = CameraState { pan_x, pan_y, zoom, rotation, ..Default::default() };
+        FlattenView { width, height, camera }
+    }
+
+    #[test]
+    fn shows_what_the_camera_sees() {
+        let _dx12_guard = crate::lock_dx12_test();
+        let Some(mut renderer) = try_headless_renderer(64, 64) else {
+            return;
+        };
+        let doc = quarter_doc(200, 100);
+        let mut shot = |view: FlattenView, fill_white_background: bool| {
+            let options = FlattenOptions {
+                view: Some(view),
+                fill_white_background,
+                // Only for pictures of the whole canvas
+                max_dim: Some(10),
+                ..Default::default()
+            };
+            let (w, h, rgba) = renderer.render_document_flattened(&doc, None, &options).unwrap();
+            assert_eq!((w, h), (view.width, view.height));
+            rgba
+        };
+
+        // The whole canvas is exactly the usual picture
+        let whole = shot(view(200, 100, 1.0, 0.0), false);
+        for (x, y, color) in [(0, 0, BLUE), (99, 49, BLUE), (100, 49, RED), (99, 50, RED), (199, 99, RED)] {
+            assert_eq!(pixel_at(&whole, 200, x, y), color, "{x},{y}");
+        }
+
+        // Turned clockwise by a quarter: the top left quarter is now at the top right
+        let turned = shot(view(100, 200, 1.0, 90.0), false);
+        assert_eq!(pixel_at(&turned, 100, 75, 50), BLUE);
+        assert_eq!(pixel_at(&turned, 100, 25, 50), RED);
+        assert_eq!(pixel_at(&turned, 100, 75, 150), RED);
+
+        // Zoomed out: nothing next to the canvas, or white
+        let small = view(200, 100, 0.5, 0.0);
+        let far = shot(small, false);
+        assert_eq!(pixel_at(&far, 200, 49, 50), [0; 4]);
+        assert_eq!(pixel_at(&far, 200, 75, 40), BLUE);
+        assert_eq!(pixel_at(&shot(small, true), 200, 40, 50), [255; 4]);
+
+        // Zoomed in
+        let near = shot(view(200, 100, 4.0, 0.0), false);
+        assert_eq!(pixel_at(&near, 200, 90, 40), BLUE);
+        assert_eq!(pixel_at(&near, 200, 110, 40), RED);
+
+        assert!(renderer
+            .render_document_flattened(
+                &doc,
+                None,
+                &FlattenOptions { view: Some(view(0, 100, 1.0, 0.0)), ..Default::default() },
+            )
+            .is_err());
+    }
+
+    /// Paint that reaches past the canvas is not part of the picture.
+    #[test]
+    fn cuts_the_picture_at_the_canvas_edge() {
+        let _dx12_guard = crate::lock_dx12_test();
+        let Some(mut renderer) = try_headless_renderer(64, 64) else {
+            return;
+        };
+        let mut doc = quarter_doc(100, 100);
+        let paint = vec![255u8; 300 * 300 * 4];
+        doc.layers[0]
+            .grid
+            .write_rgba8_rect(&paint, RectI32::new(-100, -100, 300, 300), 0, None)
+            .unwrap();
+        for rotation in [0.0, 30.0] {
+            let options = FlattenOptions {
+                view: Some(view(300, 300, 1.0, rotation)),
+                ..Default::default()
+            };
+            let (w, _, rgba) = renderer.render_document_flattened(&doc, None, &options).unwrap();
+            assert_eq!(pixel_at(&rgba, w, 150, 150)[3], 255);
+            assert_eq!(pixel_at(&rgba, w, 60, 150)[3], 0);
+            let covered = rgba.chunks_exact(4).map(|p| f64::from(p[3])).sum::<f64>() / 255.0;
+            assert!((covered - 10_000.0).abs() < 60.0, "{rotation}°: {covered} px");
+        }
+    }
+
+    /// Large pictures are put together from several parts.
+    #[test]
+    fn has_no_seams_and_matches_the_cpu_version() {
+        let _dx12_guard = crate::lock_dx12_test();
+        let Some(mut renderer) = try_headless_renderer(64, 64) else {
+            return;
+        };
+        let doc = quarter_doc(1200, 600);
+        let canvas = crate::io::compositor_cpu::composite_document_full_rgba(&doc, None).unwrap();
+        for (zoom, rotation) in [(2.0, 17.0), (1.0, -45.0), (0.6, 200.0)] {
+            let mut view = view(2400, 900, zoom, rotation);
+            view.camera.pan_x += 33.3;
+            let options = FlattenOptions { view: Some(view), ..Default::default() };
+            let (_, _, gpu) = renderer.render_document_flattened(&doc, None, &options).unwrap();
+            let cpu = sample_view_rgba(&canvas, 1200, 600, &view, false);
+            let differing = gpu
+                .chunks_exact(4)
+                .zip(cpu.chunks_exact(4))
+                .filter(|(a, b)| a[3].abs_diff(b[3]) > 60 || (b[3] == 255 && a[0].abs_diff(b[0]) > 60))
+                .count();
+            // Only edges are smoothed a little differently
+            assert!(differing < 2_500, "zoom {zoom}, {rotation}°: {differing} px differ");
+        }
+    }
+}
+
+/// Layers moved by an animation (`layer_poses`)
+mod posed_layers {
+    use super::*;
+    use crate::camera::viewport_css_to_doc;
+    use crate::compositor::layer_pose::LayerPlacements;
+    use crate::compositor::{FlattenView, LayerPose};
+
+    fn pose(x: f64, y: f64, scale: f64, rotation: f64) -> LayerPose {
+        LayerPose { x, y, scale, rotation, pivot_x: 210.0, pivot_y: 190.0 }
+    }
+
+
+    /// Moving every layer looks the same as moving the camera, with masks, clipping and folders.
+    #[test]
+    fn look_like_the_canvas_seen_by_another_camera() {
+        let _dx12_guard = crate::lock_dx12_test();
+        let Some(mut renderer) = try_headless_renderer(300, 300) else {
+            return;
+        };
+        for (name, FolderCase { mut doc }) in folder_cases() {
+            doc.id = format!("doc-posed-{name}");
+            for pose in [
+                pose(-60.0, 25.0, 1.0, 0.0),
+                pose(-20.5, 0.0, 1.0, 0.0),
+                pose(-40.0, -30.0, 1.6, 35.0),
+                pose(0.0, 0.0, 0.4, -120.0),
+            ] {
+                let roots = doc.layers.iter().filter(|l| l.meta.parent_id.is_none());
+                // What is clipped to another layer moves with it already
+                let layer_poses: HashMap<String, LayerPose> = roots
+                    .filter(|l| !l.meta.clipped.unwrap_or(false))
+                    .map(|l| (l.meta.id.clone(), pose))
+                    .collect();
+                let placements = LayerPlacements::resolve(&doc.layers, &layer_poses);
+                assert_eq!(placements.iter().count(), doc.layers.len(), "{name}");
+
+                let whole = CameraState { pan_x: 150.0, pan_y: 150.0, ..Default::default() };
+                let camera = placements.get(0).unwrap().camera(&whole, doc.dimensions);
+                let view = Some(FlattenView { width: 300, height: 300, camera });
+                let seen = FlattenOptions { view, ..Default::default() };
+                let (_, _, expected) = renderer.render_document_flattened(&doc, None, &seen).unwrap();
+                let posed = FlattenOptions { layer_poses, ..Default::default() };
+                let (_, _, actual) = renderer.render_document_flattened(&doc, None, &posed).unwrap();
+                assert!(expected.iter().any(|&v| v > 0), "{name}, {pose:?}: nothing to see");
+                for (i, (a, b)) in expected.chunks_exact(4).zip(actual.chunks_exact(4)).enumerate() {
+                    // Only the camera smooths the edge of the canvas itself
+                    let (x, y) = ((i % 300) as f32 + 0.5, (i / 300) as f32 + 0.5);
+                    let (x, y) = viewport_css_to_doc(x, y, 300.0, 300.0, &camera);
+                    let to_edge = x.min(y).min(300.0 - x).min(300.0 - y).abs() * camera.zoom;
+                    let is_same = a.iter().zip(b).all(|(a, b)| a.abs_diff(*b) <= 3);
+                    assert!(is_same || to_edge < 1.0, "{name}, {pose:?} at {i}: {a:?}, {b:?}");
+                }
+            }
+        }
+    }
+
+    fn walk_doc() -> Document {
+        let mut doc = make_empty_doc("doc-walk", 256, 256);
+        let mut add = |id: &str, parent: Option<&str>, layer_type: LayerType| {
+            let mut meta = LayerNodeMeta::new_raster(id, id);
+            meta.layer_type = layer_type;
+            meta.parent_id = parent.map(str::to_string);
+            doc.layers.push(LayerNode { meta, grid: SparseLayerGrid::new(TileFormat::Color32Bit) });
+        };
+        add("figure", None, LayerType::Folder);
+        add("cel-2", Some("figure"), LayerType::Raster);
+        add("cel-1", Some("figure"), LayerType::Raster);
+        add("layer-bg-walk", None, LayerType::Raster);
+        fill_layer_rect(&mut doc, "cel-1", RectI32::new(20, 20, 40, 40), [255, 0, 0, 255]);
+        fill_layer_rect(&mut doc, "cel-2", RectI32::new(20, 80, 40, 40), [0, 0, 255, 255]);
+        fill_layer_rect(&mut doc, "layer-bg-walk", RectI32::new(0, 0, 256, 256), [255, 255, 255, 255]);
+        doc
+    }
+
+    /// The canvas follows every change of a pose, whatever layer is active.
+    #[test]
+    fn are_redrawn_on_the_canvas_when_they_move() {
+        const RED: [u8; 4] = [255, 0, 0, 255];
+        const WHITE: [u8; 4] = [255; 4];
+        let _dx12_guard = crate::lock_dx12_test();
+        let Some(mut renderer) = try_headless_renderer(256, 256) else {
+            return;
+        };
+        let mut doc = walk_doc();
+        let vp = ViewportRect { x_px: 0, y_px: 0, width_px: 256, height_px: 256, dpr: 1.0 };
+        let cam = CameraState { pan_x: 128.0, pan_y: 128.0, ..Default::default() };
+        for active in ["layer-bg-walk", "cel-1", "cel-2"] {
+            doc.active_layer_id = Some(active.into());
+            for layer_stack_caching in [true, false] {
+                let mut display = CompositorDisplayConfig {
+                    show_checkerboard: false,
+                    layer_stack_caching,
+                    cel_visibility_overrides: HashMap::from([("cel-2".into(), false)]),
+                    onion_skin_frames: vec![OnionSkinFrame {
+                        layer_id: "cel-2".into(),
+                        tint: [0.0, 0.8, 0.9],
+                        opacity: 0.6,
+                    }],
+                    ..Default::default()
+                };
+                for x in [0.0, 100.0, 150.0, 0.0] {
+                    display.layer_poses.insert("figure".into(), pose(x, 0.0, 1.0, 0.0));
+                    renderer.render_document_frame(
+                        &doc, None, &display, &vp, &cam, &[], false, false,
+                        &CursorConfig::default(), None, true,
+                    );
+                    let (w, _, rgba) = renderer.readback_headless_rgba8().unwrap();
+                    let context = format!("{active}, caching {layer_stack_caching}, x {x}");
+                    for column in [0.0, 100.0, 150.0] {
+                        let at = |y: u32| pixel_at(&rgba, w, 40 + column as u32, y);
+                        let is_here = column == x;
+                        assert_eq!(at(40), if is_here { RED } else { WHITE }, "{context}, at {column}");
+                        // The onion skin of the other drawing moves along
+                        assert_eq!(at(100) != WHITE, is_here, "{context}, onion at {column}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Every masked layer of a 4420x3595 px page keeps its own tiles on the zoomed-out canvas and in
+/// the Navigator thumbnail. One such mask already has more tiles than a 256 MB cache holds.
+#[test]
+fn test_large_masked_page_on_canvas_and_in_navigator() {
+    let _dx12_guard = crate::lock_dx12_test();
+    const W: u32 = 4420;
+    const H: u32 = 3595;
+    let owner = |x: u32, y: u32| (x / 256 + y / 256) % 3;
+    let color = |i: u32| [30 + i as u8 * 90, 200 - i as u8 * 70, 90];
+    let tile_corner = |x: u32, y: u32| (x % 256, y % 256) == (0, 0);
+    let pixels = || (0..W * H).map(|n| (n % W, n / W));
+
+    let mut doc = make_empty_doc("doc-large-masked", W, H);
+    let page = RectI32::new(0, 0, W, H);
+    for i in 0..3 {
+        let [r, g, b] = color(i);
+        // The corner pixels keep tiles from being stored as one uniform color
+        let art: Vec<u8> = pixels()
+            .flat_map(|(x, y)| if tile_corner(x, y) { [0, 0, 0, 255] } else { [r, g, b, 255] })
+            .collect();
+        let mask: Vec<u8> = pixels()
+            .map(|(x, y)| if (owner(x, y) == i) != tile_corner(x, y) { 255 } else { 0 })
+            .collect();
+        let mut meta = LayerNodeMeta::new_raster(format!("art{i}"), "Art");
+        meta.has_mask = true;
+        meta.mask_enabled = Some(true);
+        let mut grid = SparseLayerGrid::new(TileFormat::Color32Bit);
+        grid.write_rgba8_rect(&art, page, 128, None).unwrap();
+        grid.init_mask(0);
+        grid.write_mask8_rect(&mask, page, None).unwrap();
+        doc.layers.push(LayerNode { meta, grid });
+    }
+
+    // `offset` is the page's top left corner in the picture, in pixels
+    let check = |(w, h, rgba): (u32, u32, Vec<u8>), scale: f32, offset: f32, view: &str| {
+        let mut checked = 0;
+        for (tx, ty) in (0..H / 256).flat_map(|ty| (0..W / 256).map(move |tx| (tx, ty))) {
+            let (x, y) = (tx * 256 + 128, ty * 256 + 128);
+            let px = (x as f32 * scale + offset) as i32;
+            let py = (y as f32 * scale + offset) as i32;
+            if px < 0 || py < 0 || px >= w as i32 || py >= h as i32 {
+                continue;
+            }
+            let got = pixel_at(&rgba, w, px as u32, py as u32);
+            let want = color(owner(x, y));
+            assert!((0..3).all(|c| got[c].abs_diff(want[c]) <= 2), "{view}, tile ({tx}, {ty}): {got:?} for {want:?}");
+            checked += 1;
+        }
+        assert!(checked > 100, "{view}: only {checked} tiles in view");
+    };
+
+    let target = SurfaceTarget::Headless { width: 1414, height: 1150 };
+    let Ok(mut r) = GpuRenderer::new_with_vram(target, 1414, 1150, 256 << 20) else { return };
+    let options = FlattenOptions { max_dim: Some(256), ..Default::default() };
+    let thumbnail = r.render_document_flattened(&doc, None, &options).unwrap();
+    check(thumbnail, 256.0 / W as f32, 0.0, "navigator");
+
+    let display = CompositorDisplayConfig { show_checkerboard: false, ..Default::default() };
+    for (dpr, zoom, pan) in [(1.0, 0.32, 0.0), (1.0, 0.32, -90.0), (1.0, 0.497, 0.0), (2.0, 0.32, 0.0)] {
+        let size = |doc_px: u32| (doc_px as f32 * zoom * dpr) as u32;
+        let (width_px, height_px) = (size(W), size(H));
+        r.resize_surface(width_px, height_px);
+        let vp = ViewportRect { x_px: 0, y_px: 0, width_px, height_px, dpr };
+        let cam = CameraState {
+            pan_x: W as f32 * zoom * 0.5 + pan,
+            pan_y: H as f32 * zoom * 0.5 + pan,
+            zoom,
+            ..Default::default()
+        };
+        r.render_document_frame(&doc, None, &display, &vp, &cam, &[], false, false, &CursorConfig::default(), None, true);
+        let view = format!("canvas, dpr {dpr}, zoom {zoom}, pan {pan}");
+        check(r.readback_headless_rgba8().unwrap(), zoom * dpr, pan * dpr, &view);
     }
 }

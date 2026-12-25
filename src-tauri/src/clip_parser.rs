@@ -18,16 +18,16 @@ const MAX_COMPRESSED_TILE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_DECOMPRESSED_TILE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_FOLDER_DEPTH: usize = 64;
 const MAX_LAYERS: usize = 4096;
-const MAX_SQLITE_BYTES: usize = 256 * 1024 * 1024;
+pub(crate) const MAX_SQLITE_BYTES: usize = 256 * 1024 * 1024;
 const MAX_TAR_ENTRIES: usize = 512;
-const MAX_TAR_ENTRY_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_TAR_ENTRY_BYTES: usize = 64 * 1024 * 1024;
 const MAX_MATERIAL_DIM: u32 = 4096;
 const MAX_MATERIAL_RGBA_BYTES: usize = 64 * 1024 * 1024;
 const MAX_MATERIAL_XML_BYTES: usize = 2 * 1024 * 1024;
 const MAX_SUT_MATERIALS: usize = 256;
 /// Tool group packs (`.sutg`) share one material table between all of their brushes.
-const MAX_SUTG_MATERIALS: usize = 2048;
-const MAX_SUTG_BRUSHES: usize = 512;
+pub(crate) const MAX_SUTG_MATERIALS: usize = 2048;
+pub(crate) const MAX_SUTG_BRUSHES: usize = 512;
 const MAX_PNG_BYTES: usize = 32 * 1024 * 1024;
 
 const SQLITE_SIG: &[u8; 16] = b"SQLite format 3\0";
@@ -887,16 +887,20 @@ fn decode_csp_tile_to_mask(raw: &[u8]) -> Option<Vec<u8>> {
 
 pub(crate) type SqlRow = HashMap<String, Value>;
 
-fn open_readonly_mem_sqlite(sqlite_bytes: &[u8]) -> Result<Connection, String> {
+/// Hardens against untrusted SQLite payloads (disable triggers/views/write ops/untrusted schema)
+pub(crate) fn harden_sqlite(conn: &Connection) {
+    let _ = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true);
+    let _ = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false);
+    let _ = conn.execute_batch("PRAGMA query_only = ON;");
+}
+
+pub(crate) fn open_readonly_mem_sqlite(sqlite_bytes: &[u8]) -> Result<Connection, String> {
     if sqlite_bytes.is_empty() || sqlite_bytes.len() > MAX_SQLITE_BYTES {
         return Err("Embedded SQLite database size is invalid or exceeds 256 MB safety ceiling".to_string());
     }
     let mut conn = Connection::open_in_memory()
         .map_err(|e| format!("Failed to initialize SQLite engine: {}", e))?;
-    // Harden against untrusted SQLite payloads (disable triggers/views/write ops/untrusted schema)
-    let _ = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true);
-    let _ = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false);
-    let _ = conn.execute_batch("PRAGMA query_only = ON;");
+    harden_sqlite(&conn);
 
     let sz = sqlite_bytes.len();
     let raw_ptr = unsafe { rusqlite::ffi::sqlite3_malloc64(sz as u64) } as *mut u8;
@@ -3826,7 +3830,6 @@ fn decode_png_rgba8(buf: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
 fn inspect_png_color_semantics(
     png_bytes: &[u8],
     xml_expr: Option<&str>,
-    is_paper_texture: bool,
 ) -> (Option<String>, bool) {
     let Some((_, _, rgba)) = decode_png_rgba8(png_bytes) else {
         return (xml_expr.map(|s| s.to_string()), false);
@@ -3850,7 +3853,7 @@ fn inspect_png_color_semantics(
     let expr = xml_expr
         .map(|s| s.to_string())
         .unwrap_or_else(|| if has_color { "color".to_string() } else { "gray".to_string() });
-    let has_sub_color = has_alpha && detect_has_sub_color(&rgba, &expr, is_paper_texture);
+    let has_sub_color = has_alpha && detect_has_sub_color(&rgba, &expr);
     (Some(expr), has_sub_color)
 }
 
@@ -4269,8 +4272,8 @@ fn infer_expression_color_from_tile_len(len: usize) -> &'static str {
     }
 }
 
-fn detect_has_sub_color(rgba: &[u8], expression_color: &str, is_paper_texture: bool) -> bool {
-    if is_paper_texture || (expression_color != "gray" && expression_color != "monochrome") {
+fn detect_has_sub_color(rgba: &[u8], expression_color: &str) -> bool {
+    if expression_color != "gray" && expression_color != "monochrome" {
         return false;
     }
     let mut opaque_count: usize = 0;
@@ -4749,8 +4752,7 @@ fn decode_csp_layer_to_rgba(
         .expression_color
         .clone()
         .unwrap_or_else(|| inferred_expr.unwrap_or("gray").to_string());
-    let has_sub_color =
-        detect_has_sub_color(&canvas_rgba, &expression_color, xml_meta.is_paper_texture);
+    let has_sub_color = detect_has_sub_color(&canvas_rgba, &expression_color);
 
     Some(DecodedLayerImage {
         width: out_w,
@@ -4838,11 +4840,8 @@ fn decode_material_file_blob(file_data: &[u8]) -> DecodedMaterialBlob {
             });
         if let Some(te) = thumb_entry {
             if let Some((w, h)) = parse_png_dimensions(te.data) {
-                let (expression_color, has_sub_color) = inspect_png_color_semantics(
-                    te.data,
-                    xml_meta.expression_color.as_deref(),
-                    xml_meta.is_paper_texture,
-                );
+                let (expression_color, has_sub_color) =
+                    inspect_png_color_semantics(te.data, xml_meta.expression_color.as_deref());
                 return DecodedMaterialBlob {
                     png_bytes: Some(te.data.to_vec()),
                     width: Some(w),
@@ -4904,7 +4903,7 @@ fn decode_material_file_blob(file_data: &[u8]) -> DecodedMaterialBlob {
     }
 }
 
-fn format_node_uuid(row: &SqlRow) -> Option<String> {
+pub(crate) fn format_node_uuid(row: &SqlRow) -> Option<String> {
     format_uuid_column(row, &["NodeUuid", "NodeUUID", "Uuid", "UUID"])
 }
 
@@ -4947,7 +4946,7 @@ fn format_uuid_column(row: &SqlRow, keys: &[&str]) -> Option<String> {
     None
 }
 
-fn get_case_insensitive_opt_i64(row: &SqlRow, target_keys_lower: &[&str]) -> Option<i64> {
+pub(crate) fn get_case_insensitive_opt_i64(row: &SqlRow, target_keys_lower: &[&str]) -> Option<i64> {
     for (k, v) in row {
         let kl = k.to_ascii_lowercase();
         if target_keys_lower.iter().any(|&t| t == kl) {
@@ -4961,8 +4960,13 @@ fn get_case_insensitive_opt_i64(row: &SqlRow, target_keys_lower: &[&str]) -> Opt
     None
 }
 
+/// `Node` columns that point at a `Variant` row. Clip Studio 5 spells them `NodeVariantID` and
+/// `NodeInitVariantID`; SQLite ignores the case of column names, so the lookup does too.
+pub(crate) const NODE_VARIANT_ID_COLUMNS: &[&str] = &["nodevariantid"];
+const NODE_INIT_VARIANT_ID_COLUMNS: &[&str] = &["nodeinitvariantid"];
+
 /// Variant columns that name the secondary (dual brush) variant of a brush.
-const DUAL_VARIANT_ID_COLUMNS: &[&str] = &[
+pub(crate) const DUAL_VARIANT_ID_COLUMNS: &[&str] = &[
     "dualbrushvariantid",
     "dualvariantid",
     "brushdualvariantid",
@@ -5029,7 +5033,7 @@ fn select_sut_nodes_and_variants(
         .iter()
         .enumerate()
         .filter(|(_, n)| {
-            get_opt_i64(n, &["NodeVariantId"])
+            get_case_insensitive_opt_i64(n, NODE_VARIANT_ID_COLUMNS)
                 .filter(|&v| v > 0)
                 .and_then(resolve_variant_idx)
                 .is_some()
@@ -5044,12 +5048,12 @@ fn select_sut_nodes_and_variants(
         .or_else(|| {
             all_nodes
                 .iter()
-                .position(|n| get_opt_i64(n, &["NodeVariantId"]).map_or(false, |v| v > 0))
+                .position(|n| get_case_insensitive_opt_i64(n, NODE_VARIANT_ID_COLUMNS).map_or(false, |v| v > 0))
         })
         // Priority 3: Node row with NodeInitVariantId > 0 matching a Variant row
         .or_else(|| {
             all_nodes.iter().position(|n| {
-                get_opt_i64(n, &["NodeInitVariantId"])
+                get_case_insensitive_opt_i64(n, NODE_INIT_VARIANT_ID_COLUMNS)
                     .filter(|&v| v > 0)
                     .and_then(resolve_variant_idx)
                     .is_some()
@@ -5089,10 +5093,10 @@ fn select_sut_nodes_and_variants(
 
     let node_uuid = chosen_node.and_then(format_node_uuid);
     let node_variant_id = chosen_node
-        .and_then(|n| get_opt_i64(n, &["NodeVariantId"]))
+        .and_then(|n| get_case_insensitive_opt_i64(n, NODE_VARIANT_ID_COLUMNS))
         .filter(|&v| v > 0);
     let node_init_variant_id = chosen_node
-        .and_then(|n| get_opt_i64(n, &["NodeInitVariantId"]))
+        .and_then(|n| get_case_insensitive_opt_i64(n, NODE_INIT_VARIANT_ID_COLUMNS))
         .filter(|&v| v > 0);
 
     let primary_idx = node_variant_id
@@ -5132,7 +5136,7 @@ fn select_sut_nodes_and_variants(
             if Some(n_idx) == chosen_node_idx {
                 continue;
             }
-            if let Some(nvid) = get_opt_i64(n, &["NodeVariantId"]).filter(|&v| v > 0) {
+            if let Some(nvid) = get_case_insensitive_opt_i64(n, NODE_VARIANT_ID_COLUMNS).filter(|&v| v > 0) {
                 if let Some(idx) = resolve_variant_idx(nvid) {
                     if idx != p_idx {
                         return Some(idx);
@@ -5255,16 +5259,16 @@ pub struct SutExtractMeta {
     pub materials: Vec<SutMaterialRow>,
 }
 
-/// Reads and decodes the `MaterialFile` rows (brush tips and paper textures), appending their
-/// bytes to `blobs`.
+/// One brush tip or paper texture: row id, `OriginalPath`, tar of the material folder, `CatalogPath`.
+pub(crate) type RawSutMaterial = (String, String, Vec<u8>, String);
+
+/// Reads the `MaterialFile` rows (brush tips and paper textures).
 fn read_sut_materials(
     conn: &Connection,
     tables: &HashSet<String>,
     max_materials: usize,
-    keep_decoded_archives: bool,
-    blobs: &mut Vec<u8>,
-) -> Result<Vec<SutMaterialRow>, String> {
-    let mut raw_materials: Vec<(String, String, Vec<u8>, String)> = Vec::new();
+) -> Vec<RawSutMaterial> {
+    let mut raw_materials: Vec<RawSutMaterial> = Vec::new();
     if tables.contains("MaterialFile") {
         if let Ok(mut stmt) =
             conn.prepare("SELECT _PW_ID, OriginalPath, FileData, CatalogPath FROM MaterialFile")
@@ -5297,9 +5301,17 @@ fn read_sut_materials(
             }
         }
     }
+    raw_materials
+}
 
+/// Decodes the materials and appends their bytes to `blobs`.
+fn decode_sut_materials(
+    raw_materials: Vec<RawSutMaterial>,
+    keep_decoded_archives: bool,
+    blobs: &mut Vec<u8>,
+) -> Result<Vec<SutMaterialRow>, String> {
     // Decode all MaterialFile TAR + data/*.layer archives in parallel via Rayon
-    let decoded_materials: Vec<((String, String, Vec<u8>, String), DecodedMaterialBlob)> =
+    let decoded_materials: Vec<(RawSutMaterial, DecodedMaterialBlob)> =
         raw_materials
             .into_par_iter()
             .map(|item| {
@@ -5380,7 +5392,8 @@ pub fn extract_sut_sqlite_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
         (None, None)
     };
 
-    let materials = read_sut_materials(&conn, &tables, MAX_SUT_MATERIALS, true, &mut blobs)?;
+    let materials =
+        decode_sut_materials(read_sut_materials(&conn, &tables, MAX_SUT_MATERIALS), true, &mut blobs)?;
 
     let meta = SutExtractMeta {
         node_name: selected.node_name,
@@ -5415,6 +5428,8 @@ pub struct SutGroupBrushMeta {
     pub variant_id: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub node_init_variant_id: Option<i64>,
+    /// False for fill, selection, text and other tools that the app leaves out.
+    pub is_brush: bool,
     pub variant_scalars: HashMap<String, serde_json::Value>,
     pub variant_blobs: HashMap<String, SutVariantBlobRef>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -5434,7 +5449,7 @@ pub struct SutGroupExtractMeta {
 
 /// Walks the `Node` tree (`NodeFirstChildUuid` / `NodeNextUuid`) in palette order and returns
 /// `(row index, parent row index)`. Rows without usable links keep their row order.
-fn ordered_sut_nodes(all_nodes: &[SqlRow]) -> Vec<(usize, Option<usize>)> {
+pub(crate) fn ordered_sut_nodes(all_nodes: &[SqlRow]) -> Vec<(usize, Option<usize>)> {
     let norm = |s: String| s.to_ascii_lowercase();
     let mut idx_by_uuid = HashMap::<String, usize>::new();
     for (idx, node) in all_nodes.iter().enumerate() {
@@ -5493,22 +5508,12 @@ pub fn extract_sutg_sqlite_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let all_variants = query_table(&conn, &tables, "Variant");
     let variant_index = SutVariantIndex::build(&all_variants);
 
-    let dual_idx_of = |primary_idx: usize| -> Option<usize> {
-        get_case_insensitive_opt_i64(&all_variants[primary_idx], DUAL_VARIANT_ID_COLUMNS)
-            .filter(|&v| v > 0)
-            .and_then(|v| variant_index.resolve(v))
-            .filter(|&idx| idx != primary_idx)
-    };
+    let dual_idx_of = |primary_idx: usize| dual_variant_idx(&all_variants, &variant_index, primary_idx);
     let variant_idx_of = |node: &SqlRow| -> Option<usize> {
-        get_opt_i64(node, &["NodeVariantId"])
+        get_case_insensitive_opt_i64(node, NODE_VARIANT_ID_COLUMNS)
             .filter(|&v| v > 0)
             .and_then(|v| variant_index.resolve(v))
     };
-    let name_of = |node: &SqlRow| -> Option<String> {
-        let name = get_str(node, &["NodeName"], "").trim().to_string();
-        (!name.is_empty()).then_some(name)
-    };
-
     // A variant that only serves as another brush's dual tip is not a brush of its own.
     let dual_only: HashSet<usize> = all_nodes
         .iter()
@@ -5529,15 +5534,50 @@ pub fn extract_sutg_sqlite_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
 
     let group_name = selected
         .iter()
-        .find_map(|&(_, parent, _)| parent.and_then(|p| name_of(&all_nodes[p])));
+        .find_map(|&(_, parent, _)| parent.and_then(|p| sut_node_name(&all_nodes[p])));
 
+    let selected: Vec<_> = selected.into_iter().map(|(node, _, variant)| (&all_nodes[node], variant)).collect();
+    let materials = read_sut_materials(&conn, &tables, MAX_SUTG_MATERIALS);
+    write_sutg_wire(group_name, &selected, &all_variants, materials)
+}
+
+pub(crate) fn sut_node_name(node: &SqlRow) -> Option<String> {
+    let name = get_str(node, &["NodeName"], "").trim().to_string();
+    (!name.is_empty()).then_some(name)
+}
+
+/// Drawing, erasing and blending tools. Files without this column are sorted out by the app.
+pub(crate) fn is_brush_node(node: &SqlRow) -> bool {
+    get_case_insensitive_opt_i64(node, &["nodeoutputop"]).is_none_or(|op| (10..=14).contains(&op))
+}
+
+/// The variant of the dual brush of `all_variants[primary_idx]`.
+fn dual_variant_idx(
+    all_variants: &[SqlRow],
+    variant_index: &SutVariantIndex,
+    primary_idx: usize,
+) -> Option<usize> {
+    get_case_insensitive_opt_i64(&all_variants[primary_idx], DUAL_VARIANT_ID_COLUMNS)
+        .filter(|&v| v > 0)
+        .and_then(|v| variant_index.resolve(v))
+        .filter(|&idx| idx != primary_idx)
+}
+
+/// Writes the wire format of [`extract_sutg_sqlite_binary`]. `selected` holds the nodes of the
+/// brushes with the index of their variant.
+pub(crate) fn write_sutg_wire(
+    group_name: Option<String>,
+    selected: &[(&SqlRow, usize)],
+    all_variants: &[SqlRow],
+    materials: Vec<RawSutMaterial>,
+) -> Result<Vec<u8>, String> {
+    let variant_index = SutVariantIndex::build(all_variants);
     let mut blobs = Vec::<u8>::new();
     let mut brushes = Vec::with_capacity(selected.len());
-    for (node_idx, _, variant_idx) in selected {
-        let node = &all_nodes[node_idx];
+    for &(node, variant_idx) in selected {
         let (variant_scalars, variant_blobs) =
             split_variant_row(&all_variants[variant_idx], &mut blobs)?;
-        let (dual_variant_scalars, dual_variant_blobs) = match dual_idx_of(variant_idx) {
+        let (dual_variant_scalars, dual_variant_blobs) = match dual_variant_idx(all_variants, &variant_index, variant_idx) {
             Some(dual_idx) => {
                 let (scalars, refs) = split_variant_row(&all_variants[dual_idx], &mut blobs)?;
                 (Some(scalars), Some(refs))
@@ -5545,17 +5585,18 @@ pub fn extract_sutg_sqlite_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
             None => (None, None),
         };
         brushes.push(SutGroupBrushMeta {
-            node_name: name_of(node),
+            is_brush: is_brush_node(node),
+            node_name: sut_node_name(node),
             node_uuid: format_node_uuid(node),
-            variant_id: get_opt_i64(node, &["NodeVariantId"]),
-            node_init_variant_id: get_opt_i64(node, &["NodeInitVariantId"]).filter(|&v| v > 0),
+            variant_id: get_case_insensitive_opt_i64(node, NODE_VARIANT_ID_COLUMNS),
+            node_init_variant_id: get_case_insensitive_opt_i64(node, NODE_INIT_VARIANT_ID_COLUMNS).filter(|&v| v > 0),
             variant_scalars,
             variant_blobs,
             dual_variant_scalars,
             dual_variant_blobs,
         });
     }
-    let materials = read_sut_materials(&conn, &tables, MAX_SUTG_MATERIALS, false, &mut blobs)?;
+    let materials = decode_sut_materials(materials, false, &mut blobs)?;
 
     let meta_json = serde_json::to_vec(&SutGroupExtractMeta {
         group_name,
@@ -5982,11 +6023,11 @@ fn map_sut_texture_mode(n: i64) -> &'static str {
         1 => "multiply",
         2 => "subtract",
         3 => "compare",
-        4 => "overlay",
-        5 => "color-burn",
-        6 => "linear-burn",
-        7 => "height",
-        8 => "outline",
+        4 => "outline",
+        5 => "overlay",
+        6 => "color-dodge",
+        7 => "hard-mix",
+        8 | 9 => "height-linear",
         _ => "multiply",
     }
 }
@@ -6043,36 +6084,19 @@ fn map_sut_pattern_order(n: i64) -> &'static str {
 
 fn map_sut_dual_composite(n: i64) -> &'static str {
     match n {
-        0 => "multiply",
-        1 => "subtract",
-        2 => "darken",
-        3 => "lighten",
-        4 => "screen",
-        5 => "color-burn",
-        6 => "linear-burn",
-        7 => "color-dodge",
-        8 => "color-dodge-glow",
-        9 => "add",
-        10 => "add-glow",
-        11 => "overlay",
-        12 => "soft-light",
-        13 => "hard-light",
-        14 => "vivid-light",
-        15 => "linear-light",
-        16 => "pin-light",
-        17 => "hard-mix",
-        18 => "difference",
-        19 => "exclusion",
-        20 => "darker-color",
-        21 => "lighter-color",
-        22 => "divide",
-        23 => "hue",
-        24 => "saturation",
-        25 => "color",
-        26 => "luminosity",
-        27 => "normal",
-        28 => "height",
-        29 => "compare-density",
+        0 => "normal",
+        1 => "multiply",
+        2 => "add-glow",
+        3 => "subtract",
+        4 => "darken",
+        5 => "lighten",
+        6 => "screen",
+        7 => "overlay",
+        8 => "color-dodge",
+        9 => "color-burn",
+        10 => "linear-burn",
+        11 => "hard-mix",
+        12 => "height-linear",
         _ => "multiply",
     }
 }
@@ -6207,9 +6231,9 @@ fn map_variant_column_to_ink_studio(
         )),
         "brushautointervaltype" => {
             let mapped = match as_i64.unwrap_or(0) {
-                1 => serde_json::json!(0.04),
+                1 => serde_json::json!(0.22),
                 2 => serde_json::json!(0.10),
-                3 => serde_json::json!(0.22),
+                3 => serde_json::json!(0.04),
                 _ => serde_json::json!("fixed"),
             };
             Some((if prefix_is_dual { "dualSpacing(auto)" } else { "spacing(auto)" }, mapped))
@@ -6800,8 +6824,8 @@ pub fn format_sut_inspection_human(report: &SutInspectionReport) -> String {
             "  Node[{}]: name={} variantId={} initVariantId={}\n",
             idx,
             n.get("NodeName").unwrap_or(&serde_json::Value::Null),
-            n.get("NodeVariantId").unwrap_or(&serde_json::Value::Null),
-            n.get("NodeInitVariantId").unwrap_or(&serde_json::Value::Null),
+            n.get("NodeVariantID").or_else(|| n.get("NodeVariantId")).unwrap_or(&serde_json::Value::Null),
+            n.get("NodeInitVariantID").or_else(|| n.get("NodeInitVariantId")).unwrap_or(&serde_json::Value::Null),
         ));
     }
 
@@ -7212,6 +7236,36 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn test_sutg_reads_clip_studio_5_variant_id_columns() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "
+            CREATE TABLE Node (
+                _PW_ID INTEGER PRIMARY KEY, NodeName TEXT, NodeUuid BLOB, NodeNextUuid BLOB,
+                NodeFirstChildUuid BLOB, NodeVariantID INTEGER, NodeInitVariantID INTEGER
+            );
+            CREATE TABLE Variant (_PW_ID INTEGER PRIMARY KEY, VariantID INTEGER, BrushSize REAL);
+            INSERT INTO Node VALUES (1, '', x'01', x'00', x'02', 0, 0);
+            INSERT INTO Node VALUES (2, 'Ink', x'02', x'03', x'00', 10, 11);
+            INSERT INTO Node VALUES (3, 'Water', x'03', x'00', x'00', 20, 21);
+            INSERT INTO Variant VALUES (1, 10, 12.0), (2, 11, NULL), (3, 20, 8.0), (4, 21, NULL);
+            ",
+        )
+        .unwrap();
+        let bytes = conn.serialize(DatabaseName::Main).unwrap().to_vec();
+
+        let wire = extract_sutg_sqlite_binary(&bytes).expect("extract_sutg_sqlite_binary failed");
+        let meta_len = u32::from_le_bytes(wire[4..8].try_into().unwrap()) as usize;
+        let meta: serde_json::Value = serde_json::from_slice(&wire[8..8 + meta_len]).unwrap();
+        let brushes = meta["brushes"].as_array().unwrap();
+        assert_eq!(brushes.len(), 2);
+        assert_eq!(brushes[0]["nodeName"], "Ink");
+        assert_eq!(brushes[0]["nodeInitVariantId"], 11);
+        assert_eq!(brushes[1]["nodeName"], "Water");
+        assert_eq!(brushes[1]["variantScalars"]["BrushSize"], 8.0);
+    }
+
+    #[test]
     fn test_sutg_survives_missing_and_cyclic_links() {
         let row = |uuid: &str, next: Option<&str>| -> SqlRow {
             let mut r = SqlRow::new();
@@ -7594,7 +7648,7 @@ pub(crate) mod tests {
         let pv = report.primary_variant.as_ref().expect("primary variant missing");
         assert!(pv.mapped_columns.iter().any(|c| c.column == "BrushSize" && c.parsed_value == serde_json::json!(32.0)));
         assert!(pv.mapped_columns.iter().any(|c| c.column == "BrushCombineMode" && c.parsed_value == serde_json::json!("multiply")));
-        assert!(pv.mapped_columns.iter().any(|c| c.column == "TextureCompositeMode" && c.parsed_value == serde_json::json!("height")));
+        assert!(pv.mapped_columns.iter().any(|c| c.column == "TextureCompositeMode" && c.parsed_value == serde_json::json!("hard-mix")));
         assert_eq!(pv.unmapped_non_default_columns.len(), 1);
         assert_eq!(pv.unmapped_non_default_columns[0].column, "CustomUnmappedExperimentalFlag");
         assert_eq!(pv.unmapped_non_default_columns[0].value, serde_json::json!(777));
@@ -7632,6 +7686,12 @@ pub(crate) mod tests {
         assert_eq!(decoded.height, Some(h));
         assert_eq!(decoded.expression_color.as_deref(), Some("gray"));
         assert!(decoded.has_sub_color);
+
+        // A brush can use a paper as its tip, which then needs both colors as well
+        let role = b"<material><datalist key=\"tag\"><data>PaperTexture</data></datalist></material>";
+        let paper_tar = build_ustar_archive(&[("icedata/layerData.xml", role), ("thumbnail/thumbnail.png", &dual_png)]);
+        let paper = decode_material_file_blob(&paper_tar);
+        assert!(paper.is_paper_texture && paper.has_sub_color);
 
         // Full-color PNG thumbnail -> expression_color = "color", has_sub_color = false
         let mut color_rgba = vec![0u8; (16 * 16 * 4) as usize];

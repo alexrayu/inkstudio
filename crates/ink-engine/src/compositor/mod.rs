@@ -17,6 +17,7 @@
 //!   timelapse capture, Navigator preview, and async per-layer thumbnails
 
 pub mod frame_geometry;
+pub mod layer_pose;
 pub mod layer_tree;
 pub mod lut;
 pub mod renderer;
@@ -26,6 +27,7 @@ pub mod target_policy;
 pub mod targets;
 pub mod tone_maps;
 
+pub use layer_pose::LayerPose;
 pub use renderer::{
     InStackOverlays, LiveGpuStrokeOverlay, LiveImpastoOverlay, WgpuCompositor,
 };
@@ -136,11 +138,17 @@ pub struct CompositorDisplayConfig {
     pub onion_skin_frames: Vec<OnionSkinFrame>,
     #[serde(default)]
     pub cel_visibility_overrides: HashMap<String, bool>,
+    /// Layers and folders that are drawn somewhere else than their pixels are, by layer ID.
+    #[serde(default)]
+    pub layer_poses: HashMap<String, LayerPose>,
     /// When set (animation timeline open on an empty frame with no cel assigned),
     /// starting a native brush stroke automatically creates a new cel layer for this
     /// 0-based frame index instead of rejecting or painting onto another frame's hidden cel.
     #[serde(default)]
     pub auto_create_cel_for_frame: Option<u32>,
+    /// The folder for that cel. Without one it goes on top of all layers.
+    #[serde(default)]
+    pub auto_create_cel_folder: Option<crate::document::CelFolder>,
     #[serde(default = "default_true")]
     pub layer_stack_caching: bool,
     /// Internal offscreen compositor resolution scale relative to the physical swapchain
@@ -162,17 +170,65 @@ impl Default for CompositorDisplayConfig {
             show_canvas_shadow: false,
             onion_skin_frames: Vec::new(),
             cel_visibility_overrides: HashMap::new(),
+            layer_poses: HashMap::new(),
             auto_create_cel_for_frame: None,
+            auto_create_cel_folder: None,
             layer_stack_caching: true,
             render_scale: default_render_scale(),
         }
     }
 }
 
+/// A picture of `width × height` px taken by a camera that can be moved, zoomed and rotated.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FlattenView {
+    pub width: u32,
+    pub height: u32,
+    pub camera: crate::types::CameraState,
+}
+
+impl FlattenView {
+    pub fn is_valid(&self) -> bool {
+        let sides = 1..=crate::MAX_CANVAS_DIM;
+        let cam = &self.camera;
+        sides.contains(&self.width)
+            && sides.contains(&self.height)
+            && [cam.pan_x, cam.pan_y, cam.zoom, cam.rotation].iter().all(|v| v.is_finite())
+            && cam.zoom > 0.0
+    }
+
+    /// Canvas pixels fall exactly onto picture pixels.
+    pub(crate) fn is_pixel_aligned(&self, doc_w: u32, doc_h: u32) -> bool {
+        let cam = &self.camera;
+        let is_whole = |v: f32| (v - v.round()).abs() < 1e-3;
+        !cam.flip_x
+            && !cam.flip_y
+            && cam.rotation % 360.0 == 0.0
+            && (cam.zoom - 1.0).abs() < 1e-5
+            && is_whole(cam.pan_x - doc_w as f32 * 0.5)
+            && is_whole(cam.pan_y - doc_h as f32 * 0.5)
+    }
+}
+
+/// Where everything is at one moment of a frame with motion blur.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FlattenMoment {
+    #[serde(default)]
+    pub view: Option<FlattenView>,
+    #[serde(default)]
+    pub layer_poses: HashMap<String, LayerPose>,
+}
+
 /// Options for headless document-space GPU flattening (`render_document_flattened`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FlattenOptions {
+    /// Renders what this camera sees instead of the canvas; `max_dim` and `region` are ignored.
+    /// Everything outside the canvas stays empty.
+    #[serde(default)]
+    pub view: Option<FlattenView>,
     /// Optional maximum output dimension in pixels (preserving aspect ratio).
     /// `None` renders at full document resolution (`width × height`).
     #[serde(default)]
@@ -196,6 +252,13 @@ pub struct FlattenOptions {
     pub apply_value_check: bool,
     #[serde(default)]
     pub cel_visibility_overrides: HashMap<String, bool>,
+    /// Same as [`CompositorDisplayConfig::layer_poses`]
+    #[serde(default)]
+    pub layer_poses: HashMap<String, LayerPose>,
+    /// Motion blur: `view` and `layer_poses` are taken from each of these in turn. One rendering
+    /// shows only one of them, see [`crate::io::moments::flatten_moments`].
+    #[serde(default)]
+    pub moments: Vec<FlattenMoment>,
     #[serde(default)]
     pub onion_skin_frames: Vec<OnionSkinFrame>,
 }

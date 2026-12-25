@@ -5,9 +5,11 @@
 
 use crate::brush::NativeBrushConfig;
 use crate::clock;
-use crate::compositor::FlattenOptions;
+use crate::compositor::{CompositorDisplayConfig, FlattenOptions};
 use crate::cpu::viewport::{CpuViewParams, CpuViewportRenderer, SampleQuality};
-use crate::document::{CanvasColorMode, CanvasDimensions, Document, DocumentManager, LayerNodeMeta};
+use crate::document::{
+    CanvasColorMode, CanvasDimensions, CelFolder, Document, DocumentManager, LayerNodeMeta,
+};
 use crate::engine::{EngineConfig, EngineHandle};
 use crate::memory::{InMemoryScratchBackend, MemoryBudgetConfig};
 use crate::ring::InputProducers;
@@ -158,6 +160,70 @@ fn cpu_engine_reports_software_adapter_and_presents_frames() {
         diag.adapter_name
     );
     assert!(diag.total_frames_rendered > 0, "CPU renderer must present frames");
+    handle.shutdown();
+}
+
+#[test]
+fn drawing_on_an_empty_frame_adds_a_cel_to_its_folder() {
+    let (handle, mut producers) = spawn_cpu_engine(512, 512);
+    let first = {
+        let docs = handle.documents();
+        let mut mgr = docs.write();
+        let doc = mgr.active_document_mut().unwrap();
+        let first = doc.active_layer_id.clone().unwrap();
+        doc.add_layer(LayerNodeMeta::new_raster("ink", "Ink"), Some(0), true, false);
+        first
+    };
+    let folder = CelFolder { id: "cels".into(), name: "Cels".into(), members: vec![first.clone()] };
+    let mut draw = |frame: u32, hidden: &str| {
+        for _ in handle.events().try_iter() {}
+        handle.send_command(EngineCommand::SetDisplayConfig(CompositorDisplayConfig {
+            cel_visibility_overrides: [(hidden.to_string(), false)].into(),
+            auto_create_cel_for_frame: Some(frame),
+            auto_create_cel_folder: Some(folder.clone()),
+            ..Default::default()
+        }));
+        std::thread::sleep(Duration::from_millis(60));
+        push_samples(&mut producers, &horizontal_stroke(200.0, true));
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let (mut cel, mut committed) = (None, false);
+        while !committed && Instant::now() < deadline {
+            for event in handle.events().try_iter() {
+                match event {
+                    EngineEvent::AutoCreatedCel { layer, folder, .. } => cel = Some((layer, folder)),
+                    EngineEvent::StrokeCommitted { .. } => committed = true,
+                    _ => {}
+                }
+            }
+            std::thread::sleep(Duration::from_millis(8));
+        }
+        assert!(committed, "stroke must commit");
+        let (layer, used) = cel.expect("a cel for the empty frame");
+        assert_eq!(used.as_ref(), Some(&folder));
+        assert_eq!(layer.parent_id.as_deref(), Some("cels"));
+        assert_eq!(active_pixel(&handle, 140, 200)[3], 255);
+        layer.id
+    };
+    let ids = || {
+        let docs = handle.documents();
+        let mgr = docs.read();
+        let layers = &mgr.active_document().unwrap().layers;
+        layers.iter().map(|l| l.meta.id.clone()).collect::<Vec<_>>()
+    };
+
+    handle.documents().write().active_document_mut().unwrap().active_layer_id = Some(first.clone());
+    let second = draw(1, &first);
+    let third = draw(2, &second);
+    let expected = ["ink", "cels", third.as_str(), second.as_str(), first.as_str()];
+    assert_eq!(ids()[..5], expected);
+
+    // The stroke, then the cel together with the folder
+    let undo = || handle.documents().write().active_document_mut().unwrap().undo();
+    for _ in 0..4 {
+        undo();
+    }
+    assert_eq!(ids()[..2], ["ink", first.as_str()]);
     handle.shutdown();
 }
 

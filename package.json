@@ -11,6 +11,7 @@
     "build": "tsc && vite build",
     "preview": "vite preview",
     "test": "vitest run",
+    "brush-sheet": "node tools/brush-sheet/run.mjs",
     "tauri": "tauri"
   },
   "dependencies": {

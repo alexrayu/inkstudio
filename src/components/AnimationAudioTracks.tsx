@@ -12,7 +12,7 @@ import {
 } from '../utils/animationAudioClips';
 
 export const AUDIO_ROW_HEIGHT = 28;
-export const MAX_VISIBLE_AUDIO_ROWS = 5;
+
 /** Height of a clip inside its row, px */
 const CLIP_HEIGHT = AUDIO_ROW_HEIGHT - 4;
 

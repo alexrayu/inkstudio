@@ -16,6 +16,7 @@ import {
   Italic,
   Magnet,
   PaintBucket,
+  PaintRoller,
   Paintbrush,
   PenTool,
   Pipette,
@@ -48,9 +49,12 @@ import {
   RetouchMode,
   ShapeDrawMode,
   ShapeKind,
+  SmartFillReferMode,
   ToolType,
   isBrushLikeTool,
   isPaintTool,
+  usesFillBrush,
+  EASY_FILL_DETAIL_HINT,
 } from '../types/editor';
 import { ALL_BUILTIN_BRUSHES } from '../utils/presetBrushes';
 import {
@@ -70,8 +74,8 @@ import { buildPenPressureTogglePatch, hasCustomPenPressure } from '../utils/pres
 import { PenPressurePanel } from './PenPressurePanel';
 import { notifyOccludersDirty } from './focus/focusHudUtils';
 import { activateQuickBrush, resolveQuickBrush } from '../utils/quickBrushUtils';
-import { getTextFontOptions, queryInstalledSystemFonts } from '../utils/textSettings';
 import { Gizmo3DMode, Shading3DMode, Tool3DMode } from '../utils/tool3DRules';
+import { FontFamilySelect } from './FontFamilySelect';
 import {
   store3DActions,
   toolStoreActions,
@@ -639,7 +643,7 @@ const BrushOptionsSegment: React.FC<{ tool: ToolType }> = React.memo(({ tool }) 
           label={t('Stab')}
           size="xs"
           min={0}
-          max={100}
+          max={50}
           step={1}
           defaultValue={0}
           value={stabVal}
@@ -777,36 +781,61 @@ const BrushOptionsSegment: React.FC<{ tool: ToolType }> = React.memo(({ tool }) 
 });
 BrushOptionsSegment.displayName = 'BrushOptionsSegment';
 
-const FillOptionsSegment: React.FC = React.memo(() => {
+const FillOptionsSegment: React.FC<{ tool: ToolType }> = React.memo(({ tool }) => {
   const { t, tc } = useI18n();
   const fillSettings = useToolStore((s) => s.fillSettings);
   const isTransparentColor = useToolStore((s) => s.isTransparentColor);
-  const method = fillSettings.method ?? 'refer-all';
-  const isSmart = method === 'enclose-and-fill' || method === 'paint-unfilled';
+  const isEasyFill = tool === 'easy-fill';
+  const method = isEasyFill ? null : (fillSettings.method ?? 'refer-all');
+  const isSmart = isEasyFill || method === 'enclose-and-fill' || method === 'paint-unfilled';
 
   return (
     <>
-      <ToolLabelBadge
-        icon={method === 'lasso-erase' ? <Eraser className="w-3 h-3" /> : <PaintBucket className="w-3 h-3" />}
-        label={method === 'lasso-erase' ? t('Lasso Erase') : t('Fill')}
-      />
-      <select
-        aria-label={t('Fill Method')}
-        data-testid="tool-options-fill-method"
-        value={method}
-        onChange={(e) => toolStoreActions.updateFillSettings({ method: e.target.value as FillMethod })}
-        className={compactSelectClass}
-      >
-        {FILL_METHOD_OPTIONS.map((opt) => (
-          <option key={opt.value} value={opt.value}>
-            {t(opt.label)}
-          </option>
-        ))}
-      </select>
+      {isEasyFill ? (
+        <ToolLabelBadge icon={<PaintRoller className="w-3 h-3" />} label={t('Easy Fill Brush')} />
+      ) : (
+        <ToolLabelBadge
+          icon={method === 'lasso-erase' ? <Eraser className="w-3 h-3" /> : <PaintBucket className="w-3 h-3" />}
+          label={method === 'lasso-erase' ? t('Lasso Erase') : t('Fill')}
+        />
+      )}
+      {isEasyFill ? (
+        <select
+          aria-label={t('Refer Source')}
+          data-testid="tool-options-easy-fill-refer"
+          value={fillSettings.smartReferMode ?? 'refer-reference'}
+          onChange={(e) =>
+            toolStoreActions.updateFillSettings({
+              smartReferMode: e.target.value as SmartFillReferMode,
+            })
+          }
+          className={compactSelectClass}
+        >
+          <option value="refer-reference">{t('Reference Layer')}</option>
+          <option value="refer-all">{t('Refer All Layers')}</option>
+          <option value="active">{t('Active Layer')}</option>
+        </select>
+      ) : (
+        <select
+          aria-label={t('Fill Method')}
+          data-testid="tool-options-fill-method"
+          value={method ?? undefined}
+          onChange={(e) =>
+            toolStoreActions.updateFillSettings({ method: e.target.value as FillMethod })
+          }
+          className={compactSelectClass}
+        >
+          {FILL_METHOD_OPTIONS.map((opt) => (
+            <option key={opt.value} value={opt.value}>
+              {t(opt.label)}
+            </option>
+          ))}
+        </select>
+      )}
 
       <BarDivider />
 
-      {method === 'paint-unfilled' && (
+      {usesFillBrush(tool, fillSettings) && (
         <div className="w-[104px] shrink-0">
           <ScrubSlider
             label={t('Size')}
@@ -887,6 +916,22 @@ const FillOptionsSegment: React.FC = React.memo(() => {
               }
             />
           </div>
+
+          {isEasyFill && (
+            <div className="w-[112px] shrink-0" title={t(EASY_FILL_DETAIL_HINT)}>
+              <ScrubSlider
+                label={t('Hatching')}
+                size="xs"
+                min={0}
+                max={40}
+                step={1}
+                defaultValue={8}
+                unit="px"
+                value={fillSettings.easyFillDetail ?? 8}
+                onChange={(v) => toolStoreActions.updateFillSettings({ easyFillDetail: v })}
+              />
+            </div>
+          )}
         </>
       )}
 
@@ -900,7 +945,7 @@ const FillOptionsSegment: React.FC = React.memo(() => {
         }
       />
 
-      {(method === 'lasso' || method === 'enclose-and-fill') && (
+      {(isEasyFill || method === 'lasso' || method === 'enclose-and-fill') && (
         <ToggleChip
           active={isTransparentColor}
           label={t('Erase')}
@@ -1199,36 +1244,15 @@ TransformOptionsSegment.displayName = 'TransformOptionsSegment';
 const TextOptionsSegment: React.FC = React.memo(() => {
   const { t } = useI18n();
   const ts = useToolStore((s) => s.textSettings);
-  const [systemFonts, setSystemFonts] = useState<string[]>([]);
-  const fontOptions = useMemo(
-    () => getTextFontOptions(ts.fontFamily, systemFonts),
-    [ts.fontFamily, systemFonts]
-  );
-
-  const handleLoadSystemFonts = useCallback(() => {
-    if (systemFonts.length > 0) return;
-    void queryInstalledSystemFonts().then((fonts) => {
-      if (fonts.length > 0) setSystemFonts(fonts);
-    });
-  }, [systemFonts.length]);
 
   return (
     <>
       <ToolLabelBadge icon={<Type className="w-3 h-3" />} label={t('Text')} />
-      <select
-        aria-label={t('Font Family')}
+      <FontFamilySelect
         value={ts.fontFamily}
-        onFocus={handleLoadSystemFonts}
-        onChange={(e) => toolStoreActions.updateTextSettings({ fontFamily: e.target.value })}
+        onChange={(fontFamily) => toolStoreActions.updateTextSettings({ fontFamily })}
         className={`${compactSelectClass} max-w-[144px]`}
-        style={{ fontFamily: ts.fontFamily }}
-      >
-        {fontOptions.map((f) => (
-          <option key={f.value} value={f.value} style={{ fontFamily: f.value }}>
-            {f.label}
-          </option>
-        ))}
-      </select>
+      />
 
       <div className="w-[100px] shrink-0">
         <ScrubSlider
@@ -2040,8 +2064,8 @@ const ToolOptionsBarInner: React.FC<Omit<ToolOptionsBarProps, 'forceVisible'>> =
       if (isBrushLikeTool(tool)) {
         return <BrushOptionsSegment tool={tool} />;
       }
-      if (tool === 'fill') {
-        return <FillOptionsSegment />;
+      if (tool === 'fill' || tool === 'easy-fill') {
+        return <FillOptionsSegment tool={tool} />;
       }
       if (
         tool === 'select-rect' ||

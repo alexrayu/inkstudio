@@ -21,8 +21,8 @@ use ink_engine::document::{
 };
 use ink_engine::history::{HistoryItemMeta, HistoryStateSnapshot, SelectiveUndoOutcome};
 use ink_engine::io::{
-    compositor_cpu, encode_document_checkpoint, encode_rgba8_to_png, parse_ink_document,
-    png_bytes_to_data_url, replay_recovery_into_document, serialize_ink_document,
+    camera_view::sample_view_rgba, compositor_cpu, encode_document_checkpoint, encode_rgba8_to_png,
+    moments::flatten_moments, parse_ink_document, png_bytes_to_data_url, replay_recovery_into_document, serialize_ink_document,
     write_ink_document_to_file, SerializedInkResult, StreamedInkSaveResult, WalRawEntry,
 };
 use ink_engine::memory::{MemoryBudgetConfig, MemoryStats, ScratchBackend, ScratchTileWrite};
@@ -953,6 +953,7 @@ pub fn sync_layers(
     record_history: bool,
     history_label: Option<String>,
     duplicates: &[(String, String)],
+    document_state_delta: Option<serde_json::Value>,
 ) -> Result<DocumentMetaSnapshot, String> {
     native_engine::barrier_flush_active_stroke(true);
     let docs = documents_handle();
@@ -1007,6 +1008,10 @@ pub fn sync_layers(
                 Vec::new(),
                 None,
             );
+            // Restored together with the layers in the same undo step
+            if let Some(entry) = doc.history.entries_mut().last_mut() {
+                entry.document_state_delta = document_state_delta;
+            }
         }
         doc.snapshot_meta()
     };
@@ -1156,6 +1161,57 @@ pub fn merge_folder(
     Ok(res)
 }
 
+/// Merges the selected layers and folders into one raster layer. The merged layer syncs through
+/// the layer tree, like the one of [`merge_folder`].
+pub fn merge_layers(
+    doc_id: &str,
+    layer_ids: Vec<String>,
+    new_layer_id: String,
+) -> Result<(DocumentMetaSnapshot, CollabLocalPixels), String> {
+    native_engine::barrier_flush_active_stroke(true);
+    let docs = documents_handle();
+    let source_id = format!("{doc_id}~merge~{new_layer_id}");
+    let (plan, scratch) = {
+        let mut mgr = docs.write();
+        let scratch = Arc::clone(mgr.scratch_backend());
+        let doc = mgr
+            .get_document(doc_id)
+            .ok_or_else(|| format!("Document not found: {doc_id}"))?;
+        let plan = doc.plan_merge_layers(&layer_ids)?;
+        let source = doc.merge_layers_source(&plan, &new_layer_id, Some(scratch.as_ref()))?;
+        mgr.insert_detached(source_id.clone(), source);
+        (plan, scratch)
+    };
+
+    // No CPU fallback when the graphics card fails: it draws no screentones or layer styles,
+    // and the merged originals are gone afterwards
+    let options = FlattenOptions::default();
+    let picture = if native_engine::is_active() {
+        native_engine::render_document_flattened(Some(source_id.clone()), options)
+    } else {
+        flatten_document_rgba(Some(source_id.clone()), options)
+    };
+    docs.write().close_document(&source_id);
+    native_engine::invalidate_document(source_id);
+    let (_, _, rgba) = picture?;
+
+    let res = {
+        let mut mgr = docs.write();
+        let doc = mgr
+            .get_document_mut(doc_id)
+            .ok_or_else(|| format!("Document not found: {doc_id}"))?;
+        if doc.plan_merge_layers(&layer_ids)? != plan {
+            return Err("The layers changed while they were being merged".to_string());
+        }
+        let probe = crate::native_tools::collab_probe(doc, None);
+        doc.apply_merge_layers(&plan, new_layer_id, &rgba, Some(scratch.as_ref()))?;
+        let collab = crate::native_tools::collab_finish(doc_id, doc, probe, None);
+        (doc.snapshot_meta(), collab)
+    };
+    native_engine::sync_active_document();
+    Ok(res)
+}
+
 /// Flattens all visible layers purely inside Rust (GPU when active, CPU fallback otherwise)
 /// and inserts the result as a new top raster layer with full CoW undo — zero JS/WebView2
 /// `OffscreenCanvas` allocation and zero PNG round-trip!
@@ -1295,6 +1351,7 @@ pub fn remove_mask(
     Ok(res)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn resize_canvas(
     doc_id: &str,
     new_dims: CanvasDimensions,
@@ -1303,6 +1360,8 @@ pub fn resize_canvas(
     scale_content: bool,
     bg_hex: &str,
     record_history: bool,
+    document_state_delta: Option<serde_json::Value>,
+    contents: Vec<ink_engine::history::ResizedContent>,
 ) -> Result<DocumentMetaSnapshot, String> {
     native_engine::barrier_flush_active_stroke(true);
     let docs = documents_handle();
@@ -1319,6 +1378,8 @@ pub fn resize_canvas(
             scale_content,
             bg_hex,
             record_history,
+            document_state_delta,
+            contents,
             Some(scratch.as_ref()),
         )?;
         let _ = mgr.enforce_memory_budget();
@@ -1381,6 +1442,84 @@ pub fn ingest_dirty_rect(
     };
     native_engine::sync_active_document();
     Ok(res)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TextLayerCommit {
+    doc_id: String,
+    layer_id: String,
+    name: String,
+    text_data: serde_json::Value,
+    rects: Vec<RectI32>,
+}
+
+/// Splits a text commit: the length of the JSON as u32 LE, the JSON, then the RGBA8 pixels of
+/// each rect in order.
+fn unpack_text_commit(body: &[u8]) -> Result<(TextLayerCommit, Vec<(RectI32, &[u8])>), String> {
+    let (len, rest) = body.split_first_chunk::<4>().ok_or("Truncated text commit")?;
+    let (json, mut pixels) = rest
+        .split_at_checked(u32::from_le_bytes(*len) as usize)
+        .ok_or("Truncated text commit")?;
+    let mut commit: TextLayerCommit =
+        serde_json::from_slice(json).map_err(|e| format!("Invalid text commit: {e}"))?;
+    let mut rects = Vec::with_capacity(commit.rects.len());
+    for rect in std::mem::take(&mut commit.rects) {
+        let (bytes, rest) = (rect.width as usize)
+            .checked_mul(rect.height as usize)
+            .and_then(|n| n.checked_mul(4))
+            .and_then(|n| pixels.split_at_checked(n))
+            .ok_or("Text commit has too few pixels")?;
+        rects.push((rect, bytes));
+        pixels = rest;
+    }
+    if !pixels.is_empty() {
+        return Err("Text commit has too many pixels".to_string());
+    }
+    Ok((commit, rects))
+}
+
+/// Replaces text and pixels of a text layer in one undo step (see [`unpack_text_commit`]).
+pub fn commit_text_layer(
+    body: &[u8],
+) -> Result<(DocumentMetaSnapshot, CollabLocalPixels), String> {
+    let (TextLayerCommit { doc_id, layer_id, name, text_data, .. }, rects) =
+        unpack_text_commit(body)?;
+    native_engine::barrier_flush_active_stroke(true);
+    let docs = documents_handle();
+    let res = {
+        let mut mgr = docs.write();
+        let scratch = Arc::clone(mgr.scratch_backend());
+        let doc = mgr
+            .get_document_mut(&doc_id)
+            .ok_or_else(|| format!("Document not found: {doc_id}"))?;
+        let only = [layer_id.clone()];
+        let probe = crate::native_tools::collab_probe(doc, Some(&only));
+        doc.commit_text_layer(&layer_id, name, text_data, &rects, Some(scratch.as_ref()))?;
+        let collab = crate::native_tools::collab_finish(&doc_id, doc, probe, None);
+        let snap = doc.snapshot_meta();
+        let _ = mgr.enforce_memory_budget();
+        (snap, collab)
+    };
+    native_engine::sync_active_document();
+    Ok(res)
+}
+
+/// Turns a text or vector layer into a raster layer in one undo step.
+pub fn rasterize_layer(doc_id: &str, layer_id: &str) -> Result<DocumentMetaSnapshot, String> {
+    native_engine::barrier_flush_active_stroke(true);
+    let docs = documents_handle();
+    let snap = {
+        let mut mgr = docs.write();
+        let scratch = Arc::clone(mgr.scratch_backend());
+        let doc = mgr
+            .get_document_mut(doc_id)
+            .ok_or_else(|| format!("Document not found: {doc_id}"))?;
+        doc.rasterize_layer(layer_id, Some(scratch.as_ref()))?;
+        doc.snapshot_meta()
+    };
+    native_engine::sync_active_document();
+    Ok(snap)
 }
 
 pub fn undo(doc_id: &str) -> Result<NativeHistoryMutationResult, String> {
@@ -1507,6 +1646,7 @@ pub fn push_history_meta(
         document_state_delta,
         selection_delta: None,
         stroke_list_delta: None,
+        content_delta: None,
         peer_id: None,
         stroke_id: None,
         is_mask_edit: false,
@@ -1834,6 +1974,13 @@ pub fn flatten_document_rgba(
     doc_id: Option<String>,
     options: FlattenOptions,
 ) -> Result<(u32, u32, Vec<u8>), String> {
+    flatten_moments(options, |options| flatten_one_moment(doc_id.clone(), options))
+}
+
+fn flatten_one_moment(
+    doc_id: Option<String>,
+    options: FlattenOptions,
+) -> Result<(u32, u32, Vec<u8>), String> {
     if native_engine::is_active() {
         if let Ok(res) = native_engine::render_document_flattened(doc_id.clone(), options.clone()) {
             return Ok(res);
@@ -1853,7 +2000,10 @@ pub fn flatten_document_rgba(
     };
     snapshot.settle_snapshot_for_saving(Some(scratch.as_ref()))?;
 
-    if let Some(max_dim) = options.max_dim {
+    if options.view.is_some_and(|view| !view.is_valid()) {
+        return Err("Invalid flatten view".to_string());
+    }
+    if let Some(max_dim) = options.max_dim.filter(|_| options.view.is_none()) {
         compositor_cpu::composite_document_downscaled_rgba(
             &snapshot,
             max_dim.max(1),
@@ -1883,7 +2033,13 @@ pub fn flatten_document_rgba(
                 snapshot.canvas_texture.as_ref(),
             );
         }
-        Ok((snapshot.dimensions.width, snapshot.dimensions.height, rgba))
+        let (w, h) = (snapshot.dimensions.width, snapshot.dimensions.height);
+        if let Some(view) = options.view {
+            let picture =
+                sample_view_rgba(&rgba, w, h, &view, options.fill_white_background);
+            return Ok((view.width, view.height, picture));
+        }
+        Ok((w, h, rgba))
     }
 }
 
@@ -2006,6 +2162,67 @@ pub fn read_layer_bounds_rgba(
         clipped.height,
         rgba,
     )))
+}
+
+/// Smallest rectangle around everything painted on these layers, `None` when they are empty.
+pub fn layers_content_bounds(
+    doc_id: &str,
+    layer_ids: &[String],
+) -> Result<Option<RectI32>, String> {
+    let docs = documents_handle();
+    let mgr = docs.read();
+    let scratch = mgr.scratch_backend();
+    let doc = mgr
+        .get_document(doc_id)
+        .ok_or_else(|| format!("Document not found: {doc_id}"))?;
+    let (w, h) = (doc.dimensions.width, doc.dimensions.height);
+    Ok(layer_ids
+        .par_iter()
+        .filter_map(|id| doc.layer(id))
+        .filter_map(|node| node.grid.content_bounds(w, h, false, Some(scratch.as_ref())))
+        .reduce_with(|a, b| a.union(b)))
+}
+
+/// A place on a layer, in the pixels of the layer itself.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LayerPoint {
+    pub layer_id: String,
+    pub x: f64,
+    pub y: f64,
+    /// How far away the paint may be
+    pub radius: f64,
+}
+
+/// The layers of these places that have something painted there.
+pub fn painted_layers(doc_id: &str, points: &[LayerPoint]) -> Result<Vec<String>, String> {
+    const MAX_RADIUS: f64 = 32.0;
+    let docs = documents_handle();
+    let mgr = docs.read();
+    let scratch = mgr.scratch_backend();
+    let doc = mgr
+        .get_document(doc_id)
+        .ok_or_else(|| format!("Document not found: {doc_id}"))?;
+    let canvas = RectI32::new(0, 0, doc.dimensions.width, doc.dimensions.height);
+    let mut painted = Vec::new();
+    for point in points {
+        let Some(node) = doc.layer(&point.layer_id) else {
+            continue;
+        };
+        let radius = point.radius.clamp(0.0, MAX_RADIUS);
+        let left = (point.x - radius).floor() as i32;
+        let top = (point.y - radius).floor() as i32;
+        let size = (radius * 2.0).ceil() as u32 + 1;
+        let area = RectI32::new(left, top, size, size).intersect(canvas);
+        if area.is_empty() {
+            continue;
+        }
+        let rgba = node.grid.read_rgba8_rect(area, false, Some(scratch.as_ref()))?;
+        if rgba.chunks_exact(4).any(|px| px[3] > 0) {
+            painted.push(point.layer_id.clone());
+        }
+    }
+    Ok(painted)
 }
 
 /// Reads a layer's full 8-bit mask as RGBA grayscale bytes (for zero-canvas PSD mask export).
@@ -2445,8 +2662,17 @@ mod tests {
             LayerNodeMeta::new_raster("art", "Art"),
         ];
         let pair = ("art".to_string(), "art-b".to_string());
-        sync_layers(doc_id, metas, Some("art".to_string()), true, Some("Split".to_string()), &[pair])
-            .expect("sync_layers failed");
+        let state = serde_json::json!({ "afterAnimationTimeline": { "fps": 12 } });
+        sync_layers(
+            doc_id,
+            metas,
+            Some("art".to_string()),
+            true,
+            Some("Split".to_string()),
+            &[pair],
+            Some(state.clone()),
+        )
+        .expect("sync_layers failed");
         let layers = || {
             let mgr = docs.read();
             let doc = mgr.get_document(doc_id).unwrap();
@@ -2456,10 +2682,54 @@ mod tests {
         assert_eq!(split.len(), 2);
         assert!(split[0].1 > 0, "the copy carries the source pixels");
 
-        undo(doc_id).expect("undo failed");
+        // Layers and app state are one step
+        let undone = undo(doc_id).expect("undo failed");
         assert_eq!(layers(), vec![split[1].clone()]);
-        redo(doc_id).expect("redo failed");
+        assert_eq!(undone.document_state_delta, Some(state.clone()));
+        let redone = redo(doc_id).expect("redo failed");
         assert_eq!(layers(), split);
+        assert_eq!(redone.document_state_delta, Some(state));
+        close_document(doc_id);
+    }
+
+    #[test]
+    fn finds_the_layers_painted_at_their_point() {
+        let doc_id = "doc-painted-at";
+        let painted = |id: &str, x: i32| {
+            let mut node = LayerNode {
+                meta: LayerNodeMeta::new_raster(id, id),
+                grid: SparseLayerGrid::new(TileFormat::Color32Bit),
+            };
+            let red = [255, 0, 0, 255].repeat(4 * 4);
+            node.grid
+                .write_rgba8_rect(&red, RectI32::new(x, 20, 4, 4), 128, None)
+                .unwrap();
+            node
+        };
+        let dims = CanvasDimensions { width: 64, height: 64, dpi: 72 };
+        let doc = Document::from_layers(
+            doc_id,
+            "Rig",
+            dims,
+            CanvasColorMode::Color,
+            vec![painted("hand", 10), painted("arm", 12)],
+            None,
+            20,
+        );
+        documents_handle().write().insert_and_activate(doc);
+
+        let at = |x: f64, radius: f64| {
+            let points: Vec<LayerPoint> = ["gone", "hand", "arm"]
+                .iter()
+                .map(|id| LayerPoint { layer_id: id.to_string(), x, y: 21.5, radius })
+                .collect();
+            painted_layers(doc_id, &points).unwrap()
+        };
+        assert_eq!(at(13.5, 0.0), ["hand", "arm"]);
+        assert_eq!(at(14.5, 0.0), ["arm"]);
+        assert!(at(18.5, 0.0).is_empty());
+        assert_eq!(at(18.5, 3.0), ["arm"]);
+        assert!(at(-500.0, 1e9).is_empty());
         close_document(doc_id);
     }
 
@@ -2916,6 +3186,78 @@ mod tests {
         let layer = doc.layer("csp-frames").expect("frame folder");
         assert_eq!(layer.meta.layer_type, LayerType::FrameFolder);
         assert_eq!(layer.meta.comic_frames, Some(vec![frame]));
+    }
+
+    #[test]
+    fn test_undo_of_a_text_edit_returns_the_old_text_to_the_app() {
+        let doc_id = "doc-text-undo";
+        let mut text = LayerNode {
+            meta: LayerNodeMeta::new_raster("t", "old"),
+            grid: SparseLayerGrid::new(TileFormat::Color32Bit),
+        };
+        text.meta.layer_type = LayerType::Text;
+        text.meta.text_data = Some(serde_json::json!({ "text": "old" }));
+        text.grid.fill_solid_layer(64, 64, [255, 0, 0, 255]);
+        let dims = CanvasDimensions { width: 64, height: 64, dpi: 72 };
+        let doc = Document::from_layers(
+            doc_id, "Text", dims, CanvasColorMode::Color, vec![text], Some("t".to_string()), 20,
+        );
+        documents_handle().write().insert_and_activate(doc);
+        let json = serde_json::json!({
+            "docId": doc_id, "layerId": "t", "name": "new", "textData": { "text": "new" },
+            "rects": [{ "x": 0, "y": 0, "width": 1, "height": 1 }],
+        })
+        .to_string();
+        let mut body = (json.len() as u32).to_le_bytes().to_vec();
+        body.extend(json.as_bytes());
+        body.extend([0, 0, 255, 255]);
+        commit_text_layer(&body).expect("commit failed");
+
+        let pixel = || {
+            let docs = documents_handle();
+            let mgr = docs.read();
+            let layer = mgr.get_document(doc_id).unwrap().layer("t").unwrap();
+            layer.grid.read_rgba8_rect(RectI32::new(0, 0, 1, 1), false, None).unwrap()
+        };
+        assert_eq!(pixel(), [0, 0, 255, 255]);
+        for (step, text, rgba) in [
+            (undo as fn(&str) -> _, "old", [255, 0, 0, 255]),
+            (redo, "new", [0, 0, 255, 255]),
+        ] {
+            let res = step(doc_id).expect("history step failed");
+            assert!(res.layers_changed);
+            assert_eq!(res.doc.layers[0].name, text);
+            assert_eq!(res.doc.layers[0].text_data, Some(serde_json::json!({ "text": text })));
+            assert_eq!(pixel(), rgba);
+        }
+        close_document(doc_id);
+    }
+
+    #[test]
+    fn test_unpack_text_commit_checks_all_lengths() {
+        let json = serde_json::json!({
+            "docId": "d", "layerId": "t", "name": "Hi", "textData": { "text": "Hi" },
+            "rects": [
+                { "x": 0, "y": 0, "width": 2, "height": 1 },
+                { "x": -5, "y": 9, "width": 1, "height": 1 },
+            ],
+        })
+        .to_string();
+        let mut body = (json.len() as u32).to_le_bytes().to_vec();
+        body.extend(json.as_bytes());
+        let pixels = body.len();
+        body.extend(1..=12);
+
+        let (commit, rects) = unpack_text_commit(&body).unwrap();
+        assert_eq!((commit.layer_id.as_str(), commit.name.as_str()), ("t", "Hi"));
+        assert_eq!(rects[0].1, (1..=8).collect::<Vec<u8>>());
+        assert_eq!(rects[1], (RectI32::new(-5, 9, 1, 1), &[9u8, 10, 11, 12][..]));
+
+        for cut in [0, 3, 4, pixels - 1, pixels, body.len() - 1] {
+            assert!(unpack_text_commit(&body[..cut]).is_err(), "cut at {cut}");
+        }
+        body.push(0);
+        assert!(unpack_text_commit(&body).is_err());
     }
 
     #[test]

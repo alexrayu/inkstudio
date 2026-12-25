@@ -429,6 +429,40 @@ mod win_save_dialog {
         fn CommDlgExtendedError() -> u32;
     }
 
+    pub fn prompt_pick_folder(hwnd_raw: isize, title: Option<&str>) -> Result<Option<PathBuf>, String> {
+        use windows::core::HSTRING;
+        use windows::Win32::Foundation::{ERROR_CANCELLED, HWND};
+        use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
+        use windows::Win32::UI::Shell::{
+            FileOpenDialog, IFileOpenDialog, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_PATHMUSTEXIST,
+            FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+        };
+
+        let pick = || unsafe {
+            let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+            dialog.SetOptions(
+                dialog.GetOptions()?
+                    | FOS_PICKFOLDERS
+                    | FOS_FORCEFILESYSTEM
+                    | FOS_PATHMUSTEXIST
+                    | FOS_NOCHANGEDIR,
+            )?;
+            if let Some(title) = title.map(str::trim).filter(|t| !t.is_empty()) {
+                dialog.SetTitle(&HSTRING::from(title))?;
+            }
+            dialog.Show(Some(HWND(hwnd_raw as *mut c_void)))?;
+            let name = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+            let path = name.to_string();
+            CoTaskMemFree(Some(name.0 as *const c_void));
+            Ok::<_, windows::core::Error>(PathBuf::from(path?))
+        };
+        match pick() {
+            Ok(path) => Ok(Some(path)),
+            Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => Ok(None),
+            Err(e) => Err(format!("Native folder dialog failed: {e}")),
+        }
+    }
+
     pub fn prompt_pick_open_path(
         hwnd_raw: isize,
         filters: &[SaveFilterSpec],
@@ -928,6 +962,8 @@ mod linux_dialog {
     pub struct Request {
         /// `Some(initial name)` for Save, `None` for Open.
         pub save_name: Option<String>,
+        /// Open: pick a folder instead of a file.
+        pub is_folder: bool,
         pub filters: Vec<LinuxDialogFilter>,
         pub title: Option<String>,
         pub initial_dir: Option<PathBuf>,
@@ -993,6 +1029,7 @@ mod linux_dialog {
         // with GTK's event loop (causing Wayland / UI crashes on KDE Plasma).
         let chosen = match req.save_name {
             Some(name) => dialog.set_file_name(name.replace('\0', "")).save_file(),
+            None if req.is_folder => dialog.pick_folder(),
             None => dialog.pick_file(),
         };
         // Portals do not report the active filter.
@@ -1024,6 +1061,8 @@ mod linux_dialog {
         let is_save = req.save_name.is_some();
         let action = if is_save {
             gtk::FileChooserAction::Save
+        } else if req.is_folder {
+            gtk::FileChooserAction::SelectFolder
         } else {
             gtk::FileChooserAction::Open
         };
@@ -1096,6 +1135,8 @@ mod mac_dialog {
     pub struct Request {
         /// `Some(initial name)` for Save, `None` for Open.
         pub save_name: Option<String>,
+        /// Open: pick a folder instead of a file.
+        pub is_folder: bool,
         pub filters: Vec<LinuxDialogFilter>,
         pub title: Option<String>,
         pub initial_dir: Option<PathBuf>,
@@ -1106,9 +1147,8 @@ mod mac_dialog {
         app: &tauri::AppHandle,
         req: Request,
     ) -> Result<Option<(PathBuf, Option<usize>)>, String> {
-        let is_save = req.save_name.is_some();
         // The builder holds a raw window handle (not `Send`): it must not live across `await`.
-        let (pick, save) = {
+        let (pick, folder, save) = {
             let mut dialog = rfd::AsyncFileDialog::new();
             if let Some(title) = req.title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
                 dialog = dialog.set_title(title.replace('\0', ""));
@@ -1123,13 +1163,15 @@ mod mac_dialog {
                 dialog = dialog.set_parent(&window);
             }
             match req.save_name {
-                Some(name) => (None, Some(dialog.set_file_name(name.replace('\0', "")).save_file())),
-                None => (Some(dialog.pick_file()), None),
+                Some(name) => (None, None, Some(dialog.set_file_name(name.replace('\0', "")).save_file())),
+                None if req.is_folder => (None, Some(dialog.pick_folder()), None),
+                None => (Some(dialog.pick_file()), None, None),
             }
         };
-        let chosen = match (pick, save) {
-            (_, Some(future)) if is_save => future.await,
-            (Some(future), _) => future.await,
+        let chosen = match (pick, folder, save) {
+            (_, _, Some(future)) => future.await,
+            (_, Some(future), _) => future.await,
+            (Some(future), _, _) => future.await,
             _ => None,
         };
         Ok(chosen.map(|handle| (handle.path().to_path_buf(), None)))
@@ -1173,6 +1215,7 @@ pub async fn pick_open_path_with_dialog(
     {
         let request = unix_dialog::Request {
             save_name: None,
+            is_folder: false,
             filters: linux_dialog_filters(&filters, default_filter_index),
             title,
             initial_dir: validate_existing_dir(initial_dir_raw.as_deref()),
@@ -1185,6 +1228,40 @@ pub async fn pick_open_path_with_dialog(
     {
         let _ = (app, filters, default_filter_index, title, initial_dir_raw);
         Err("Native Open dialog is not supported on this platform".to_string())
+    }
+}
+
+/// Lets the user pick a folder. `Ok(None)` = canceled.
+pub async fn pick_folder_with_dialog(
+    app: &tauri::AppHandle,
+    title: Option<String>,
+) -> Result<Option<PathBuf>, String> {
+    #[cfg(target_os = "windows")]
+    {
+        let hwnd_raw = app
+            .get_webview_window("main")
+            .and_then(|w| w.hwnd().ok())
+            .map(|h| h.0 as isize)
+            .unwrap_or(0);
+        run_on_sta_thread(move || win_save_dialog::prompt_pick_folder(hwnd_raw, title.as_deref())).await
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let request = unix_dialog::Request {
+            save_name: None,
+            is_folder: true,
+            filters: Vec::new(),
+            title,
+            initial_dir: None,
+        };
+        Ok(unix_dialog::run(app, request).await?.map(|(path, _)| path))
+    }
+
+    #[cfg(all(not(target_os = "windows"), not(target_os = "linux"), not(target_os = "macos")))]
+    {
+        let _ = (app, title);
+        Err("Native folder dialog is not supported on this platform".to_string())
     }
 }
 
@@ -1222,6 +1299,7 @@ pub async fn pick_save_path_with_dialog(
     {
         let request = unix_dialog::Request {
             save_name: Some(linux_suggested_save_name(&suggested_name, &filters, default_filter_index)),
+            is_folder: false,
             filters: linux_dialog_filters(&filters, default_filter_index),
             title,
             initial_dir: validate_existing_dir(initial_dir_raw.as_deref()),

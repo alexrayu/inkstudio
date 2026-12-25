@@ -2,8 +2,12 @@ import React, { useState, useRef } from 'react';
 import { t } from '../i18n';
 import { useDocumentStore, useUiStore, useWorkspaceStore, uiStoreActions } from '../stores';
 import { isActiveLayerHiddenOnEmptyFrame } from '../utils/animationEngine';
+import { isInSymbol } from '../utils/layerSymbols';
+import { usesFillBrush } from '../types/editor';
 import { FloatingBrushPill } from './FloatingBrushPill';
 import { CanvasResizeMarqueeBackdrop } from './CanvasResizeOverlay';
+import { CameraFrameBackdrop } from './CameraFrameOverlay';
+import { LayerMotionBackdrop } from './LayerMotionOverlay';
 import {
   CanvasAreaProps,
   SelectionCombineCursorMode,
@@ -296,9 +300,12 @@ export const CanvasArea: React.FC<CanvasAreaProps> = React.memo((props) => {
     nativeCanvasActive: nativeActive,
     nativeStrokeOwned,
     onNativeStrokeStart: () => {
-      if (
+      if (!animationTimeline) return;
+      if (animationTimeline.symbols?.some((s) => s.layerId === activeLayerId)) {
+        uiStoreActions.showToast(t('Choose or add a drawing of the symbol to draw here'));
+      } else if (
         !useUiStore.getState().appSettings.autoCreateAnimationCels &&
-        animationTimeline &&
+        !isInSymbol(animationTimeline, layers, activeLayerId) &&
         isActiveLayerHiddenOnEmptyFrame(animationTimeline, activeLayerId, layers)
       ) {
         uiStoreActions.showToast(
@@ -354,9 +361,34 @@ export const CanvasArea: React.FC<CanvasAreaProps> = React.memo((props) => {
       effectiveTool === 'retouch' ||
       effectiveTool === 'select-pen' ||
       effectiveTool === 'select-eraser' ||
-      (effectiveTool === 'fill' && fillSettings?.method === 'paint-unfilled'));
+      usesFillBrush(effectiveTool, fillSettings));
 
   const canvasCursorStyle = getCursorStyle({ ...cursorStyleBase, isOverCanvas: true });
+  const isNavigationActive =
+    isSpaceDown ||
+    isPanning ||
+    isRotating ||
+    isZoomDragging ||
+    effectiveIsRotateModifier ||
+    effectiveHeldModifierAction === 'pan' ||
+    effectiveHeldModifierAction === 'rotate' ||
+    effectiveHeldModifierAction === 'zoom-drag';
+
+  const frameBackdropProps = {
+    timeline: animationTimeline,
+    onUpdateTimeline: props.onUpdateAnimationTimeline,
+    dimensions,
+    viewportRef,
+    navigation,
+    view: {
+      pan: livePan,
+      zoom: liveZoom,
+      rotation: liveRotation,
+      flipX: liveFlipX,
+      flipY: liveFlipY,
+    },
+    isNavigationActive,
+  };
 
   return (
     <main
@@ -420,17 +452,11 @@ export const CanvasArea: React.FC<CanvasAreaProps> = React.memo((props) => {
         flipX={liveFlipX}
         flipY={liveFlipY}
         isSpaceDown={isSpaceDown}
-        isNavigationActive={
-          isSpaceDown ||
-          isPanning ||
-          isRotating ||
-          isZoomDragging ||
-          effectiveIsRotateModifier ||
-          effectiveHeldModifierAction === 'pan' ||
-          effectiveHeldModifierAction === 'rotate' ||
-          effectiveHeldModifierAction === 'zoom-drag'
-        }
+        isNavigationActive={isNavigationActive}
       />
+
+      <CameraFrameBackdrop {...frameBackdropProps} />
+      <LayerMotionBackdrop {...frameBackdropProps} layers={layers} />
 
       {/* Artboard Container with 2D Affine Transformation (Pan, Zoom, Rotation, and Non-Destructive View Flip) */}
       <CanvasArtboardOverlays

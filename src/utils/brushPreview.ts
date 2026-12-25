@@ -83,6 +83,7 @@ export interface BrushPreviewOptions {
   blendTipsMode?: CspBlendTipsMode;
   brushCombineMode?: CspBrushCombineMode;
   adjustDensityByGap?: boolean;
+  cspRules?: boolean;
   antiAlias?: number;
   pressureCurve?: [number, number][];
   pressureCurveGamma?: number;
@@ -459,6 +460,7 @@ function buildCacheKey(
     Boolean(options.useBlur),
     Math.round((options.blurStrength ?? 0) * 100),
     Boolean(options.dualBrush),
+    Boolean(options.cspRules),
     Boolean(options.spray?.enabled),
     options.bristle?.profile ?? '',
     options.bristle?.count ?? 0,
@@ -1002,6 +1004,7 @@ export function renderBrushPreview(
       flow: clamp(merged.flow ?? 1.0, 0.05, 1.0),
       brushDensity: merged.brushDensity ?? merged.flow ?? 1.0,
       adjustDensityByGap: Boolean(merged.adjustDensityByGap),
+      cspRules: merged.cspRules,
       blendTipsMode: merged.blendTipsMode,
       brushCombineMode: merged.brushCombineMode,
       spacing: clamp(merged.spacing ?? 0.1, 0.02, 0.65),

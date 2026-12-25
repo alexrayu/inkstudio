@@ -543,6 +543,27 @@ describe('Pass 7 Signature Craft Surfaces', () => {
     }
   });
 
+  it('shows Stabilization with Size and Opacity, without opening a section', () => {
+    root = createRoot(container as unknown as HTMLElement);
+    act(() => {
+      toolStoreActions.selectTool('brush');
+      toolStoreActions.updateBrushSettings({ stabilization: 20 });
+      root!.render(
+        <ToolPropertyInspector width={220} customBrushes={[]} setCustomBrushes={vi.fn()} />
+      );
+    });
+    const sections = walk(container, (el) => el.getAttribute('aria-expanded') === 'true');
+    expect(sections).toEqual([]);
+    const sliders = walk(container, (el) => el.getAttribute('aria-label') === 'Stabilization');
+    expect(sliders).toHaveLength(1);
+    expect(sliders[0].getAttribute('aria-valuenow')).toBe('20');
+    expect(sliders[0].getAttribute('aria-valuemax')).toBe('50');
+
+    // The options bar offers the same range: the engine takes no more than 50
+    act(() => root!.render(<ToolOptionsBar forceVisible />));
+    expect(byTestId(container, 'tool-options-stab-slider')?.getAttribute('aria-valuemax')).toBe('50');
+  });
+
   it('renders crisp Canvas2D fallback previews for pure chalk-grain and soft-blur blenders', () => {
     clearBrushPreviewCache();
     const ops: string[] = [];

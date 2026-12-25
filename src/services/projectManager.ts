@@ -3,7 +3,6 @@ import {
   uiStoreActions,
   useDocumentStore,
   useUiStore,
-  useWorkspaceStore,
   workspaceStoreActions,
 } from '../stores';
 import {
@@ -26,7 +25,6 @@ import { getRememberedSaveDir, rememberSaveDir } from '../utils/fileSaveDialog';
 import { findOpenDocumentBySourcePath, normalizePathForComparison } from '../utils/osFileOpen';
 import { createNumberStamps } from '../utils/pageNumbers';
 import { saveRecentDocument } from '../utils/recentDocumentsManager';
-import { listVisiblePanelIds } from '../utils/workspacePresets';
 
 /** Document operations the app provides to the page manager. */
 export interface ProjectHost {
@@ -251,20 +249,12 @@ function applySnapshot(project: ComicProject): void {
   );
 }
 
-/** Brings the Pages panel up. It gets its own column when it is not in the workspace yet. */
-function showPagesPanel(): void {
-  if (!listVisiblePanelIds(useWorkspaceStore.getState().layout).has('pages')) {
-    workspaceStoreActions.movePanel('pages', { side: 'right', insertColumnIndex: 0 });
-  }
-  workspaceStoreActions.focusOrOpenPanel('pages');
-}
-
 async function showProject(project: ComicProject): Promise<void> {
   // A project opened again from another path keeps no state of the previous one.
   if (useProjectStore.getState().project?.path !== project.path) projectStoreActions.setProject(null);
   projectStoreActions.setProject(project);
   uiStoreActions.setAppView('workspace');
-  showPagesPanel();
+  workspaceStoreActions.focusOrOpenPanel('pages');
 
   await loadPreviews(project, project.pages.slice(0, 1).map((p) => p.id)).catch(() => undefined);
   const { previews } = useProjectStore.getState();

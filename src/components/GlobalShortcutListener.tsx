@@ -8,6 +8,7 @@ import {
   TransformMode,
   TransformSession,
   isBrushLikeTool,
+  usesFillBrush,
 } from '../types/editor';
 import { ModifierAction } from '../types/settings';
 import { createDefaultAnimationTimeline } from '../utils/animationEngine';
@@ -313,10 +314,7 @@ export const GlobalShortcutListener: React.FC<GlobalShortcutListenerProps> = Rea
             Math.min(300, Math.round(stepBrushSizePreset(toolState.retouchSettings.size, dir)))
           );
           toolStoreActions.updateRetouchSettings({ size: nextSize });
-        } else if (
-          toolState.tool === 'fill' &&
-          toolState.fillSettings.method === 'paint-unfilled'
-        ) {
+        } else if (usesFillBrush(toolState.tool, toolState.fillSettings)) {
           const nextSize = Math.max(
             2,
             Math.min(

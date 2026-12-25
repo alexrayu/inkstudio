@@ -168,6 +168,7 @@ export interface UiStoreState {
   isExportPagesModalOpen: boolean;
   isPageNumbersModalOpen: boolean;
   isCanvasTextureModalOpen: boolean;
+  isClipStudioImportOpen: boolean;
   isResizeCanvasModalOpen: boolean;
   canvasResizeDraft: CanvasResizeDraft | null;
   isResizeInspectorCollapsed: boolean;
@@ -177,6 +178,7 @@ export interface UiStoreState {
   isSearchCommandsOpen: boolean;
   isAppearanceStudioOpen: boolean;
   isAboutModalOpen: boolean;
+  isFontsModalOpen: boolean;
   isToneModalOpen: boolean;
   isTimelapseExportModalOpen: boolean;
   isBrushStudioModalOpen: boolean;
@@ -246,6 +248,7 @@ const createInitialUiState = (): UiStoreState => {
     isExportPagesModalOpen: false,
     isPageNumbersModalOpen: false,
     isCanvasTextureModalOpen: false,
+    isClipStudioImportOpen: false,
     isResizeCanvasModalOpen: false,
     canvasResizeDraft: null,
     isResizeInspectorCollapsed: false,
@@ -255,6 +258,7 @@ const createInitialUiState = (): UiStoreState => {
     isSearchCommandsOpen: false,
     isAppearanceStudioOpen: false,
     isAboutModalOpen: false,
+    isFontsModalOpen: false,
     isToneModalOpen: false,
     isTimelapseExportModalOpen: false,
     isBrushStudioModalOpen: false,
@@ -544,6 +548,10 @@ export const uiStoreActions = {
     useUiStore.setState({ isCanvasTextureModalOpen: open });
   },
 
+  setClipStudioImportOpen(open: boolean): void {
+    useUiStore.setState({ isClipStudioImportOpen: open });
+  },
+
   setResizeCanvasModalOpen(open: boolean, initialDimensions?: CanvasDimensions): void {
     if (open) {
       const dims = initialDimensions ?? useDocumentStore.getState().dimensions;
@@ -616,6 +624,10 @@ export const uiStoreActions = {
 
   setAboutModalOpen(open: boolean): void {
     useUiStore.setState({ isAboutModalOpen: open });
+  },
+
+  setFontsModalOpen(open: boolean): void {
+    useUiStore.setState({ isFontsModalOpen: open });
   },
 
   setToneModalOpen(open: boolean): void {
@@ -815,10 +827,12 @@ export function selectIsAnyModalOpen(
     state.isExportPagesModalOpen ||
     state.isPageNumbersModalOpen ||
     state.isCanvasTextureModalOpen ||
+    state.isClipStudioImportOpen ||
     state.isResizeCanvasModalOpen ||
     state.isSettingsModalOpen ||
     state.isSearchCommandsOpen ||
     state.isAboutModalOpen ||
+    state.isFontsModalOpen ||
     state.isToneModalOpen ||
     state.isTimelapseExportModalOpen ||
     state.isRecoveryModalOpen ||

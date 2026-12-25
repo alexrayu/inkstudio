@@ -382,6 +382,8 @@ fn test_cow_arc_sharing_undo_redo_coalescing_and_canvas_resize() {
         false,
         "#ffffff",
         true,
+        Some(serde_json::json!({ "beforeStraightRuler": null })),
+        Vec::new(),
         None,
     )
     .unwrap();
@@ -396,7 +398,8 @@ fn test_cow_arc_sharing_undo_redo_coalescing_and_canvas_resize() {
     assert_eq!(shifted, green);
 
     // Undo canvas resize restores 512x512 and green dot back at (10,10)
-    doc.undo();
+    let undone = doc.undo();
+    assert!(undone.document_state_delta.is_some());
     assert_eq!(doc.dimensions.width, 512);
     let orig_pos = doc
         .layer(&layer_id)
