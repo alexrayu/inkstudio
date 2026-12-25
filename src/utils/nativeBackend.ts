@@ -241,6 +241,13 @@ export interface ClipStudioSource {
   error: string | null;
 }
 
+export interface ClipStudioFont {
+  path: string;
+  families: string[];
+  /** Added to the app already, or installed in the system. */
+  known: 'duplicate' | 'installed' | null;
+}
+
 export interface ClipStudioScan {
   /** Folders that were searched; empty when a single file was picked. */
   folders: string[];
@@ -248,15 +255,31 @@ export interface ClipStudioScan {
   truncated: boolean;
 }
 
+export interface ClipStudioFontScan {
+  fonts: ClipStudioFont[];
+  truncated: boolean;
+  /** A folder was left out: fonts cannot be added from network drives. */
+  hasNetworkFolder: boolean;
+}
+
 /**
- * Searches the known Clip Studio folders for brushes, or what the user picks in a native dialog.
- * `null` when that dialog was canceled.
+ * Sets where the next searches look: in the known Clip Studio folders, or in what the user picks in
+ * a native dialog. False when that dialog was canceled.
  */
-export function scanClipStudioNative(
+export function chooseClipStudioFoldersNative(
   pick?: 'folder' | 'file',
   title?: string
-): Promise<ClipStudioScan | null> {
-  return invokeNative('csp_import_scan', { pick: pick ?? null, title: title ?? null });
+): Promise<boolean> {
+  return invokeNative('csp_import_choose', { pick: pick ?? null, title: title ?? null });
+}
+
+export function scanClipStudioNative(): Promise<ClipStudioScan> {
+  return invokeNative('csp_import_scan', {});
+}
+
+/** Can take several seconds. `null` when there is no folder to search. */
+export function scanClipStudioFontsNative(): Promise<ClipStudioFontScan | null> {
+  return invokeNative('csp_import_scan_fonts', {});
 }
 
 /** Bytes of a `.sut` or `.sutg` that a search found. */

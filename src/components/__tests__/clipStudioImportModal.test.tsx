@@ -2,7 +2,7 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CspBrush } from '../../types/editor';
-import type { ClipStudioScan, NativeSutExtract } from '../../utils/nativeBackend';
+import type { ClipStudioFontScan, ClipStudioScan, NativeSutExtract } from '../../utils/nativeBackend';
 
 const storage = vi.hoisted(() => ({ brushes: [] as CspBrush[] }));
 vi.mock('../../utils/brushStorage', async (importOriginal) => ({
@@ -20,7 +20,9 @@ vi.mock('../../utils/brushStorage', async (importOriginal) => ({
 }));
 
 const native = vi.hoisted(() => ({
+  chooseClipStudioFoldersNative: vi.fn(),
   scanClipStudioNative: vi.fn(),
+  scanClipStudioFontsNative: vi.fn(),
   readClipStudioGroupNative: vi.fn(),
   readClipStudioFileNative: vi.fn(),
   parseSutSqliteNative: vi.fn(),
@@ -30,6 +32,12 @@ vi.mock('../../utils/nativeBackend', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../utils/nativeBackend')>()),
   isNativeRustAvailable: () => true,
   ...native,
+}));
+
+const addPrivateFontPaths = vi.hoisted(() => vi.fn());
+vi.mock('../../utils/privateFonts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../utils/privateFonts')>()),
+  addPrivateFontPaths,
 }));
 
 import { ModalHost } from '../ModalHost';
@@ -231,7 +239,10 @@ describe('Import from Clip Studio', () => {
     subToolGroupStoreActions.resetAllGroups();
     onClose.mockClear();
     Object.values(native).forEach((mock) => mock.mockReset());
+    addPrivateFontPaths.mockReset();
+    native.chooseClipStudioFoldersNative.mockResolvedValue(true);
     native.scanClipStudioNative.mockResolvedValue(databaseScan());
+    native.scanClipStudioFontsNative.mockResolvedValue(null);
     native.readClipStudioGroupNative.mockImplementation(async (_path: string, id: string) => {
       const [, name, , brushes] = GROUPS.find((g) => g[0] === id)!;
       return {
@@ -283,7 +294,7 @@ describe('Import from Clip Studio', () => {
     const activeTab = useSubToolGroupStore.getState().activeTab;
     const activeBrush = useToolStore.getState().brushSettings;
     await open();
-    expect(native.scanClipStudioNative).toHaveBeenCalledWith(undefined, undefined);
+    expect(native.chooseClipStudioFoldersNative).toHaveBeenCalledWith(undefined, undefined);
     // Groups of the same name are told apart by their tool
     expect(container.all('LI').map((li) => li.text)).toEqual([
       'PenBrushes: 2',
@@ -296,7 +307,7 @@ describe('Import from Clip Studio', () => {
       'Eraser - Pen': ['Hard'],
       Oil: ['Thick'],
     });
-    expect(container.text).toContain('Import finished. Brushes imported: 4');
+    expect(container.text).toContain('Import finished.Brushes imported: 4');
     expect(container.text).toContain('Sub tool groups: Pen, Eraser - Pen, Oil');
     expect(container.text).toContain('not brushes: 3');
     expect(container.text).toContain('could not be read: 1');
@@ -399,7 +410,7 @@ describe('Import from Clip Studio', () => {
       ],
     });
     await click('Choose Folder...');
-    expect(native.scanClipStudioNative).toHaveBeenLastCalledWith('folder', expect.any(String));
+    expect(native.chooseClipStudioFoldersNative).toHaveBeenLastCalledWith('folder', expect.any(String));
     expect(container.text).toContain('huge.sutg: The file is too large.');
     expect(container.text).toContain('the search stopped early');
     await click('Import');
@@ -491,12 +502,195 @@ describe('Import from Clip Studio', () => {
     await open();
     expect(container.text).toContain('Export the sub tools in Clip Studio Paint');
     expect(button('Import').props.disabled).toBe(true);
-    native.scanClipStudioNative.mockResolvedValueOnce(null);
+    native.chooseClipStudioFoldersNative.mockResolvedValueOnce(false);
     await click('Choose File...');
     expect(container.text).toContain('Export the sub tools in Clip Studio Paint');
-    native.scanClipStudioNative.mockRejectedValueOnce(new Error('No dialog here'));
+    native.chooseClipStudioFoldersNative.mockRejectedValueOnce(new Error('No dialog here'));
     await click('Choose File...');
     expect(container.text).toContain('No dialog here');
+  });
+
+  describe('fonts', () => {
+    const font = (path: string, families: string[], known: 'duplicate' | 'installed' | null = null) =>
+      ({ path, families, known });
+    const FONTS = [
+      font('C:\\d\\1f3b', ['Manga']),
+      font('C:\\d\\77aa', ['manga']),
+      font('C:\\d\\a.ttc', ['Added', 'Added P'], 'duplicate'),
+      font('C:\\d\\b.ttf', ['Sys'], 'installed'),
+      font('C:\\d\\c.ttf', ['Half']),
+      font('C:\\d\\d.ttf', ['Half'], 'installed'),
+    ];
+    const fontScan = (overrides: Partial<ClipStudioFontScan> = {}): ClipStudioFontScan => ({
+      fonts: FONTS,
+      truncated: false,
+      hasNetworkFolder: false,
+      ...overrides,
+    });
+    /** A font search that waits until it is told to finish. */
+    const slowFontSearch = () => {
+      let finish: (found: ClipStudioFontScan) => void = () => {};
+      native.scanClipStudioFontsNative.mockImplementationOnce(
+        () => new Promise((resolve) => (finish = resolve))
+      );
+      return (found: ClipStudioFontScan) => act(async () => finish(found));
+    };
+    const fontSection = () => container.all('SECTION')[1]?.text;
+    const fontLines = () =>
+      container.all('SECTION')[1].all('LI').map((li) => [li.text, li.all('INPUT')[0].props.checked]);
+    const added = (name: string) => [{ name, font: { id: name }, error: null }];
+
+    beforeEach(() => {
+      native.scanClipStudioFontsNative.mockResolvedValue(fontScan({ truncated: true }));
+      addPrivateFontPaths.mockImplementation(async ([path]: string[]) => added(path));
+    });
+
+    it('lists the families, marks what is there and preselects only new ones', async () => {
+      await open();
+      expect(fontLines()).toEqual([
+        ['Added, Added PAlready added', false],
+        ['HalfFiles: 2 · Already there: 1', true],
+        ['MangaFiles: 2', true],
+        ['SysInstalled on this computer', false],
+      ]);
+      expect(container.text).toContain('Check that the license of a font allows this use.');
+      expect(container.text).toContain('The search for fonts stopped early.');
+    });
+
+    it('imports both sections at once and reports both', async () => {
+      let finish = () => {};
+      addPrivateFontPaths.mockImplementation(async ([path]: string[]) => {
+        if (path.endsWith('77aa')) {
+          await new Promise<void>((resolve) => (finish = resolve));
+          return [{ name: '77aa', font: null, error: 'unusable' }];
+        }
+        if (path.endsWith('d.ttf')) return [{ name: 'd.ttf', font: null, error: 'installed' }];
+        return added(path);
+      });
+      await open();
+      await click('Import');
+      // 3 groups and 3 of 4 fonts
+      expect(container.all('PROGRESS')[0].props).toMatchObject({ value: 6, max: 7 });
+      await act(async () => finish());
+      expect(addPrivateFontPaths.mock.calls.map(([paths]) => paths)).toEqual([
+        ['C:\\d\\c.ttf'], ['C:\\d\\d.ttf'], ['C:\\d\\1f3b'], ['C:\\d\\77aa'],
+      ]);
+      expect(container.text).toContain('Import finished.Brushes imported: 4');
+      expect(container.text).toContain('Font files added: 2');
+      expect(container.text).toContain('Ink Studio or this computer has them already: 1');
+      expect(container.text).toContain('77aa: The app cannot draw with this font');
+
+      await click('Back');
+      expect(fontLines()[1][0]).toBe('HalfFiles: 2 · Already added');
+      expect(fontLines()[2][0]).toBe('MangaFiles: 2 · Already there: 1');
+    });
+
+    it('selects each section on its own and imports fonts alone', async () => {
+      await open();
+      // The first pair of buttons belongs to the brushes
+      await click('Select None');
+      expect(fontLines()[2][1]).toBe(true);
+      await click('Import');
+      expect(native.readClipStudioGroupNative).not.toHaveBeenCalled();
+      expect(container.text).toContain('Font files added: 4');
+      expect(container.text).not.toContain('Brushes imported');
+    });
+
+    it('stops between two fonts when it is canceled', async () => {
+      let finish = () => {};
+      addPrivateFontPaths.mockImplementationOnce(
+        ([path]: string[]) => new Promise((resolve) => (finish = () => resolve(added(path))))
+      );
+      await open();
+      await click('Select None');
+      await click('Import');
+      expect(container.text).toContain('Importing font: c.ttf...');
+      await press('Escape');
+      await act(async () => finish());
+      expect(addPrivateFontPaths).toHaveBeenCalledTimes(1);
+      expect(container.text).toContain('Import canceled.Font files added: 1');
+    });
+
+    it('says when there are none, but not after a single file was picked', async () => {
+      native.scanClipStudioFontsNative.mockResolvedValueOnce(fontScan({ fonts: [] }));
+      await open();
+      expect(fontSection()).toBe('FontsNo font files were found.');
+      native.scanClipStudioFontsNative.mockResolvedValueOnce(null);
+      await click('Choose File...');
+      expect(container.all('SECTION')).toHaveLength(1);
+    });
+
+    it('explains why it lists no fonts of a network drive', async () => {
+      native.scanClipStudioFontsNative.mockResolvedValueOnce(fontScan({ fonts: [], hasNetworkFolder: true }));
+      await open();
+      expect(fontSection()).toMatch(/^FontsFonts on network drives cannot be added\. Copy them/);
+      expect(fontSection()).not.toContain('No font files');
+      expect(checkbox('Pen').props.checked).toBe(true);
+    });
+
+    it('lists the brushes while it still searches for fonts, and keeps their selection', async () => {
+      const finish = slowFontSearch();
+      await open();
+      expect(fontSection()).toBe('FontsSearching...');
+      expect(button('Choose Folder...').props.disabled).toBe(false);
+      expect(button('Import').props.disabled).toBe(false);
+      await act(async () => checkbox('Oil').props.onChange({ target: { checked: false } }));
+      await finish(fontScan());
+      expect(checkbox('Pen').props.checked).toBe(true);
+      expect(checkbox('Oil').props.checked).toBe(false);
+      expect(fontLines()[2]).toEqual(['MangaFiles: 2', true]);
+    });
+
+    it('lists the fonts while it still searches for brushes', async () => {
+      let finish = () => {};
+      native.scanClipStudioNative.mockImplementationOnce(
+        () => new Promise((resolve) => (finish = () => resolve(databaseScan())))
+      );
+      await open();
+      expect(container.all('SECTION')[0].text).toBe('BrushesSearching...');
+      expect(fontLines()).toHaveLength(4);
+      await act(async () => finish());
+      expect(checkbox('Pen').props.checked).toBe(true);
+      expect(checkbox('Manga').props.checked).toBe(true);
+    });
+
+    it('imports what is there, and lists the fonts that were found meanwhile', async () => {
+      const finish = slowFontSearch();
+      let finishBrush = () => {};
+      native.readClipStudioGroupNative.mockImplementationOnce(
+        () => new Promise((resolve) => {
+          finishBrush = () => resolve({ next: 0, group: { groupName: 'Pen', brushes: [extract('G-pen')] } });
+        })
+      );
+      await open();
+      await click('Import');
+      await finish(fontScan());
+      await act(async () => finishBrush());
+      expect(addPrivateFontPaths).not.toHaveBeenCalled();
+      expect(container.text).not.toContain('Font files added');
+      expect(container.text).toContain('Fonts were still being searched');
+      await click('Back');
+      expect(fontLines()[2]).toEqual(['MangaFiles: 2', true]);
+      await click('Import');
+      expect(addPrivateFontPaths).toHaveBeenCalled();
+      expect(container.text).toContain('Font files added');
+      expect(container.text).not.toContain('Fonts were still being searched');
+    });
+
+    it('drops the fonts of an earlier folder, but not when the choice was canceled', async () => {
+      const finish = slowFontSearch();
+      await open();
+      native.chooseClipStudioFoldersNative.mockResolvedValueOnce(false);
+      await click('Choose Folder...');
+      expect(fontSection()).toBe('FontsSearching...');
+
+      const finishSecond = slowFontSearch();
+      await click('Choose Folder...');
+      await finish(fontScan());
+      expect(fontSection()).toBe('FontsSearching...');
+      await finishSecond(fontScan({ fonts: [font('E:\\x.ttf', ['Second'])] }));
+      expect(fontLines()).toEqual([['Second', true]]);
+    });
   });
 
   it('works by keyboard: Escape stops an import first, then closes; Tab stays inside', async () => {
@@ -521,7 +715,7 @@ describe('Import from Clip Studio', () => {
     await press('Escape');
     expect(onClose).not.toHaveBeenCalled();
     await act(async () => finish());
-    expect(container.text).toContain('Import canceled. Brushes imported: 1');
+    expect(container.text).toContain('Import canceled.Brushes imported: 1');
     expect(Object.keys(groupBrushes())).toEqual(['Pen']);
     await press('Escape');
     expect(onClose).toHaveBeenCalledTimes(1);

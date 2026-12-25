@@ -6,13 +6,20 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke }));
 import {
   readClipStudioFileNative,
   readClipStudioGroupNative,
+  chooseClipStudioFoldersNative,
+  scanClipStudioFontsNative,
   scanClipStudioNative,
 } from '../nativeBackend';
 
 it('calls the Clip Studio commands with their arguments and reads the answers', async () => {
-  invoke.mockResolvedValueOnce(null);
-  expect(await scanClipStudioNative()).toBeNull();
-  expect(invoke).toHaveBeenLastCalledWith('csp_import_scan', { pick: null, title: null });
+  invoke.mockResolvedValueOnce(false);
+  expect(await chooseClipStudioFoldersNative()).toBe(false);
+  expect(invoke).toHaveBeenLastCalledWith('csp_import_choose', { pick: null, title: null });
+  invoke.mockResolvedValue(null);
+  await scanClipStudioNative();
+  expect(invoke).toHaveBeenLastCalledWith('csp_import_scan', {});
+  await scanClipStudioFontsNative();
+  expect(invoke).toHaveBeenLastCalledWith('csp_import_scan_fonts', {});
 
   invoke.mockResolvedValueOnce(new Uint8Array([1, 2]).buffer);
   expect(await readClipStudioFileNative('a')).toEqual(new Uint8Array([1, 2]));
