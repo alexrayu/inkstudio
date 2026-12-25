@@ -2854,7 +2854,8 @@ export async function parseSutExtractedData(
       for (const pid of referencedPatternIds) {
         const entry = resolveMaterialRef(pid);
         if (entry) {
-          if (entry !== paperTextureEntry && !entry.isPaperTexture && !tipPngEntries.includes(entry)) {
+          // Named as a tip, so it is one, also when it is marked as paper
+          if (entry !== paperTextureEntry && !tipPngEntries.includes(entry)) {
             tipPngEntries.push(entry);
           }
         } else {
@@ -2936,7 +2937,7 @@ export async function parseSutExtractedData(
     const missingDualRefs: string[] = [];
     for (const did of dualIds) {
       const entry = resolveMaterialRef(did);
-      if (entry && entry !== paperTextureEntry && !entry.isPaperTexture) {
+      if (entry && entry !== paperTextureEntry) {
         // The list names a material several times (path and UUID): add each one once.
         if (seenDualTips.has(entry)) continue;
         seenDualTips.add(entry);

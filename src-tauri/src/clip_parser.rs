@@ -3613,7 +3613,6 @@ fn decode_png_rgba8(buf: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
 fn inspect_png_color_semantics(
     png_bytes: &[u8],
     xml_expr: Option<&str>,
-    is_paper_texture: bool,
 ) -> (Option<String>, bool) {
     let Some((_, _, rgba)) = decode_png_rgba8(png_bytes) else {
         return (xml_expr.map(|s| s.to_string()), false);
@@ -3637,7 +3636,7 @@ fn inspect_png_color_semantics(
     let expr = xml_expr
         .map(|s| s.to_string())
         .unwrap_or_else(|| if has_color { "color".to_string() } else { "gray".to_string() });
-    let has_sub_color = has_alpha && detect_has_sub_color(&rgba, &expr, is_paper_texture);
+    let has_sub_color = has_alpha && detect_has_sub_color(&rgba, &expr);
     (Some(expr), has_sub_color)
 }
 
@@ -4056,8 +4055,8 @@ fn infer_expression_color_from_tile_len(len: usize) -> &'static str {
     }
 }
 
-fn detect_has_sub_color(rgba: &[u8], expression_color: &str, is_paper_texture: bool) -> bool {
-    if is_paper_texture || (expression_color != "gray" && expression_color != "monochrome") {
+fn detect_has_sub_color(rgba: &[u8], expression_color: &str) -> bool {
+    if expression_color != "gray" && expression_color != "monochrome" {
         return false;
     }
     let mut opaque_count: usize = 0;
@@ -4536,8 +4535,7 @@ fn decode_csp_layer_to_rgba(
         .expression_color
         .clone()
         .unwrap_or_else(|| inferred_expr.unwrap_or("gray").to_string());
-    let has_sub_color =
-        detect_has_sub_color(&canvas_rgba, &expression_color, xml_meta.is_paper_texture);
+    let has_sub_color = detect_has_sub_color(&canvas_rgba, &expression_color);
 
     Some(DecodedLayerImage {
         width: out_w,
@@ -4625,11 +4623,8 @@ fn decode_material_file_blob(file_data: &[u8]) -> DecodedMaterialBlob {
             });
         if let Some(te) = thumb_entry {
             if let Some((w, h)) = parse_png_dimensions(te.data) {
-                let (expression_color, has_sub_color) = inspect_png_color_semantics(
-                    te.data,
-                    xml_meta.expression_color.as_deref(),
-                    xml_meta.is_paper_texture,
-                );
+                let (expression_color, has_sub_color) =
+                    inspect_png_color_semantics(te.data, xml_meta.expression_color.as_deref());
                 return DecodedMaterialBlob {
                     png_bytes: Some(te.data.to_vec()),
                     width: Some(w),
@@ -7437,6 +7432,12 @@ pub(crate) mod tests {
         assert_eq!(decoded.height, Some(h));
         assert_eq!(decoded.expression_color.as_deref(), Some("gray"));
         assert!(decoded.has_sub_color);
+
+        // A brush can use a paper as its tip, which then needs both colors as well
+        let role = b"<material><datalist key=\"tag\"><data>PaperTexture</data></datalist></material>";
+        let paper_tar = build_ustar_archive(&[("icedata/layerData.xml", role), ("thumbnail/thumbnail.png", &dual_png)]);
+        let paper = decode_material_file_blob(&paper_tar);
+        assert!(paper.is_paper_texture && paper.has_sub_color);
 
         // Full-color PNG thumbnail -> expression_color = "color", has_sub_color = false
         let mut color_rgba = vec![0u8; (16 * 16 * 4) as usize];
