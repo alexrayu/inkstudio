@@ -1232,7 +1232,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let root = dir.0.join("picked");
         let database = install(&root);
-        let nested = root.join("packs/inks");
+        let nested = root.join("packs").join("inks");
         fs::create_dir_all(&nested).unwrap();
         fs::write(nested.join("Dry Ink.sut"), b"brush").unwrap();
         fs::write(nested.join("notes.txt"), b"no brush").unwrap();
