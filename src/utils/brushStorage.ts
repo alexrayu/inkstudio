@@ -230,7 +230,7 @@ function normalizePersistedBrushCategory(brush: CspBrush): CspBrush {
   return brush;
 }
 
-function sanitizeBrushForIndexedDb(brush: CspBrush): CspBrush {
+export function sanitizeBrushForIndexedDb(brush: CspBrush): CspBrush {
   const normalized = normalizePersistedBrushCategory(brush);
   if (!normalized.dualBrushConfig) return normalized;
   return {
@@ -288,6 +288,8 @@ const _inFlightHydrations = new Map<string, Promise<CspBrush | null>>();
 let _inFlightLoadCustomBrushes: Promise<CspBrush[]> | null = null;
 let _storageResetGeneration = 0;
 const _previewJobs = new Set<string>();
+/** Brushes that were saved again while they were in `_previewJobs`. */
+const _previewRepeats = new Set<string>();
 
 /** True when this list entry holds only metadata and its tips/textures are still in IndexedDB. */
 export function isCustomBrushAssetsDeferred(brush: CspBrush | null | undefined): boolean {
@@ -522,8 +524,32 @@ async function buildTipPreviewDataUrl(src: string): Promise<string | undefined> 
   }
 }
 
+/**
+ * Adds a preview to the stored brush, which may have changed since `tip` was read. Returns false
+ * when it has another tip by now or is gone.
+ */
+async function putBrushPreview(brushId: string, tip: string, preview: string): Promise<boolean> {
+  const db = await openDB();
+  return new Promise<boolean>((resolve, reject) => {
+    const transaction = db.transaction([STORE_NAME], 'readwrite');
+    const store = transaction.objectStore(STORE_NAME);
+    transaction.onerror = () => reject(transaction.error);
+    const read = store.get(brushId);
+    read.onsuccess = () => {
+      const stored = read.result as CspBrush | undefined;
+      if (!stored || _deletedCustomBrushIds.has(brushId) || firstTipUrl(stored) !== tip) {
+        resolve(false);
+        return;
+      }
+      const write = store.put({ ...stored, previewTipDataUrl: preview });
+      write.onsuccess = () => resolve(true);
+    };
+  });
+}
+
 /** Generates missing list previews in the background, one brush at a time. */
 function scheduleBrushPreviews(brushIds: string[]): void {
+  for (const id of brushIds) if (_previewJobs.has(id)) _previewRepeats.add(id);
   const todo = brushIds.filter((id) => !_previewJobs.has(id));
   if (todo.length === 0) return;
   for (const id of todo) _previewJobs.add(id);
@@ -533,6 +559,7 @@ function scheduleBrushPreviews(brushIds: string[]): void {
     for (const id of todo) {
       try {
         if (_storageResetGeneration !== startGen) return;
+        _previewRepeats.delete(id);
         const record = await readBrushRecord(id).catch(() => null);
         const src = record ? firstTipUrl(record) : undefined;
         if (!record || !src || record.previewTipDataUrl) continue;
@@ -540,9 +567,11 @@ function scheduleBrushPreviews(brushIds: string[]): void {
         if (!preview || _storageResetGeneration !== startGen) continue;
         // Skip persisting if the brush was deleted while decoding its preview.
         if (!_cachedCustomBrushes.some((b) => b.id === id)) continue;
-        await putBrushRecord({ ...record, previewTipDataUrl: preview }).catch(() => {});
+        if (!(await putBrushPreview(id, src, preview).catch(() => true))) continue;
         const current = _cachedCustomBrushes.find((b) => b.id === id);
-        if (current && !current.previewTipDataUrl) {
+        // A new version is in memory before it is stored
+        const hasSameTip = current && (current.deferredAssetsId || firstTipUrl(current) === src);
+        if (hasSameTip && !current.previewTipDataUrl) {
           replaceCachedBrush(id, { ...current, previewTipDataUrl: preview });
           pendingEmitCount += 1;
           // Flush on the first preview and in small batches so visible list thumbnails appear promptly.
@@ -552,7 +581,10 @@ function scheduleBrushPreviews(brushIds: string[]): void {
           }
         }
       } finally {
-        _previewJobs.delete(id);
+        if (_storageResetGeneration === startGen) {
+          _previewJobs.delete(id);
+          if (_previewRepeats.delete(id)) scheduleBrushPreviews([id]);
+        }
       }
     }
     if (pendingEmitCount > 0 && _storageResetGeneration === startGen) {
@@ -590,6 +622,7 @@ export function resetBrushStorageCache(): void {
   _inFlightHydrations.clear();
   _inFlightLoadCustomBrushes = null;
   _previewJobs.clear();
+  _previewRepeats.clear();
   _cachedCustomBrushes = [];
   _hasLoadedCustomBrushes = false;
   _deletedCustomBrushIds.clear();
@@ -849,6 +882,35 @@ export function loadCustomBrushes(): Promise<CspBrush[]> {
  * Only lightweight metadata/IDs are mirrored to localStorage (never tip/texture data URLs).
  */
 export async function saveCustomBrush(brush: CspBrush): Promise<void> {
+  await saveCustomBrushes([brush]);
+}
+
+/** Saves several brushes, with one update of the brush list at the end. */
+export async function saveCustomBrushes(brushes: CspBrush[]): Promise<void> {
+  const stored: Array<{ entry: CspBrush; needsPreview: boolean }> = [];
+  for (const brush of brushes) stored.push(await storeCustomBrush(brush));
+
+  // Without those that were deleted while saving
+  const saved = stored.filter(({ entry }) => !_deletedCustomBrushIds.has(entry.id));
+  if (saved.length === 0) return;
+  syncLightweightIndexToLocalStorage(saved.map(({ entry }) => entry));
+  emitCustomBrushesChanged();
+  const needPreview = saved.filter((b) => b.needsPreview).map(({ entry }) => entry.id);
+  if (needPreview.length > 0) scheduleBrushPreviews(needPreview);
+}
+
+/** An edited brush is still the same imported one, so a later import has to recognize it. */
+function keepImportSource(brush: CspBrush): CspBrush {
+  if (brush.importSource) return brush;
+  const importSource = _cachedCustomBrushes.find((b) => b.id === brush.id)?.importSource;
+  return importSource ? { ...brush, importSource } : brush;
+}
+
+/** Puts a brush into memory and IndexedDB. */
+async function storeCustomBrush(
+  input: CspBrush
+): Promise<{ entry: CspBrush; needsPreview: boolean }> {
+  const brush = keepImportSource(input);
   // A lightweight entry (or a copy of one) carries `deferredAssetsId`: its tips/textures are
   // merged back from that IndexedDB record so saving metadata never drops them.
   const deferredFrom = brush.deferredAssetsId;
@@ -886,19 +948,14 @@ export async function saveCustomBrush(brush: CspBrush): Promise<void> {
   } catch (err) {
     handleIndexedDbError(err, `custom brush "${cleanBrush.name}"`);
   }
-
-  if (_deletedCustomBrushIds.has(cleanBrush.id)) return; // deleted while saving
-  syncLightweightIndexToLocalStorage(cleanBrush);
-  emitCustomBrushesChanged();
-  if (!record.previewTipDataUrl && firstTipUrl(record)) {
-    scheduleBrushPreviews([record.id]);
-  }
+  return { entry: cleanBrush, needsPreview: !record.previewTipDataUrl && !!firstTipUrl(record) };
 }
 
 /**
  * Debounced variant of saveCustomBrush so live slider drags do not serialize Base64 blobs at 240Hz.
  */
-export function saveCustomBrushDebounced(brush: CspBrush, delayMs: number = 350): void {
+export function saveCustomBrushDebounced(input: CspBrush, delayMs: number = 350): void {
+  const brush = keepImportSource(input);
   const existingIdx = _cachedCustomBrushes.findIndex((b) => b.id === brush.id);
   if (existingIdx >= 0) {
     _cachedCustomBrushes[existingIdx] = brush;
@@ -992,9 +1049,10 @@ function writeLightweightIndexToLocalStorage(brushes: CspBrush[]): void {
   safeLocalStorageSetItem(BRUSH_INDEX_LS_KEY, JSON.stringify(lightweight), 'custom brush list');
 }
 
-function syncLightweightIndexToLocalStorage(brush: CspBrush): void {
-  const current = loadLightweightIndexFromLocalStorage().filter((b) => b.id !== brush.id);
-  current.push(stripHeavyBrushAssets(brush));
+function syncLightweightIndexToLocalStorage(brushes: CspBrush[]): void {
+  const ids = new Set(brushes.map((b) => b.id));
+  const current = loadLightweightIndexFromLocalStorage().filter((b) => !ids.has(b.id));
+  current.push(...brushes.map(stripHeavyBrushAssets));
   safeLocalStorageSetItem(BRUSH_INDEX_LS_KEY, JSON.stringify(current), 'custom brush list');
 }
 

@@ -382,6 +382,15 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
               input.click();
             },
           },
+          ...(isTauriEnvironment()
+            ? [
+                {
+                  id: 'file-import-clip-studio',
+                  label: t('Import from Clip Studio...'),
+                  onClick: () => uiStoreActions.setClipStudioImportOpen(true),
+                },
+              ]
+            : []),
           {
             id: 'file-export-brush',
             label: t('Export Active Brush (.inkb)...'),

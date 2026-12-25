@@ -650,6 +650,7 @@ export interface CspBrush {
   impasto?: ImpastoSettings;
   importWarnings?: string[]; // Non-fatal diagnostics (e.g., missing external CSP CatalogPath materials)
   importedAt: number;
+  importSource?: string; // Which Clip Studio tool this brush was imported from (see `importSourceOf`)
 }
 
 export interface BrushSettings {
