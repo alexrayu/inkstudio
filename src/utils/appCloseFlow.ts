@@ -165,7 +165,7 @@ export async function finalizeAppClose(deps: FinalizeAppCloseDeps = {}): Promise
 
   try {
     flushBrush();
-    await projectManager.stopExport();
+    await Promise.all([projectManager.stopExport(), projectManager.stopImport()]);
 
     const openDocIds = useDocumentStore.getState().documents.map((d) => d.id);
     if (openDocIds.length > 0) {

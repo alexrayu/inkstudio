@@ -40,6 +40,9 @@ class El extends EventTarget {
   get options() {
     return this.all((e) => e.nodeName === 'OPTION');
   }
+  get children() {
+    return this.childNodes.filter((c) => c instanceof El);
+  }
   get dataset() {
     return { pageIndex: this.getAttribute('data-page-index') };
   }
@@ -646,6 +649,87 @@ describe('PagesPanel', () => {
     expect(reorder).toHaveBeenCalledWith(['p2', 'p3', 'p1', 'p4']);
     await click('Page 1');
     expect(selected()).toEqual([]);
+  });
+
+  it('zooms the thumbnails with buttons and Ctrl+wheel, and remembers the size', async () => {
+    const stored = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => stored.get(key) ?? null,
+      setItem: (key: string, value: string) => void stored.set(key, value),
+    });
+    const larger = 'Larger Thumbnails (Ctrl+Wheel)';
+    const smaller = 'Smaller Thumbnails (Ctrl+Wheel)';
+    const list = () => control('Pages');
+    const width = () => (list().childNodes[0] as El).style.width;
+    const isReversed = () => list().getAttribute('class')!.includes('flex-row-reverse');
+    const wheel = (props: object) => fire(list(), 'wheel', { deltaMode: 0, ...props });
+    try {
+      await show();
+      expect([width(), isReversed()]).toEqual(['100%', false]);
+      // Spreads side by side follow the reading direction
+      await click(smaller);
+      expect([width(), isReversed()]).toEqual(['50%', true]);
+
+      // Without Ctrl the wheel scrolls; small touchpad steps add up
+      await wheel({ deltaY: -120 });
+      expect(width()).toBe('50%');
+      await wheel({ deltaY: -20, ctrlKey: true });
+      expect(width()).toBe('50%');
+      await wheel({ deltaY: -20, ctrlKey: true });
+      expect(width()).toBe('100%');
+      await wheel({ deltaY: -3, deltaMode: 1, ctrlKey: true });
+      expect([width(), isReversed()]).toEqual(['150%', false]);
+
+      await render(<PagesPanel key="second" onOpenFile={() => {}} />);
+      expect(width()).toBe('150%');
+      for (let i = 0; i < 9; i++) await wheel({ deltaY: -120, ctrlKey: true });
+      expect([width(), isDisabled(larger), isDisabled(smaller)]).toEqual(['300%', true, false]);
+      for (let i = 0; i < 9; i++) await wheel({ deltaY: 120, ctrlKey: true });
+      expect([width(), isDisabled(larger), isDisabled(smaller)]).toEqual(['12.5%', false, true]);
+
+      // A damaged setting falls back to the full width
+      stored.set('ink_studio_page_thumb_zoom', 'x');
+      await render(<PagesPanel key="third" onOpenFile={() => {}} />);
+      expect(width()).toBe('100%');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('keeps the page under the pointer in place while zooming', async () => {
+    await show();
+    const list = control('Pages') as El & { scrollTop: number; scrollLeft: number };
+    list.scrollLeft = 0;
+    const rows = list.children as El[];
+    expect(rows).toHaveLength(2);
+    // Rows are half as high as wide in a list of 200 x 100 px
+    const box = (left: number, top: number, width: number, height: number) =>
+      ({ left, top, width, height, right: left + width, bottom: top + height }) as DOMRect;
+    list.getBoundingClientRect = () => box(0, 0, 200, 100);
+    rows.forEach((row, i) => {
+      row.getBoundingClientRect = () => {
+        const width = parseFloat(row.style.width) * 2;
+        return box(-list.scrollLeft, (i * width) / 2 - list.scrollTop, width, width / 2);
+      };
+    });
+    // The middle of the second row is at the pointer, before and after
+    list.scrollTop = 100;
+    await fire(list, 'wheel', { deltaY: -120, deltaMode: 0, ctrlKey: true, clientX: 100, clientY: 50 });
+    expect(rows[1].style.width).toBe('150%');
+    expect([list.scrollTop, list.scrollLeft]).toEqual([175, 50]);
+    // The buttons keep the top row
+    list.scrollTop = 150;
+    await click('Larger Thumbnails (Ctrl+Wheel)');
+    expect(list.scrollTop).toBe(200);
+  });
+
+  it('limits the width of single pages', async () => {
+    useProjectStore.setState({ project: project(2, { layout: { facing: false, binding: 'left', startSide: 'left' } }) });
+    await render(<PagesPanel onOpenFile={() => {}} />);
+    const style = () => (control('Pages').childNodes[0] as El).style;
+    expect([style().width, style().maxWidth]).toEqual(['100%', '180px']);
+    await click('Smaller Thumbnails (Ctrl+Wheel)');
+    expect([style().width, style().maxWidth]).toEqual(['50%', '90px']);
   });
 
   it('changes the binding', async () => {

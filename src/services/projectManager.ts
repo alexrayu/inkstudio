@@ -12,6 +12,7 @@ import {
 } from '../stores/useProjectStore';
 import type { DocumentTab } from '../types/editor';
 import type {
+  ClipImportResult,
   ComicProject,
   NewProjectOptions,
   PageExportOptions,
@@ -21,6 +22,7 @@ import type {
   ProjectPage,
   ProjectPageSpec,
 } from '../types/project';
+import { extractFilenameFromPath } from '../utils/fileDropImport';
 import { getRememberedSaveDir, rememberSaveDir } from '../utils/fileSaveDialog';
 import { findOpenDocumentBySourcePath, normalizePathForComparison } from '../utils/osFileOpen';
 import { createNumberStamps } from '../utils/pageNumbers';
@@ -41,18 +43,31 @@ interface PickSavePathResult {
 }
 
 export const PROJECT_EXTENSION = '.inkproj';
+/** Clip Studio Paint multi-page work. It is converted into a new project. */
+const CLIP_WORK_EXTENSION = '.cmc';
 const PREVIEW_BATCH = 12;
 const EXPORT_PROGRESS_EVENT = 'project-export-progress';
-/** Time a canceled export gets to finish its page and remove its files when the app closes. */
-const EXPORT_STOP_TIMEOUT_MS = 10_000;
+const IMPORT_PROGRESS_EVENT = 'project-import-progress';
+/** Time a canceled export or import gets to finish its page and remove its files on app close. */
+const STOP_TIMEOUT_MS = 10_000;
 
 let host: ProjectHost | null = null;
 /** Project operations run one after another, so an older snapshot never replaces a newer one. */
 let queue: Promise<unknown> = Promise.resolve();
 let isExportCanceled = false;
+let isImportCanceled = false;
+/** Settles when the running import has finished or removed its files. */
+let runningImport: Promise<unknown> | null = null;
 
+function isClipWorkPath(path: string): boolean {
+  return path.toLowerCase().endsWith(CLIP_WORK_EXTENSION);
+}
+
+/** Whether the path is opened as a project instead of a document. */
 export function isProjectPath(path: string | null | undefined): boolean {
-  return Boolean(path?.toLowerCase().endsWith(PROJECT_EXTENSION));
+  return Boolean(
+    path && (path.toLowerCase().endsWith(PROJECT_EXTENSION) || isClipWorkPath(path))
+  );
 }
 
 async function call<T>(command: string, args: Record<string, unknown>): Promise<T> {
@@ -128,6 +143,42 @@ async function savePages(project: ComicProject, ids: string[]): Promise<boolean>
   return true;
 }
 
+/** Asks where a new project goes. It gets its own folder there. */
+async function pickProjectTarget(name: string, title: string): Promise<string | null> {
+  const picked = await call<PickSavePathResult>('native_pick_save_path', {
+    suggestedName: `${name}${PROJECT_EXTENSION}`,
+    filters: [{ name: t('Comic Project'), extensions: ['inkproj'] }],
+    defaultFilterIndex: 0,
+    title,
+    initialDir: getRememberedSaveDir('project'),
+  });
+  if (picked.canceled || !picked.path) return null;
+  rememberSaveDir('project', picked.directory);
+  return picked.path;
+}
+
+/**
+ * Converts a Clip Studio Paint work into a project at `target` and shows the progress. Returns
+ * nothing when canceled.
+ */
+async function convertClipWork(source: string, target: string): Promise<ClipImportResult | null> {
+  isImportCanceled = false;
+  uiStoreActions.setLoading(true, t('Importing pages...'));
+  let unlisten: (() => void) | undefined;
+  try {
+    const { listen } = await import('@tauri-apps/api/event');
+    unlisten = await listen<PageExportProgress>(IMPORT_PROGRESS_EVENT, ({ payload }) => {
+      uiStoreActions.setLoading(true, t('Imported {done} of {total} pages', { ...payload }));
+      // A cancel sent before the import had started was not seen by it.
+      if (isImportCanceled) sendCancel('project_import_cancel');
+    });
+    return await call<ClipImportResult | null>('project_import_clip', { source, path: target });
+  } finally {
+    unlisten?.();
+    uiStoreActions.setLoading(false, '');
+  }
+}
+
 const EXPORT_FILTERS = {
   images: { name: 'Images', extensions: { png: 'png', jpeg: 'jpg' } },
   cbz: { name: 'Comic Archive (CBZ)', extensions: { png: 'cbz', jpeg: 'cbz' } },
@@ -170,7 +221,7 @@ async function writeExport(
     unlisten = await listen<PageExportProgress>(EXPORT_PROGRESS_EVENT, ({ payload }) => {
       projectStoreActions.setExportProgress(payload);
       // A cancel sent before the export had started was not seen by it.
-      if (isExportCanceled) sendExportCancel();
+      if (isExportCanceled) sendCancel('project_export_cancel');
     });
     const stamps = withNumbers ? createNumberStamps(project, ids) : [];
     return await call<string | null>('project_export', {
@@ -186,8 +237,8 @@ async function writeExport(
   }
 }
 
-function sendExportCancel(): void {
-  call('project_export_cancel', {}).catch((err) => console.warn('[Project] Cancel failed:', err));
+function sendCancel(command: 'project_export_cancel' | 'project_import_cancel'): void {
+  call(command, {}).catch((err) => console.warn('[Project] Cancel failed:', err));
 }
 
 /** Applies a new snapshot and loads previews of pages that have none yet. */
@@ -307,19 +358,12 @@ export const projectManager = {
   async create(options: NewProjectOptions): Promise<boolean> {
     let created: ComicProject | null = null;
     const ok = await run(t('Could Not Create Project'), async () => {
-      const picked = await call<PickSavePathResult>('native_pick_save_path', {
-        suggestedName: `${options.name}${PROJECT_EXTENSION}`,
-        filters: [{ name: t('Comic Project'), extensions: ['inkproj'] }],
-        defaultFilterIndex: 0,
-        title: t('Create Comic Project'),
-        initialDir: getRememberedSaveDir('project'),
-      });
-      if (picked.canceled || !picked.path) return;
-      rememberSaveDir('project', picked.directory);
+      const target = await pickProjectTarget(options.name, t('Create Comic Project'));
+      if (!target) return;
       uiStoreActions.setLoading(true, t('Creating {count} pages...', { count: options.pageCount }));
       try {
         created = await call<ComicProject>('project_create', {
-          path: picked.path,
+          path: target,
           layout: options.layout,
           page: options.page,
           pageCount: options.pageCount,
@@ -337,6 +381,7 @@ export const projectManager = {
 
   /** Opens a project file. Its first page is opened too when no document is open yet. */
   async open(path: string): Promise<void> {
+    if (isClipWorkPath(path)) return projectManager.importClipWork(path);
     const ok = await run(t('Could Not Open Project'), async () => {
       await showProject(await call<ComicProject>('project_open', { path }));
     });
@@ -344,6 +389,41 @@ export const projectManager = {
     const first = project?.pages.find((p) => !p.missing);
     if (ok && first && useDocumentStore.getState().documents.length === 0) {
       await projectManager.openPage(first.id);
+    }
+  },
+
+  /** Converts a Clip Studio Paint work into a new project and opens its first page. */
+  async importClipWork(source: string): Promise<void> {
+    let imported: ClipImportResult | null = null;
+    const ok = await run(
+      t('Could Not Import Project'),
+      async () => {
+        const name = extractFilenameFromPath(source).slice(0, -CLIP_WORK_EXTENSION.length);
+        const target = await pickProjectTarget(name, t('Import Clip Studio Paint Project'));
+        if (!target) return;
+        const conversion = convertClipWork(source, target);
+        runningImport = conversion;
+        try {
+          imported = await conversion;
+        } finally {
+          runningImport = null;
+        }
+        if (imported) await showProject(imported.project);
+      },
+      t('The Clip Studio Paint project could not be imported.')
+    );
+    const result = imported as ClipImportResult | null;
+    if (!ok || !result) return;
+    const { project, skippedCorrectionLayers } = result;
+    await projectManager.openPage(project.pages[0].id);
+    if (skippedCorrectionLayers > 0) {
+      void uiStoreActions.alertDialogInTurn({
+        title: t('Correction Layers Left Out'),
+        message: t(
+          '{count} correction layer(s) of "{name}" were not imported. Colors can differ from Clip Studio Paint.',
+          { count: skippedCorrectionLayers, name: project.title }
+        ),
+      });
     }
   },
 
@@ -471,7 +551,7 @@ export const projectManager = {
   /** Stops the running export before its next page. Nothing is left behind. */
   cancelExport(): void {
     isExportCanceled = true;
-    sendExportCancel();
+    sendCancel('project_export_cancel');
   },
 
   /** Cancels a running export and waits until its files are removed, or the time is up. */
@@ -485,11 +565,24 @@ export const projectManager = {
         unsubscribe();
         resolve();
       };
-      const timer = setTimeout(finish, EXPORT_STOP_TIMEOUT_MS);
+      const timer = setTimeout(finish, STOP_TIMEOUT_MS);
       const unsubscribe = useProjectStore.subscribe(() => {
         if (!isRunning()) finish();
       });
     });
+  },
+
+  /** Same for a running import, which would leave a folder without a project file. */
+  async stopImport(): Promise<void> {
+    if (!runningImport) return;
+    isImportCanceled = true;
+    sendCancel('project_import_cancel');
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, STOP_TIMEOUT_MS);
+    });
+    await Promise.race([runningImport.catch(() => undefined), timeout]);
+    clearTimeout(timer);
   },
 
   setLayout(layout: ProjectLayout): Promise<boolean> {

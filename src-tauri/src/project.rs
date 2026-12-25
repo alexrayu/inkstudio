@@ -27,7 +27,7 @@ const PAGES_DIR: &str = "pages";
 const REMOVED_DIR: &str = "removed";
 const MAX_PROJECT_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_PAGES: usize = 500;
-const MAX_PAGE_DIM: u32 = 32_768;
+pub(crate) const MAX_PAGE_DIM: u32 = 32_768;
 /// Same limit as `MAX_CANVAS_DIM` in src/utils/canvasResizeCrop.ts.
 const MAX_SPREAD_WIDTH: u32 = 20_000;
 pub(crate) const MM_PER_INCH: f64 = 25.4;
@@ -489,6 +489,40 @@ pub fn create(
     page: PageSpec,
     page_count: usize,
 ) -> Result<(PathBuf, ProjectSnapshot), String> {
+    let spec = page.clone();
+    create_with(target, layout, page, page_count, |pages_dir, names, new_files| {
+        write_blank_pages(pages_dir, &spec, names, page_count, new_files)
+    })
+}
+
+/// Creates a project with one page per document. `load` gets the page index and returns the
+/// document and whether it is a spread; only one is in memory at a time.
+pub(crate) fn create_from_documents(
+    target: &Path,
+    layout: PageLayout,
+    page: PageSpec,
+    page_count: usize,
+    mut load: impl FnMut(usize, &str) -> Result<(Document, bool), String>,
+) -> Result<(PathBuf, ProjectSnapshot), String> {
+    create_with(target, layout, page, page_count, |pages_dir, names, new_files| {
+        (0..page_count)
+            .map(|index| {
+                let id = random_id()?;
+                let (doc, spread) = load(index, &id)?;
+                write_page(pages_dir, names, new_files, &doc, id, spread)
+            })
+            .collect()
+    })
+}
+
+/// Makes the project folder, lets `write_pages` fill it and removes it again on failure.
+fn create_with(
+    target: &Path,
+    layout: PageLayout,
+    page: PageSpec,
+    page_count: usize,
+    write_pages: impl FnOnce(&Path, &mut PageNames, &mut NewFiles) -> Result<Vec<PageEntry>, String>,
+) -> Result<(PathBuf, ProjectSnapshot), String> {
     page.validate()?;
     check_page_total(page_count)?;
     let title = target
@@ -513,7 +547,7 @@ pub fn create(
         let pages_dir = pages_dir(&project_path)?;
         let mut new_files = NewFiles(Vec::new());
         let mut names = PageNames { next: 1 };
-        let pages = write_blank_pages(&pages_dir, &page, &mut names, page_count, &mut new_files)?;
+        let pages = write_pages(&pages_dir, &mut names, &mut new_files)?;
         let project = ProjectFile {
             format: PROJECT_FORMAT.to_string(),
             version: PROJECT_VERSION,

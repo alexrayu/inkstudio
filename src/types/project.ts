@@ -80,6 +80,13 @@ export interface ComicProject {
   pages: ProjectPage[];
 }
 
+/** A project made from a Clip Studio Paint multi-page work. */
+export interface ClipImportResult {
+  project: ComicProject;
+  /** Correction layers of all pages that were left out. */
+  skippedCorrectionLayers: number;
+}
+
 export type ExportContainer = 'images' | 'cbz' | 'pdf';
 export type ExportCrop = 'paper' | 'bleed' | 'trim';
 
