@@ -29,7 +29,9 @@ use crate::clip_parser::{
     MAX_SQLITE_BYTES, MAX_SUTG_BRUSHES, MAX_SUTG_MATERIALS, MAX_TAR_ENTRY_BYTES,
     NODE_VARIANT_ID_COLUMNS,
 };
+use crate::csp_fonts::{find_fonts, FontScan};
 use crate::file_open::normalize_display_path;
+use crate::private_fonts::KnownFonts;
 
 const TOOL_DATABASE: &str = "EditImageTool.todb";
 const MAX_BRUSH_FILE_BYTES: u64 = 512 * 1024 * 1024;
@@ -136,9 +138,31 @@ fn source_kind(path: &Path) -> Option<SourceKind> {
     }
 }
 
-/// Brush files below `root`. Links are not followed. Of the databases only the one with the tools
-/// counts, and the material folder is left out: it holds thousands of files and no brush file.
-fn find_brush_files(root: &Path, truncated: &mut bool) -> Vec<PathBuf> {
+/// A folder to search is chosen on purpose, so it can be a link. Links inside of it are not
+/// followed.
+pub fn resolve_root(root: &Path) -> PathBuf {
+    let is_link = fs::symlink_metadata(root).is_ok_and(|m| m.is_symlink());
+    let target = is_link.then(|| fs::canonicalize(root).ok()).flatten();
+    target.unwrap_or_else(|| root.to_path_buf())
+}
+
+/// Of the databases only the one with the tools counts.
+fn is_brush_file(path: &Path) -> bool {
+    match source_kind(path) {
+        Some(SourceKind::Database) => path
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case(TOOL_DATABASE)),
+        kind => kind.is_some(),
+    }
+}
+
+/// Wanted files below `root`. Links are not followed. The material folder is left out: it holds
+/// thousands of files, but no brush file and no font.
+pub fn find_files(
+    root: &Path,
+    truncated: &mut bool,
+    is_wanted: impl Fn(&Path) -> bool,
+) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut entries = 0usize;
     let mut stack = vec![(root.to_path_buf(), 0usize)];
@@ -167,17 +191,8 @@ fn find_brush_files(root: &Path, truncated: &mut bool) -> Vec<PathBuf> {
                 } else {
                     *truncated = true;
                 }
-            } else if file_type.is_file() {
-                let is_wanted = match source_kind(&path) {
-                    Some(SourceKind::Database) => item
-                        .file_name()
-                        .to_string_lossy()
-                        .eq_ignore_ascii_case(TOOL_DATABASE),
-                    kind => kind.is_some(),
-                };
-                if is_wanted {
-                    found.push(path);
-                }
+            } else if file_type.is_file() && is_wanted(&path) {
+                found.push(path);
             }
         }
     }
@@ -256,19 +271,16 @@ fn register(path: &Path) -> String {
     id
 }
 
-/// Searches the folders and describes the files. A root is chosen on purpose, so it can be a link;
-/// links inside of a folder are not followed.
+/// Searches the folders and describes the files.
 fn scan(roots: &[PathBuf]) -> BrushScan {
     *MATERIAL_INDEX.lock().unwrap_or_else(|e| e.into_inner()) = None;
     let mut result = BrushScan::default();
     let mut paths = Vec::new();
     for root in roots {
-        let is_link = fs::symlink_metadata(root).is_ok_and(|m| m.is_symlink());
-        let target = is_link.then(|| fs::canonicalize(root).ok()).flatten();
-        let root = target.unwrap_or_else(|| root.clone());
+        let root = resolve_root(root);
         if root.is_dir() {
             result.folders.push(normalize_display_path(&root));
-            paths.extend(find_brush_files(&root, &mut result.truncated));
+            paths.extend(find_files(&root, &mut result.truncated, is_brush_file));
         } else if let Some(source) = describe_source(&root) {
             result.sources.push(source);
         } else {
@@ -895,19 +907,27 @@ fn user_data_folders(app: &tauri::AppHandle) -> Vec<PathBuf> {
     data.into_iter().chain(old).filter(|d| d.is_dir()).collect()
 }
 
-/// Searches the known folders, or what the user picks. `None` when the dialog was canceled.
+/// Where the user chose last to search.
+static CHOSEN: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+fn chosen_roots() -> Vec<PathBuf> {
+    CHOSEN.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Sets where the next searches look: in the known folders, or in what the user picks. False when
+/// the dialog was canceled.
 #[tauri::command]
-pub async fn csp_import_scan(
+pub async fn csp_import_choose(
     app: tauri::AppHandle,
     pick: Option<Pick>,
     title: Option<String>,
-) -> Result<Option<BrushScan>, String> {
+) -> Result<bool, String> {
     let roots = match pick {
         None => user_data_folders(&app),
         Some(Pick::Folder) => match crate::save_dialog::pick_folder_with_dialog(&app, title).await?
         {
             Some(folder) => vec![folder],
-            None => return Ok(None),
+            None => return Ok(false),
         },
         Some(Pick::File) => {
             let filter = crate::save_dialog::SaveFilterSpec {
@@ -919,14 +939,32 @@ pub async fn csp_import_scan(
                     .await?;
             match picked.path {
                 Some(path) => vec![PathBuf::from(path)],
-                None => return Ok(None),
+                None => return Ok(false),
             }
         }
     };
+    *CHOSEN.lock().unwrap_or_else(|e| e.into_inner()) = roots;
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn csp_import_scan() -> Result<BrushScan, String> {
+    let roots = chosen_roots();
     tokio::task::spawn_blocking(move || scan(&roots))
         .await
-        .map(Some)
         .map_err(|e| format!("Brush search failed: {e}"))
+}
+
+/// The fonts are compared with those of the system, which can take longer than the brushes. So
+/// they have a search of their own.
+#[tauri::command]
+pub async fn csp_import_scan_fonts(app: tauri::AppHandle) -> Result<Option<FontScan>, String> {
+    let roots = chosen_roots();
+    crate::with_private_fonts(app, move |dir| {
+        let known = KnownFonts::read(dir, crate::system_fonts::list_system_font_families());
+        find_fonts(&roots, &known)
+    })
+    .await
 }
 
 /// Bytes of a `.sut` or `.sutg` from the last searches.

@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { FolderPlus, Trash2, Type, X } from 'lucide-react';
 import { usePrivateFonts } from '../hooks/usePrivateFonts';
-import { isImeComposing, useI18n } from '../i18n';
+import { isImeComposing, t, useI18n } from '../i18n';
 import { uiStoreActions } from '../stores/useUiStore';
 import {
   addPrivateFontFiles,
@@ -18,6 +18,25 @@ function formatSize(bytes: number): string {
 }
 
 const familyNames = (font: PrivateFont) => [...new Set(font.faces.map((f) => f.family))].join(', ');
+
+export function describeFontError(error: PrivateFontError | null): string {
+  switch (error) {
+    case 'invalid':
+      return t('Not a usable .ttf, .otf, .ttc or .otc font');
+    case 'too-large':
+      return t('Larger than 100 MB');
+    case 'too-many':
+      return t('No more than 1000 font files can be added');
+    case 'duplicate':
+      return t('Already added');
+    case 'installed':
+      return t('This font family is installed on this computer already');
+    case 'unusable':
+      return t('The app cannot draw with this font');
+    default:
+      return t('The file could not be read or saved');
+  }
+}
 
 /** Fonts that only Ink Studio uses: add files, see and remove them. */
 export const FontsModal: React.FC<{ onClose: () => void }> = ({ onClose }) => {
@@ -36,25 +55,6 @@ export const FontsModal: React.FC<{ onClose: () => void }> = ({ onClose }) => {
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [onClose]);
-
-  const errorText = (error: PrivateFontError | null): string => {
-    switch (error) {
-      case 'invalid':
-        return t('Not a usable .ttf, .otf, .ttc or .otc font');
-      case 'too-large':
-        return t('Larger than 100 MB');
-      case 'too-many':
-        return t('No more than 1000 font files can be added');
-      case 'duplicate':
-        return t('Already added');
-      case 'installed':
-        return t('This font family is installed on this computer already');
-      case 'unusable':
-        return t('The app cannot draw with this font');
-      default:
-        return t('The file could not be read or saved');
-    }
-  };
 
   const handleFiles = async (files: File[]) => {
     if (files.length === 0) return;
@@ -161,7 +161,7 @@ export const FontsModal: React.FC<{ onClose: () => void }> = ({ onClose }) => {
               <ul className="space-y-0.5 text-ui-muted max-h-40 overflow-y-auto">
                 {failed.map((f, i) => (
                   <li key={i} className="break-words">
-                    {f.name}: {errorText(f.error)}
+                    {f.name}: {describeFontError(f.error)}
                   </li>
                 ))}
               </ul>

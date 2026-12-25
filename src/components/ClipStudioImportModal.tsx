@@ -2,7 +2,15 @@ import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 
 import { Download, X } from 'lucide-react';
 import { isImeComposing, useI18n } from '../i18n';
 import { loadCustomBrushes } from '../utils/brushStorage';
-import { scanClipStudioNative, type ClipStudioScan } from '../utils/nativeBackend';
+import { importFontItems, listFontItems, type FontImportReport, type FontItem } from '../utils/clipStudioFonts';
+import {
+  chooseClipStudioFoldersNative,
+  scanClipStudioFontsNative,
+  scanClipStudioNative,
+  type ClipStudioFont,
+  type ClipStudioFontScan,
+  type ClipStudioScan,
+} from '../utils/nativeBackend';
 import {
   countExistingBrushes,
   describeImportFailure,
@@ -11,6 +19,7 @@ import {
   type BrushImportReport,
   type ImportFailure,
 } from '../utils/clipStudioImport';
+import { describeFontError } from './FontsModal';
 
 const BUTTON =
   'px-3 py-1.5 rounded-ui-sm bg-ui-control hover:bg-ui-control-hover border border-ui-default text-ui-primary text-xs font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-default';
@@ -27,22 +36,65 @@ const FailureList: React.FC<{ failures: ImportFailure[] }> = ({ failures }) => (
   </ul>
 );
 
+const SectionHeader: React.FC<{
+  id: string;
+  title: string;
+  /** Without lines there is nothing to select. */
+  keys: string[];
+  onSelect: (keys: string[], isSelected: boolean) => void;
+}> = ({ id, title, keys, onSelect }) => {
+  const { t } = useI18n();
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h3 id={id} className="font-medium">
+        {title}
+      </h3>
+      {keys.length > 0 && (
+        <div className="flex gap-2">
+          {[true, false].map((isSelected) => (
+            <button
+              key={String(isSelected)}
+              type="button"
+              className="text-ui-accent cursor-pointer"
+              onClick={() => onSelect(keys, isSelected)}
+            >
+              {isSelected ? t('Select All') : t('Select None')}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
+
+/** What an import did; `null` for a section without a choice. */
+interface ImportReport {
+  brushes: BrushImportReport | null;
+  fonts: FontImportReport | null;
+  /** The import started before the fonts were listed. */
+  isWithoutFonts: boolean;
+}
+
 /** File > Import from Clip Studio. Each kind of content has its own section in the dialog. */
 export const ClipStudioImportModal: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   const { t, formatRelativeTime } = useI18n();
   const titleId = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
+  /** Counts the searches: results of an earlier one come too late. */
+  const searchRef = useRef(0);
 
   const [scan, setScan] = useState<ClipStudioScan | null>(null);
   const [isScanning, setIsScanning] = useState(true);
+  const [fontScan, setFontScan] = useState<ClipStudioFontScan | null>(null);
+  const [isScanningFonts, setIsScanningFonts] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [isReplacing, setIsReplacing] = useState(false);
-  const [progress, setProgress] = useState<{ done: number; total: number; name: string } | null>(
+  const [progress, setProgress] = useState<{ done: number; total: number; text: string } | null>(
     null
   );
-  const [report, setReport] = useState<BrushImportReport | null>(null);
+  const [report, setReport] = useState<ImportReport | null>(null);
 
   // The marks change with every import
   const sections = useMemo(
@@ -54,21 +106,45 @@ export const ClipStudioImportModal: React.FC<{ onClose: () => void }> = ({ onClo
     [scan, report]
   );
   const allItems = sections.flatMap((s) => s.items.map(({ item }) => item));
+  const fontItems = useMemo(() => listFontItems(fontScan?.fonts ?? []), [fontScan]);
+
+  const searchFonts = useCallback(async (run: number) => {
+    setIsScanningFonts(true);
+    try {
+      const found = await scanClipStudioFontsNative();
+      if (run !== searchRef.current) return;
+      const newFonts = listFontItems(found?.fonts ?? []).filter((item) =>
+        item.files.some((f) => !f.known)
+      );
+      setSelected((keys) => new Set([...keys, ...newFonts.map((item) => item.key)]));
+      setFontScan(found);
+    } catch (err) {
+      if (run === searchRef.current) setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (run === searchRef.current) setIsScanningFonts(false);
+    }
+  }, []);
 
   const search = useCallback(
     async (pick?: 'folder' | 'file', title?: string) => {
       setIsScanning(true);
       setError(null);
       try {
-        const [found] = await Promise.all([scanClipStudioNative(pick, title), loadCustomBrushes()]);
-        if (!found) return;
+        if (!(await chooseClipStudioFoldersNative(pick, title))) return;
+        const run = ++searchRef.current;
+        setScan(null);
+        setFontScan(null);
+        setSelected(new Set());
+        void searchFonts(run);
+        const [found] = await Promise.all([scanClipStudioNative(), loadCustomBrushes()]);
         // Preselected: files, and of several installations the one used last
         const all = listBrushItems(found);
         const latest = all.find((s) => s.database && s.items.length > 0);
         const listed = all.filter((s) => s === latest || !s.database);
         const isNew = (item: Parameters<typeof countExistingBrushes>[0]) =>
           item.brushes.length === 0 || countExistingBrushes(item) < item.brushes.length;
-        setSelected(new Set(listed.flatMap((s) => s.items.filter(isNew).map((item) => item.key))));
+        const newBrushes = listed.flatMap((s) => s.items.filter(isNew).map((item) => item.key));
+        setSelected((keys) => new Set([...keys, ...newBrushes]));
         setScan(found);
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
@@ -76,26 +152,54 @@ export const ClipStudioImportModal: React.FC<{ onClose: () => void }> = ({ onClo
         setIsScanning(false);
       }
     },
-    []
+    [searchFonts]
   );
 
   useEffect(() => {
     void search();
-    return () => abortRef.current?.abort();
+    return () => {
+      abortRef.current?.abort();
+      searchRef.current += 1;
+    };
   }, [search]);
 
   const startImport = async () => {
     const abort = new AbortController();
     abortRef.current = abort;
-    const items = allItems.filter((item) => selected.has(item.key));
-    setProgress({ done: 0, total: 1, name: '' });
-    setReport(
-      await importBrushItems(items, {
+    const { signal } = abort;
+    const brushes = allItems.filter((item) => selected.has(item.key));
+    const fonts = fontItems.filter((item) => selected.has(item.key));
+    const brushFiles = brushes.reduce((sum, item) => sum + item.parts.length, 0);
+    const total = brushFiles + fonts.reduce((sum, item) => sum + item.files.length, 0);
+    const known = new Map<string, ClipStudioFont['known']>();
+    const result: ImportReport = { brushes: null, fonts: null, isWithoutFonts: isScanningFonts };
+    setProgress({ done: 0, total, text: '' });
+    if (brushes.length > 0) {
+      result.brushes = await importBrushItems(brushes, {
         replace: isReplacing,
-        signal: abort.signal,
-        onProgress: (done, total, name) => setProgress({ done, total, name }),
-      })
-    );
+        signal,
+        onProgress: (done, _files, name) =>
+          setProgress({ done, total, text: t('Importing Brush: {name}...', { name }) }),
+      });
+    }
+    if (fonts.length > 0) {
+      result.fonts = await importFontItems(fonts, {
+        signal,
+        onProgress: (done, name) =>
+          setProgress({
+            done: brushFiles + done,
+            total,
+            text: t('Importing font: {name}...', { name }),
+          }),
+        onKnown: (path, state) => known.set(path, state),
+      });
+    }
+    // The marks of the list
+    setFontScan((found) => {
+      if (!found || known.size === 0) return found;
+      return { ...found, fonts: found.fonts.map((f) => ({ ...f, known: known.get(f.path) ?? f.known })) };
+    });
+    setReport(result);
     setProgress(null);
   };
 
@@ -138,6 +242,15 @@ export const ClipStudioImportModal: React.FC<{ onClose: () => void }> = ({ onClo
   const toggle = (key: string) => {
     const next = new Set(selected);
     if (!next.delete(key)) next.add(key);
+    setSelected(next);
+  };
+
+  const select = (keys: string[], isSelected: boolean) => {
+    const next = new Set(selected);
+    for (const key of keys) {
+      if (isSelected) next.add(key);
+      else next.delete(key);
+    }
     setSelected(next);
   };
 
@@ -209,12 +322,66 @@ export const ClipStudioImportModal: React.FC<{ onClose: () => void }> = ({ onClo
     );
   };
 
-  const renderReport = (result: BrushImportReport) => (
-    <div role="status" className="space-y-1.5">
-      <p className="font-medium text-ui-primary">
-        {result.isCanceled ? t('Import canceled.') : t('Import finished.')}{' '}
-        {t('Brushes imported: {count}', { count: result.imported })}
-      </p>
+  const describeFontItem = ({ files }: FontItem) => {
+    const known = files.filter((f) => f.known).length;
+    const knownText = () => {
+      if (known < files.length) return t('Already there: {count}', { count: known });
+      return files.some((f) => f.known === 'duplicate')
+        ? t('Already added')
+        : t('Installed on this computer');
+    };
+    return [
+      files.length > 1 && t('Files: {count}', { count: files.length }),
+      known > 0 && knownText(),
+    ]
+      .filter(Boolean)
+      .join(' · ');
+  };
+
+  const renderFonts = () => (
+    <>
+      {isScanningFonts && <p className="text-ui-muted">{t('Searching...')}</p>}
+      {fontScan && fontItems.length === 0 && !fontScan.hasNetworkFolder && (
+        <p className="text-ui-secondary">{t('No font files were found.')}</p>
+      )}
+      {fontScan?.hasNetworkFolder && (
+        <p className="text-ui-warning">
+          {t('Fonts on network drives cannot be added. Copy them to this computer first, then choose that folder.')}
+        </p>
+      )}
+      {fontItems.length > 0 && (
+        <>
+          <p className="text-ui-secondary">
+            {t('Ink Studio keeps its own copy of these fonts. They are not installed on the computer and other programs do not see them. Check that the license of a font allows this use.')}
+          </p>
+          <ul className="bg-ui-header border border-ui-subtle rounded-ui-md p-2">
+            {fontItems.map((item) => (
+              <li key={item.key} title={item.files.map((f) => f.path).join('\n')}>
+                <label className="flex flex-wrap items-center gap-x-2 py-1 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={selected.has(item.key)}
+                    onChange={() => toggle(item.key)}
+                  />
+                  <span className="flex-1 min-w-[8rem] break-words">{item.name}</span>
+                  <span className="text-[10px] text-ui-muted">{describeFontItem(item)}</span>
+                </label>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {fontScan?.truncated && (
+        <p className="text-ui-warning">
+          {t('The search for fonts stopped early. Choose a smaller folder to see all fonts.')}
+        </p>
+      )}
+    </>
+  );
+
+  const renderBrushReport = (result: BrushImportReport) => (
+    <div className="space-y-1.5">
+      <p className="text-ui-primary">{t('Brushes imported: {count}', { count: result.imported })}</p>
       {result.groups.length > 0 && (
         <p className="text-ui-secondary break-words">
           {t('Sub tool groups: {names}', { names: result.groups.join(', ') })}
@@ -243,7 +410,44 @@ export const ClipStudioImportModal: React.FC<{ onClose: () => void }> = ({ onClo
     </div>
   );
 
-  const chosen = allItems.filter((item) => selected.has(item.key)).length;
+  const renderFontReport = (result: FontImportReport) => (
+    <div className="space-y-1.5">
+      <p className="text-ui-primary">{t('Font files added: {count}', { count: result.imported })}</p>
+      {result.alreadyThere > 0 && (
+        <p className="text-ui-secondary">
+          {t('Font files skipped because Ink Studio or this computer has them already: {count}', {
+            count: result.alreadyThere,
+          })}
+        </p>
+      )}
+      {result.failures.length > 0 && (
+        <ul className="space-y-1 text-ui-warning">
+          {result.failures.map(({ name, error }, i) => (
+            <li key={i} className="break-words">
+              {name}: {describeFontError(error)}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+
+  const renderReport = ({ brushes, fonts, isWithoutFonts }: ImportReport) => (
+    <div role="status" className="space-y-3">
+      <p className="font-medium text-ui-primary">
+        {brushes?.isCanceled || fonts?.isCanceled ? t('Import canceled.') : t('Import finished.')}
+      </p>
+      {brushes && renderBrushReport(brushes)}
+      {fonts && renderFontReport(fonts)}
+      {isWithoutFonts && (
+        <p className="text-ui-warning">
+          {t('Fonts were still being searched when the import started, so they are not part of it. Go back to choose them.')}
+        </p>
+      )}
+    </div>
+  );
+
+  const chosen = [...allItems, ...fontItems].filter((item) => selected.has(item.key)).length;
   const isBusy = isScanning || isImporting;
 
   return (
@@ -285,7 +489,7 @@ export const ClipStudioImportModal: React.FC<{ onClose: () => void }> = ({ onClo
                   type="button"
                   className={BUTTON}
                   disabled={isBusy}
-                  onClick={() => void search('folder', t('Choose a folder with Clip Studio brushes'))}
+                  onClick={() => void search('folder', t('Choose a folder with Clip Studio brushes or fonts'))}
                 >
                   {t('Choose Folder...')}
                 </button>
@@ -303,28 +507,13 @@ export const ClipStudioImportModal: React.FC<{ onClose: () => void }> = ({ onClo
                   {error}
                 </p>
               )}
-              <section className="space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="font-medium">{t('Brushes')}</h3>
-                  {allItems.length > 0 && !isScanning && (
-                    <div className="flex gap-2">
-                      <button
-                        type="button"
-                        className="text-ui-accent cursor-pointer"
-                        onClick={() => setSelected(new Set(allItems.map((item) => item.key)))}
-                      >
-                        {t('Select All')}
-                      </button>
-                      <button
-                        type="button"
-                        className="text-ui-accent cursor-pointer"
-                        onClick={() => setSelected(new Set())}
-                      >
-                        {t('Select None')}
-                      </button>
-                    </div>
-                  )}
-                </div>
+              <section className="space-y-3" aria-labelledby={`${titleId}-brushes`}>
+                <SectionHeader
+                  id={`${titleId}-brushes`}
+                  title={t('Brushes')}
+                  keys={isScanning ? [] : allItems.map((item) => item.key)}
+                  onSelect={select}
+                />
                 {renderBrushes()}
                 {allItems.length > 0 && !isScanning && (
                   <label className="flex items-center gap-2 cursor-pointer">
@@ -337,11 +526,22 @@ export const ClipStudioImportModal: React.FC<{ onClose: () => void }> = ({ onClo
                   </label>
                 )}
               </section>
+              {(isScanningFonts || fontScan) && (
+                <section className="space-y-3" aria-labelledby={`${titleId}-fonts`}>
+                  <SectionHeader
+                    id={`${titleId}-fonts`}
+                    title={t('Fonts')}
+                    keys={fontItems.map((item) => item.key)}
+                    onSelect={select}
+                  />
+                  {renderFonts()}
+                </section>
+              )}
             </>
           )}
           {progress && (
             <div className="space-y-2">
-              <p className="break-words">{t('Importing Brush: {name}...', { name: progress.name })}</p>
+              <p className="break-words">{progress.text}</p>
               <progress
                 className="w-full"
                 aria-label={t('Import from Clip Studio')}
