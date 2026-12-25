@@ -33,6 +33,8 @@ import {
   Minus,
   Keyboard,
   BookOpen,
+  PersonStanding,
+  Boxes,
 } from 'lucide-react';
 import { CanvasColorMode, CspBrush, MenuSection } from '../types/editor';
 import { ThemePreset } from '../types/settings';
@@ -102,6 +104,12 @@ import { isImeComposing, t as translate, td as translateData, useI18n } from '..
 const LazyStudio3DPanel = React.lazy(() =>
   import('./studio3d').then((m) => ({ default: m.Studio3DPanel }))
 );
+const LazyObjects3DPanel = React.lazy(() =>
+  import('./Objects3DPanel').then((m) => ({ default: m.Objects3DPanel }))
+);
+const LazyMaterials3DPanel = React.lazy(() =>
+  import('./Materials3DPanel').then((m) => ({ default: m.Materials3DPanel }))
+);
 const LazySubViewPanel = React.lazy(() =>
   import('./SubViewPanel').then((m) => ({ default: m.SubViewPanel }))
 );
@@ -124,6 +132,10 @@ export function renderPanelIcon(panelId: DockPanelId, className = 'w-3.5 h-3.5')
       return <Images className={className} />;
     case 'studio-3d':
       return <Box className={className} />;
+    case 'objects-3d':
+      return <Boxes className={className} />;
+    case 'materials-3d':
+      return <PersonStanding className={className} />;
     case 'info':
       return <Info className={className} />;
     case 'color':
@@ -3208,6 +3220,18 @@ export const DockWorkspace: React.FC<DockWorkspaceProps> = React.memo(({
           return (
             <React.Suspense fallback={null}>
               <LazySubViewPanel colorMode={colorMode} themePreset={themePreset} />
+            </React.Suspense>
+          );
+        case 'objects-3d':
+          return (
+            <React.Suspense fallback={null}>
+              <LazyObjects3DPanel />
+            </React.Suspense>
+          );
+        case 'materials-3d':
+          return (
+            <React.Suspense fallback={null}>
+              <LazyMaterials3DPanel />
             </React.Suspense>
           );
         case 'studio-3d':

@@ -9,12 +9,14 @@ export type DockPanelId =
   | 'navigator'
   | 'sub-view'
   | 'studio-3d'
+  | 'materials-3d'
   | 'info'
   | 'color'
   | 'color-sliders'
   | 'color-sets'
   | 'color-history'
   | 'layers'
+  | 'objects-3d'
   | 'history'
   | 'quick-access'
   | 'auto-actions'
@@ -372,12 +374,14 @@ export const ALL_DOCK_PANEL_IDS: DockPanelId[] = [
   'navigator',
   'sub-view',
   'studio-3d',
+  'materials-3d',
   'info',
   'color',
   'color-sliders',
   'color-sets',
   'color-history',
   'layers',
+  'objects-3d',
   'history',
   'quick-access',
   'auto-actions',
@@ -468,6 +472,30 @@ export const DOCK_PANEL_META: Record<DockPanelId, DockPanelMeta> = {
     defaultFloatWidth: 360,
     defaultFloatHeight: 620,
     minFloatHeight: 340,
+  },
+  'objects-3d': {
+    id: 'objects-3d',
+    title: '3D Layers',
+    shortTitle: '3D Layers',
+    defaultSide: 'right',
+    defaultWidth: 224,
+    minWidth: 176,
+    maxWidth: 440,
+    defaultFloatWidth: 260,
+    defaultFloatHeight: 320,
+    minFloatHeight: 120,
+  },
+  'materials-3d': {
+    id: 'materials-3d',
+    title: '3D Materials',
+    shortTitle: 'Materials',
+    defaultSide: 'right',
+    defaultWidth: 224,
+    minWidth: 176,
+    maxWidth: 440,
+    defaultFloatWidth: 280,
+    defaultFloatHeight: 420,
+    minFloatHeight: 170,
   },
   info: {
     id: 'info',

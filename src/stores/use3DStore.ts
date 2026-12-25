@@ -4,11 +4,12 @@ import {
   DEFAULT_3D_LIGHTING,
   Gizmo3DMode,
   Gizmo3DSpace,
+  Object3DSnapshot,
   Scene3DLightingSettings,
   Shading3DMode,
   Tool3DMode,
 } from '../utils/tool3DRules';
-import type { PosePresetName } from '../utils/mannequin3D';
+import type { BodyShape, HandSide, MannequinState } from '../utils/mannequinBody';
 import type { Primitive3DType } from '../utils/primitives3D';
 import { LTConversionSettings } from '../types/editor';
 
@@ -26,7 +27,22 @@ export const INITIAL_MODEL_3D_TRANSFORM: Model3DTransformState = {
   uniformScale: true,
 };
 
+/** `limbs`: drag hands, feet, and head. `joints`: rotate any single joint. */
+export type PoseMode = 'limbs' | 'joints';
+
+/** A model on the stage as the 3D Layers panel lists it */
+export interface Stage3DObjectInfo {
+  id: string;
+  name: string;
+  visible: boolean;
+  posable: boolean;
+  primitiveType: Primitive3DType | null;
+}
+
 export interface Scene3DStoreState {
+  /** Everything on the stage, oldest first. The fields about "the model" below describe the selected one. */
+  objects: Stage3DObjectInfo[];
+  activeObjectId: string | null;
   activeMode: Tool3DMode;
   gizmoMode: Gizmo3DMode;
   gizmoSpace: Gizmo3DSpace;
@@ -36,6 +52,11 @@ export interface Scene3DStoreState {
   modelKind: 'none' | 'imported' | 'primitive';
   activePrimitiveType: Primitive3DType | null;
   isMannequinActive: boolean;
+  mannequin: MannequinState | null; // sliders of the built-in mannequin, null for other models
+  mannequinHands: HandSide[];
+  /** Limb (IK) handles exist: true for figures, false for separate hands */
+  hasLimbHandles: boolean;
+  poseMode: PoseMode;
   activeIKHandle: string | null;
   showIKHandles: boolean;
   isBaking: boolean;
@@ -64,6 +85,8 @@ const cloneDefaultLighting = (): Scene3DLightingSettings => ({
 });
 
 const createInitial3DState = (): Scene3DStoreState => ({
+  objects: [],
+  activeObjectId: null,
   activeMode: 'smart',
   gizmoMode: 'rotate',
   gizmoSpace: 'local',
@@ -73,6 +96,10 @@ const createInitial3DState = (): Scene3DStoreState => ({
   modelKind: 'none',
   activePrimitiveType: null,
   isMannequinActive: false,
+  mannequin: null,
+  mannequinHands: [],
+  hasLimbHandles: false,
+  poseMode: 'limbs',
   activeIKHandle: null,
   showIKHandles: true,
   isBaking: false,
@@ -123,6 +150,10 @@ export const store3DActions = {
     use3DStore.setState((prev) => ({ isReferenceVisible: !prev.isReferenceVisible }));
   },
 
+  setObjects(objects: Stage3DObjectInfo[], activeObjectId: string | null): void {
+    use3DStore.setState({ objects, activeObjectId });
+  },
+
   setLoadedModel(
     loadedModelName: string | null,
     modelKind: 'none' | 'imported' | 'primitive',
@@ -136,6 +167,21 @@ export const store3DActions = {
       isMannequinActive,
       activeIKHandle: null,
     });
+  },
+
+  setMannequin(mannequin: MannequinState | null, hands?: HandSide[]): void {
+    use3DStore.setState(hands ? { mannequin, mannequinHands: hands } : { mannequin });
+  },
+
+  setLimbHandles(hasLimbHandles: boolean): void {
+    use3DStore.setState((prev) => ({
+      hasLimbHandles,
+      poseMode: hasLimbHandles ? prev.poseMode : 'joints',
+    }));
+  },
+
+  setPoseMode(poseMode: PoseMode): void {
+    use3DStore.setState({ poseMode, activeIKHandle: null });
   },
 
   setActiveIKHandle(activeIKHandle: string | null): void {
@@ -229,10 +275,15 @@ export const store3DActions = {
 
   resetSceneMeta(): void {
     use3DStore.setState({
+      objects: [],
+      activeObjectId: null,
       loadedModelName: null,
       modelKind: 'none',
       activePrimitiveType: null,
       isMannequinActive: false,
+      mannequin: null,
+      mannequinHands: [],
+      hasLimbHandles: false,
       activeIKHandle: null,
       isBaking: false,
       canUndo3D: false,
@@ -248,10 +299,27 @@ export const store3DActions = {
   },
 };
 
+export interface Load3DModelOptions {
+  displayName?: string;
+  /** Starting body sliders, for the built-in mannequin */
+  shape?: Partial<BodyShape>;
+  /** Screen point the model was dropped on. Without it, the model goes beside the others. */
+  dropAt?: { clientX: number; clientY: number };
+  /** Makes the new model a copy of this one, pose included */
+  copyOf?: Object3DSnapshot;
+}
+
 export interface Scene3DCommandBridge {
   triggerFilePicker?: () => void;
-  loadFile?: (file: File) => void;
-  createPrimitive?: (type: Primitive3DType) => void;
+  loadFile?: (file: File, options?: Load3DModelOptions) => void;
+  /** One-shot callbacks waiting for the stage to take models, see `whenStageReady` */
+  onReady?: Array<() => void>;
+  createPrimitive?: (type: Primitive3DType, options?: Load3DModelOptions) => void;
+  selectObject?: (id: string) => void;
+  updateObject?: (id: string, patch: { name?: string; visible?: boolean }) => void;
+  duplicateObject?: (id: string) => void;
+  removeObject?: (id: string) => void;
+  updateMannequin?: (next: MannequinState) => void;
   applyNumericTransform?: (next: Model3DTransformState) => void;
   applyTransformDelta?: (mode: Tool3DMode, dx: number, dy: number, snap?: boolean) => void;
   rotateModelYaw?: (degrees: number) => void;
@@ -260,7 +328,7 @@ export interface Scene3DCommandBridge {
   resetCamera?: () => void;
   setCameraPreset?: (preset: Camera3DPreset) => void;
   applyPerspectiveDollyZoom?: (factor: number) => void;
-  applyPosePreset?: (preset: PosePresetName) => void;
+  resetPose?: (scope: 'joint' | 'all') => void;
   selectIKTarget?: (targetName: string | null) => void;
   syncPerspectiveRulerNow?: () => void;
   bakeTo2D?: (closeAfter?: boolean) => Promise<void>;

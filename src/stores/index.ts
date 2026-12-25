@@ -105,6 +105,7 @@ export {
 } from './use3DStore';
 export type {
   Scene3DStoreState,
+  Load3DModelOptions,
   Model3DTransformState,
   Scene3DCommandBridge,
 } from './use3DStore';

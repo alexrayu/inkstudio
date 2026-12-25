@@ -1,3 +1,4 @@
+import { whenStageReady } from './utils/stage3D';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AnimationTimeline,
@@ -94,7 +95,6 @@ import {
   hydrateStartupActiveBrush,
   scene3DBridge,
   selectHasOpenDocument,
-  toolStoreActions,
   uiStoreActions,
   use3DStore,
   useDocumentStore,
@@ -2958,12 +2958,7 @@ export function App() {
 
   const handleImportDropped3DModelFile = useCallback(
     (file: File) => {
-      toolStoreActions.selectTool('3d');
-      if (useUiStore.getState().is3DLayerOpen && scene3DBridge.loadFile) {
-        scene3DBridge.loadFile(file);
-      } else {
-        uiStoreActions.set3DLayerOpen(true, file);
-      }
+      whenStageReady(() => scene3DBridge.loadFile?.(file));
       showToast(t('Imported 3D model "{name}"', { name: file.name }));
     },
     [showToast]
