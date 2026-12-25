@@ -45,6 +45,7 @@ import {
   nativeSelectionMoveToNewLayer,
   nativeSelectionPaste,
   nativeTransformBegin,
+  whenNativeVectorRasterIdle,
   isCpuCompatibilityModeError,
   nativeTransformCancel,
   nativeTransformCommit,
@@ -221,6 +222,8 @@ export interface UseSelectionToolsParams {
   activeLayerId: string;
   selectedLayerIds: string[];
   flushPendingHistoryTasks?: () => void;
+  /** Closes the text editor; returns the layer if a text was stored. */
+  finishOpenText?: () => LayerItem | undefined;
   updateLayerThumbnail: (layerId: string, immediate?: boolean) => void;
   pushHistoryStep: PushHistoryStepFn;
   showToast: (msg: string) => void;
@@ -310,6 +313,10 @@ function getCombineMode(e?: React.PointerEvent<HTMLElement>): NativeSelectionCom
   return 'replace';
 }
 
+/** A transform copies the pixels, so a text on its way to Rust has to be there first. */
+const whenTextIsStored = (before: Promise<unknown> | null) =>
+  Promise.all([before, whenNativeVectorRasterIdle()]);
+
 export function useSelectionTools({
   dimensions,
   layers,
@@ -317,6 +324,7 @@ export function useSelectionTools({
   activeLayerId,
   selectedLayerIds,
   flushPendingHistoryTasks,
+  finishOpenText,
   updateLayerThumbnail,
   onSyncNativeLayers,
   onSelectionClipboardUpdated,
@@ -700,19 +708,23 @@ export function useSelectionTools({
         return;
       }
       flushPendingHistoryTasks?.();
+      const text = finishOpenText?.();
+      const newText = layers.some((l) => l.id === text?.id) ? undefined : text;
       const mode = normalizeTransformMode(initialMode);
-      const targets =
-        selectedLayerIds.length > 1
+      const targets = newText
+        ? [newText.id]
+        : selectedLayerIds.length > 1
           ? selectedLayerIds
           : activeLayer.type === 'folder'
             ? [activeLayer.id]
             : [activeLayerId];
       const hasSel = Boolean(selection);
-      const fallbackId = activeLayerId;
+      const fallbackId = newText?.id ?? activeLayerId;
       if (!guardCollabEdit(targets)) return;
 
       // Transform reads the layer, which has a hole where a floating selection was lifted.
-      const ready = selection?.floating ? handleCommitFloatingSelection() : null;
+      const floating = selection?.floating ? handleCommitFloatingSelection() : null;
+      const ready = text ? whenTextIsStored(floating) : floating;
       const begin = () => nativeTransformBegin(mode, targets);
       void (ready ? ready.then(begin) : begin())
         .then((snap) => {
@@ -734,12 +746,14 @@ export function useSelectionTools({
     },
     [
       transformSession?.active,
+      layers,
       activeLayer,
       activeLayerId,
       selectedLayerIds,
       selection,
       handleCommitFloatingSelection,
       flushPendingHistoryTasks,
+      finishOpenText,
       showToast,
       activateTransformToolState,
     ]
@@ -754,10 +768,12 @@ export function useSelectionTools({
       if (!layerId) return;
       if (!guardCollabEdit(layerId)) return;
       flushPendingHistoryTasks?.();
+      const text = finishOpenText?.();
       const mode = normalizeTransformMode(initialMode);
       const ignoreSelection = opts?.ignoreSelection ?? true;
       const hasSel = ignoreSelection ? false : Boolean(selection);
-      const ready = selection?.floating ? handleCommitFloatingSelection() : null;
+      const floating = selection?.floating ? handleCommitFloatingSelection() : null;
+      const ready = text ? whenTextIsStored(floating) : floating;
       const begin = () => nativeTransformBegin(mode, [layerId], ignoreSelection);
       void (ready ? ready.then(begin) : begin())
         .then((snap) => {
@@ -769,7 +785,13 @@ export function useSelectionTools({
           console.warn('[NativeTransform] imported layer begin failed:', err);
         });
     },
-    [selection, handleCommitFloatingSelection, flushPendingHistoryTasks, activateTransformToolState]
+    [
+      selection,
+      handleCommitFloatingSelection,
+      flushPendingHistoryTasks,
+      finishOpenText,
+      activateTransformToolState,
+    ]
   );
 
   const quickTransformInFlightRef = useRef(false);

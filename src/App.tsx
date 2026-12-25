@@ -868,6 +868,10 @@ export function App() {
     [layerMgr.layersRef, layerMgr.setLayers, layerMgr.setActiveLayerId]
   );
 
+  // The text tool is set up further down
+  const finishOpenTextRef = useRef<() => LayerItem | undefined>(() => undefined);
+  const finishOpenText = useCallback(() => finishOpenTextRef.current(), []);
+
   // Modular Selection & Transform Tools (mounted before useCanvasDrawing so selection is always synchronous)
   const selectionTools = useSelectionTools({
     dimensions,
@@ -877,6 +881,7 @@ export function App() {
     activeLayerId: layerMgr.activeLayerId,
     selectedLayerIds: layerMgr.selectedLayerIds,
     flushPendingHistoryTasks: stableFlushPendingHistoryTasks,
+    finishOpenText,
     updateLayerThumbnail: layerMgr.updateLayerThumbnail,
     pushHistoryStep: stablePushHistoryStep,
     onSyncNativeLayers: handleSyncNativeLayersFromSelection,
@@ -1215,6 +1220,8 @@ export function App() {
     pushHistoryStep: drawing.pushHistoryStep,
     showToast,
   });
+
+  finishOpenTextRef.current = shapeFillTools.finishOpenText;
 
   // Frame tool Edit mode: reshape, move, extend, restyle and delete panels
   const frameEditTools = useFrameEditTool({
