@@ -491,6 +491,8 @@ export interface LayerMaskDataMessage extends BaseMultiplayerMessage {
   solidFill?: number;
   /** 1-byte-per-pixel grayscale luminance values (width * height), null when solidFill is used. */
   data: Uint8Array | null;
+  /** The engine merges the pixels itself (`NativeTileApplyPipeline`); only the layer list is left. */
+  isMergedByEngine?: boolean;
 }
 
 export interface PerspectiveRulerSyncMessage extends BaseMultiplayerMessage {

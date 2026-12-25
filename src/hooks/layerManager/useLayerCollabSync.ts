@@ -303,7 +303,7 @@ export function useLayerCollabSync(
         return next;
       });
 
-      if (!docId || msg.width <= 0 || msg.height <= 0) return;
+      if (!docId || msg.isMergedByEngine || msg.width <= 0 || msg.height <= 0) return;
 
       const bytes =
         msg.solidFill !== undefined

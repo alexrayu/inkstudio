@@ -12,19 +12,20 @@
 //! copy already on its way is going to be refused). Edits made while the link was down simply
 //! stay unconfirmed and are listed by [`CollabShadow::resume`] after the replay.
 
+use super::masks::{rebase_mask_tile, RoomMasks, MASK_AT};
 use super::{apply_tile_delta_packet, tile_digest, AppliedTileDeltaInfo};
 use crate::document::{Document, LayerId, LayerNode, LayerType};
 use crate::memory::ScratchBackend;
 use crate::tiles::{
     CowTileDelta, SparseLayerGrid, TileCoord, TileData, TileFormat, TileKind,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
-type Tile = Option<Arc<TileData>>;
+pub(super) type Tile = Option<Arc<TileData>>;
 
 /// Same pixels for sure (the memory pager swaps the `Arc` but keeps the version).
-fn same_tile(a: Option<&Arc<TileData>>, b: Option<&Arc<TileData>>) -> bool {
+pub(super) fn same_tile(a: Option<&Arc<TileData>>, b: Option<&Arc<TileData>>) -> bool {
     match (a, b) {
         (None, None) => true,
         (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a.version == b.version,
@@ -56,9 +57,72 @@ fn min_coverage(b: f32, m: f32) -> f32 {
     }
 }
 
+/// Colours the edit `base -> mine` was painted with, straight `0..1`. Paint on empty pixels shows
+/// its colour as it is, and so does the solid middle of a stroke. Knowing the colour, the exact
+/// coverage of a soft edge follows even over opaque paint.
+fn stroke_colors(base: &[[u8; 4]], mine: &[[u8; 4]]) -> Vec<[f32; 3]> {
+    const MAX_COLORS: usize = 6;
+    const MIN_PIXELS: u32 = 8;
+    let mut seen: HashMap<[u8; 3], (u32, [u32; 3])> = HashMap::new();
+    for (b, m) in base.iter().zip(mine) {
+        if m == b || m[3] < b[3] {
+            continue;
+        }
+        let shows_color = if b[3] == 0 {
+            m[3] >= 48
+        } else {
+            m[3] == 255
+                && (0..3).any(|i| {
+                    let ba = b[3] as f32 / 255.0;
+                    min_coverage(b[i] as f32 / 255.0 * ba, m[i] as f32 / 255.0) >= 0.5
+                })
+        };
+        if shows_color {
+            let e = seen.entry([m[0] >> 3, m[1] >> 3, m[2] >> 3]).or_default();
+            e.0 += 1;
+            for i in 0..3 {
+                e.1[i] += m[i] as u32;
+            }
+        }
+    }
+    let mut colors: Vec<_> = seen.into_iter().filter(|(_, (n, _))| *n >= MIN_PIXELS).collect();
+    colors.sort_unstable_by_key(|(key, (n, _))| (std::cmp::Reverse(*n), *key));
+    colors.truncate(MAX_COLORS);
+    colors
+        .into_iter()
+        .map(|(_, (n, sum))| sum.map(|s| s as f32 / n as f32 / 255.0))
+        .collect()
+}
+
+/// Coverage and colour of `base -> mine` (premultiplied, alpha last) if one of `colors` explains it.
+fn known_paint(base: [f32; 4], mine: [f32; 4], colors: &[[f32; 3]]) -> Option<([f32; 3], f32)> {
+    let mut best: Option<(f32, [f32; 3], f32)> = None;
+    for &c in colors {
+        let full = [c[0], c[1], c[2], 1.0];
+        let (mut dot, mut len) = (0.0f32, 0.0f32);
+        for i in 0..4 {
+            let d = full[i] - base[i];
+            dot += (mine[i] - base[i]) * d;
+            len += d * d;
+        }
+        if len < 0.004 {
+            continue; // the paint looks like what it covers
+        }
+        let a = (dot / len).clamp(0.0, 1.0);
+        let off = (0..4)
+            .map(|i| (base[i] + (full[i] - base[i]) * a - mine[i]).abs())
+            .fold(0.0f32, f32::max);
+        if off <= 3.0 / 255.0 && best.is_none_or(|(o, ..)| off < o) {
+            best = Some((off, c, a));
+        }
+    }
+    best.map(|(_, c, a)| (c, a))
+}
+
 /// Re-applies the edit `base -> mine` of one straight-alpha RGBA8 pixel onto `theirs`, as if it
 /// had been painted there: strokes are composited over the peer's, erasing scales the peer's alpha.
-fn rebase_rgba8(base: [u8; 4], mine: [u8; 4], theirs: [u8; 4]) -> [u8; 4] {
+/// `colors`: see [`stroke_colors`].
+fn rebase_rgba8(base: [u8; 4], mine: [u8; 4], theirs: [u8; 4], colors: &[[f32; 3]]) -> [u8; 4] {
     let f = |p: [u8; 4]| -> ([f32; 3], f32) {
         let a = p[3] as f32 / 255.0;
         (
@@ -75,6 +139,19 @@ fn rebase_rgba8(base: [u8; 4], mine: [u8; 4], theirs: [u8; 4]) -> [u8; 4] {
         let mut out = theirs;
         out[3] = (ta * (ma / ba) * 255.0).round() as u8;
         return if out[3] == 0 { [0; 4] } else { out };
+    }
+    let known = known_paint([b[0], b[1], b[2], ba], [m[0], m[1], m[2], ma], colors);
+    if let Some((c, a)) = known {
+        let out_a = a + ta * (1.0 - a);
+        if out_a <= 0.0 {
+            return theirs;
+        }
+        let mut out = [0u8; 4];
+        for i in 0..3 {
+            out[i] = ((c[i] * a + t[i] * (1.0 - a)) / out_a * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+        out[3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
+        return out;
     }
     let mut a = min_coverage(ba, ma);
     for i in 0..3 {
@@ -100,7 +177,7 @@ fn rebase_rgba8(base: [u8; 4], mine: [u8; 4], theirs: [u8; 4]) -> [u8; 4] {
 }
 
 /// Coverage-only pixel (8-bit gray layers).
-fn rebase_gray(base: u8, mine: u8, theirs: u8) -> u8 {
+pub(super) fn rebase_gray(base: u8, mine: u8, theirs: u8) -> u8 {
     let (b, m, t) = (base as f32, mine as f32, theirs as f32);
     if m < b {
         (t * m / b).round() as u8
@@ -159,12 +236,18 @@ pub fn rebase_tile(
         }
         _ => {
             let (out_px, _) = out.as_chunks_mut::<4>();
-            for ((o, m), b) in out_px.iter_mut().zip(m.as_chunks::<4>().0).zip(b.as_chunks::<4>().0)
-            {
-                if m == b || m == o {
+            let (m, b) = (m.as_chunks::<4>().0, b.as_chunks::<4>().0);
+            let mut colors: Option<Vec<[f32; 3]>> = None;
+            for ((o, mine), base) in out_px.iter_mut().zip(m).zip(b) {
+                if mine == base || mine == o {
                     continue;
                 }
-                *o = if o == b { *m } else { rebase_rgba8(*b, *m, *o) };
+                *o = if o == base {
+                    *mine
+                } else {
+                    let colors = colors.get_or_insert_with(|| stroke_colors(b, m));
+                    rebase_rgba8(*base, *mine, *o, colors)
+                };
             }
         }
     }
@@ -222,6 +305,32 @@ pub fn rebase_finished_stroke(
     }
 }
 
+/// [`rebase_finished_stroke`] of a stroke on the layer mask.
+pub fn rebase_finished_mask_stroke(
+    grid: &mut SparseLayerGrid,
+    deltas: &mut [CowTileDelta],
+    clean_now: &HashMap<TileCoord, Tile>,
+    painted_on: impl Fn(TileCoord) -> Tile,
+    scratch: Option<&dyn ScratchBackend>,
+) {
+    let default = grid.mask_default_value;
+    for (&coord, theirs) in clean_now {
+        let mut result = theirs.clone();
+        if let Some(d) = deltas
+            .iter_mut()
+            .find(|d| d.kind == TileKind::Mask && d.coord == coord)
+        {
+            result = rebase_mask_tile(default, &painted_on(coord), &d.after, theirs, scratch);
+            d.after = result.clone();
+            d.before = theirs.clone();
+        }
+        match result {
+            Some(t) => grid.mask_tiles.insert(coord, t),
+            None => grid.mask_tiles.remove(&coord),
+        };
+    }
+}
+
 // ============================================================================
 // Layers in the hands of a modal tool
 // ============================================================================
@@ -234,6 +343,9 @@ pub struct LayerHold(u64);
 
 /// Hold id, document, layers.
 static HOLDS: Mutex<Vec<(u64, String, Vec<LayerId>)>> = Mutex::new(Vec::new());
+
+/// Document and layer of every tool that ended since the shadow last looked.
+static RELEASED: Mutex<Vec<(String, LayerId)>> = Mutex::new(Vec::new());
 
 impl LayerHold {
     pub fn new(doc_id: &str, layers: Vec<LayerId>) -> Self {
@@ -249,10 +361,18 @@ impl LayerHold {
 
 impl Drop for LayerHold {
     fn drop(&mut self) {
-        HOLDS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .retain(|(id, ..)| *id != self.0);
+        let mut holds = HOLDS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = holds.iter().position(|(id, ..)| *id == self.0) {
+            let (_, doc_id, layers) = holds.swap_remove(i);
+            drop(holds);
+            let mut released = RELEASED.lock().unwrap_or_else(|e| e.into_inner());
+            for l in layers {
+                let entry = (doc_id.clone(), l);
+                if !released.contains(&entry) {
+                    released.push(entry);
+                }
+            }
+        }
     }
 }
 
@@ -263,6 +383,15 @@ pub fn has_layer_holds(doc_id: &str) -> bool {
         .unwrap_or_else(|e| e.into_inner())
         .iter()
         .any(|(_, d, _)| d == doc_id)
+}
+
+/// Whether a modal tool has the layer, whichever document it is in.
+pub fn is_layer_held(layer_id: &str) -> bool {
+    HOLDS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|(_, _, layers)| layers.iter().any(|l| l == layer_id))
 }
 
 fn is_held(doc_id: &str, layer_id: &str) -> bool {
@@ -325,9 +454,11 @@ struct OfflineEdit {
     coord: TileCoord,
     base: Tile,
     mine: Tile,
+    remade: bool,
 }
 
-/// Tiles this participant must send (again) so the room matches the local canvas.
+/// Tiles this participant must send (again) so the room matches the local canvas. [`MASK_AT`]
+/// stands for the layer's mask.
 pub type DirtyTiles = HashMap<LayerId, Vec<TileCoord>>;
 
 #[derive(Default)]
@@ -341,6 +472,10 @@ pub struct CollabShadow {
     waiting: Vec<WaitingTile>,
     /// Layers left out of [`Self::dirty`] because a modal tool had them.
     unchecked: Vec<LayerId>,
+    /// Unconfirmed tiles that Transform, Liquify or Retouch made. A peer's stroke that crossed
+    /// them goes on top of the result; the other way round, moving the layer would cut it up.
+    remade: HashSet<(LayerId, TileCoord)>,
+    masks: RoomMasks,
 }
 
 /// Text and stroke-bearing vector layers are drawn by every participant from their own data
@@ -370,12 +505,58 @@ impl CollabShadow {
             for l in &doc.layers {
                 s.layers.insert(l.meta.id.clone(), RoomLayer::of(&l.grid, 0));
             }
+            s.masks.reset(doc, 0);
         }
+        s.note_remade(doc);
+        s.remade.clear();
         s
     }
 
     pub fn is_for(&self, doc_id: &str) -> bool {
         self.doc_id == doc_id
+    }
+
+    /// Marks what modal tools that ended since the last call left behind.
+    fn note_remade(&mut self, doc: &Document) {
+        let ended: Vec<LayerId> = {
+            let mut released = RELEASED.lock().unwrap_or_else(|e| e.into_inner());
+            if released.is_empty() {
+                return;
+            }
+            released.extract_if(.., |(d, _)| *d == doc.id).map(|(_, l)| l).collect()
+        };
+        for id in ended {
+            let Some(layer) = doc.layer(&id) else { continue };
+            let known = self.layers.get(&id);
+            let coords = layer.grid.tiles.keys().chain(known.iter().flat_map(|k| k.tiles.keys()));
+            for &c in coords {
+                let before = known.map(|k| k.get(c).1);
+                if before.is_none_or(|b| !same_tile(b.as_ref(), layer.grid.tiles.get(&c))) {
+                    self.remade.insert((id.clone(), c));
+                }
+            }
+        }
+    }
+
+    /// Applies one mask packet of the room (see [`super::MASK_PACKET_HEADER_BYTES`]). `true` =
+    /// the merged mask must be sent back.
+    pub fn apply_remote_mask(
+        &mut self,
+        doc: &mut Document,
+        layer_id: &str,
+        packet: &[u8],
+        version: u32,
+        scratch: Option<&dyn ScratchBackend>,
+    ) -> Result<bool, String> {
+        self.masks.apply_remote(doc, layer_id, packet, version, scratch)
+    }
+
+    /// Registers the layer's current mask for sending: `(token, base)`.
+    pub fn prepare_mask(&mut self, doc: &Document, layer_id: &str) -> Option<(u32, u32)> {
+        let grid = &doc.layer(layer_id).filter(|_| doc.id == self.doc_id)?.grid;
+        self.next_token = self.next_token.wrapping_add(1);
+        let base = self.masks.prepare_send(grid, layer_id, self.next_token)?;
+        Some((self.next_token, base))
     }
 
     /// Room version the current pixels of `coord` are built on.
@@ -422,6 +603,7 @@ impl CollabShadow {
             };
             return Ok((info, false));
         }
+        self.note_remade(doc);
         let grid = &doc.layer(layer_id).expect("checked above").grid;
         let format = grid.format;
         let mine = grid.tiles.get(&coord).cloned();
@@ -463,11 +645,18 @@ impl CollabShadow {
         };
         let theirs = grid.tiles.get(&coord).cloned();
         known.tiles.insert(coord, (version, theirs.clone()));
+        let key = (layer_id.to_string(), coord);
         let (clean, base, mine) = match offline {
-            Some(e) => (false, e.base, e.mine),
+            Some(e) => {
+                if e.remade {
+                    self.remade.insert(key.clone());
+                }
+                (false, e.base, e.mine)
+            }
             None => (clean, base, mine),
         };
         if clean {
+            self.remade.remove(&key);
             return Ok((info, false));
         }
         let digest = |t: &Tile| t.as_ref().and_then(|t| tile_digest(t, format, scratch));
@@ -475,10 +664,12 @@ impl CollabShadow {
         // A tile sent before the link dropped comes back in the replay: that is its confirmation.
         let own = self
             .in_flight
-            .get(&(layer_id.to_string(), coord))
+            .get(&key)
             .is_some_and(|sent| sent.iter().any(|(_, t)| digest(t) == theirs_digest));
         let merged = if own {
             mine
+        } else if self.remade.contains(&key) {
+            rebase_tile(format, &base, &theirs, &mine, scratch)
         } else {
             rebase_tile(format, &base, &mine, &theirs, scratch)
         };
@@ -496,6 +687,9 @@ impl CollabShadow {
     ) -> (Vec<LayerId>, DirtyTiles) {
         let mut changed = Vec::new();
         let mut resend = DirtyTiles::new();
+        if doc.id == self.doc_id {
+            self.note_remade(doc);
+        }
         if doc.id != self.doc_id || (self.waiting.is_empty() && self.unchecked.is_empty()) {
             return (changed, resend);
         }
@@ -521,7 +715,7 @@ impl CollabShadow {
         }
         if self.unchecked.iter().any(|l| !is_held(&doc.id, l)) {
             let ready = std::mem::take(&mut self.unchecked);
-            for (layer_id, coords) in self.dirty(doc, scratch) {
+            for (layer_id, coords) in self.dirty_tiles(doc, scratch) {
                 if ready.contains(&layer_id) {
                     resend.insert(layer_id, coords);
                 }
@@ -568,6 +762,9 @@ impl CollabShadow {
         layer_id: &str,
         captured: Vec<(TileCoord, Tile, u32)>,
     ) -> Vec<OutgoingTile> {
+        if doc.id == self.doc_id {
+            self.note_remade(doc);
+        }
         let grid = doc.layer(layer_id).map(|l| &l.grid);
         captured
             .into_iter()
@@ -595,6 +792,9 @@ impl CollabShadow {
     /// The relay accepted the copy `token` as room version `Some(version)`, or refused it
     /// (`None`): then a newer tile has arrived, or is about to, and carries the edit along.
     pub fn verdict(&mut self, layer_id: &str, coord: TileCoord, token: u32, accepted: Option<u32>) {
+        if coord == MASK_AT {
+            return self.masks.verdict(layer_id, token, accepted);
+        }
         let key = (layer_id.to_string(), coord);
         let Some(sent) = self.in_flight.get_mut(&key) else {
             return;
@@ -605,6 +805,9 @@ impl CollabShadow {
         let (_, tile) = sent.drain(..=i).next_back().expect("position is in range");
         if sent.is_empty() {
             self.in_flight.remove(&key);
+            if accepted.is_some() {
+                self.remade.remove(&key);
+            }
         }
         if let Some(version) = accepted {
             self.layers
@@ -657,6 +860,10 @@ impl CollabShadow {
         let affected = |id: &str| layer_id.is_none_or(|l| l == id);
         self.in_flight.retain(|(l, _), _| !affected(l));
         self.clears.retain(|(_, l)| !affected(l));
+        self.remade.retain(|(l, _)| !affected(l));
+        if layer_id.is_none() {
+            self.masks.reset(doc, version);
+        }
         self.layers.retain(|id, _| !affected(id));
         for l in doc.layers.iter().filter(|l| affected(&l.meta.id)) {
             self.layers
@@ -664,7 +871,7 @@ impl CollabShadow {
         }
     }
 
-    fn dirty(&mut self, doc: &Document, scratch: Option<&dyn ScratchBackend>) -> DirtyTiles {
+    fn dirty_tiles(&mut self, doc: &Document, scratch: Option<&dyn ScratchBackend>) -> DirtyTiles {
         let mut out = DirtyTiles::new();
         if doc.id != self.doc_id {
             return out;
@@ -702,7 +909,11 @@ impl CollabShadow {
 
     /// The document is about to be replaced by the room's snapshot: keeps the unconfirmed edits.
     pub fn stash_offline(&mut self, doc: &Document, scratch: Option<&dyn ScratchBackend>) {
-        for (layer_id, coords) in self.dirty(doc, scratch) {
+        if doc.id == self.doc_id {
+            self.note_remade(doc);
+            self.masks.stash(doc, scratch);
+        }
+        for (layer_id, coords) in self.dirty_tiles(doc, scratch) {
             let known = &self.layers[&layer_id];
             let grid = &doc.layer(&layer_id).expect("dirty layer exists").grid;
             for coord in coords {
@@ -710,6 +921,7 @@ impl CollabShadow {
                     coord,
                     base: known.get(coord).1,
                     mine: grid.tiles.get(&coord).cloned(),
+                    remade: self.remade.contains(&(layer_id.clone(), coord)),
                     layer_id: layer_id.clone(),
                 });
             }
@@ -718,6 +930,7 @@ impl CollabShadow {
 
     pub fn take_offline_from(&mut self, old: &mut CollabShadow) {
         self.offline.append(&mut old.offline);
+        self.masks.take_offline_from(&mut old.masks);
     }
 
     /// The missed operations are applied: returns every tile where this participant is ahead of
@@ -737,11 +950,20 @@ impl CollabShadow {
                 .entry(e.layer_id)
                 .or_insert_with(|| RoomLayer::of(grid, 0));
             let theirs = grid.tiles.get(&e.coord).cloned();
-            let merged = rebase_tile(grid.format, &e.base, &e.mine, &theirs, scratch);
+            let merged = if e.remade {
+                rebase_tile(grid.format, &e.base, &theirs, &e.mine, scratch)
+            } else {
+                rebase_tile(grid.format, &e.base, &e.mine, &theirs, scratch)
+            };
             put_tile(grid, e.coord, &merged);
             doc.dirty_for_render = true;
         }
-        self.dirty(doc, scratch)
+        let masks = self.masks.resume(doc, scratch);
+        let mut out = self.dirty_tiles(doc, scratch);
+        for layer_id in masks {
+            out.entry(layer_id).or_default().push(MASK_AT);
+        }
+        out
     }
 }
 

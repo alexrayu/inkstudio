@@ -1271,9 +1271,8 @@ export const ES_SETTINGS: TranslationDictionary = {
     'Compatible con tabletas gráficas, la presión del lápiz y la sincronización en tiempo real.',
 
   // Multiplayer & Collab Sync Hook Toasts & Messages
-  'Host disconnected — the P2P room has ended. Your canvas remains open locally.':
-    'El anfitrión se desconectó y la sala P2P ha finalizado. Tu lienzo sigue abierto en local.',
-  'Unable to reconnect to collaborative session': 'No se pudo reconectar a la sesión de colaboración',
+  'Still no connection to the room. You can keep drawing: reconnection continues until you leave.':
+    'Sigue sin haber conexión con la sala. Puedes seguir dibujando: se intentará reconectar hasta que salgas.',
   'Reconnected to collaborative session': 'Reconectado a la sesión de colaboración',
   'Access denied': 'Acceso denegado',
   'Your role was changed to Viewer (read-only)': 'Tu rol ha cambiado a espectador (solo lectura)',

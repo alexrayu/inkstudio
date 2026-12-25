@@ -22,6 +22,8 @@ vi.mock('../nativeEngineBridge', async (importOriginal) => ({
 
 import { WebRtcHostHub } from '../../services/webrtcHostHub';
 import { multiplayerService } from '../../services/multiplayerService';
+import { NativeTileApplyPipeline } from '../collabRemoteDrafts';
+import type { NativeTileBatchEntry } from '../nativeEngineBridge';
 import type { ICollabTransport } from '../../services/collabTransport';
 import type { MultiplayerMessage } from '../../types/multiplayer';
 
@@ -128,6 +130,75 @@ describe('P2P host hub: versioned tiles', () => {
     r.guestText({ type: 'CANVAS_RESIZE' });
     r.hub.sendBinary(tile(2, 4, cleared.version + 1));
     expect(r.hostVerdict().version).toBe(0);
+  });
+});
+
+function mask(value: number, token: number, base: number): Uint8Array {
+  const out = new Uint8Array(11 + 8 + 2 + 2 + 17 + 1);
+  const v = new DataView(out.buffer);
+  out.set([0x49, 0x4e, 0x12]);
+  v.setUint32(7, out.length - 11, true);
+  v.setUint32(11, token, true);
+  v.setUint32(15, base, true);
+  v.setUint16(19, 2, true);
+  out.set(new TextEncoder().encode('l1'), 21);
+  out[23] = 0x01 | 0x04;
+  v.setUint32(32, 256, true);
+  v.setUint32(36, 256, true);
+  out[40] = value;
+  return out;
+}
+
+describe('P2P host hub: versioned masks', () => {
+  it('relays a current mask as a plain one and refuses an outdated one', () => {
+    const r = makeRoom();
+    r.hub.sendBinary(mask(1, 11, 0));
+    const first = r.hostVerdict();
+    expect(first.token).toBe(11);
+    expect(first.version).toBeGreaterThan(0);
+    expect(r.relayed.map((p) => p[2])).toEqual([0x09]);
+
+    r.fromGuest(mask(2, 21, 0));
+    expect(r.guestVerdict()).toEqual({ token: 21, version: 0 });
+    expect(r.relayed).toHaveLength(1);
+    expect(r.toHost).toHaveLength(0);
+
+    r.fromGuest(mask(3, 22, first.version));
+    expect(r.guestVerdict().version).toBeGreaterThan(first.version);
+    expect(r.toHost.pop()?.[2]).toBe(0x09);
+    r.hub.sendBinary(mask(4, 12, first.version));
+    expect(r.hostVerdict()).toEqual({ token: 12, version: 0 });
+    // Clearing the pixels leaves the mask alone.
+    r.guestText({ type: 'LAYER_CLEAR', layerId: 'l1' });
+    r.fromGuest(mask(5, 23, first.version));
+    expect(r.guestVerdict().version).toBeGreaterThan(0);
+  });
+});
+
+describe('NativeTileApplyPipeline: masks', () => {
+  it('sends a mask to the engine in order with the tiles and verdicts around it', async () => {
+    const batches: NativeTileBatchEntry[][] = [];
+    const p = new NativeTileApplyPipeline(async (b) => void batches.push(b));
+    p.enqueueTile('l1', new Uint8Array(14), 4);
+    p.enqueueMask({
+      type: 'BINARY_MASK', layerId: 'l1', x: 1, y: 2, width: 3, height: 4,
+      isFullReplace: true, solidFill: 7, data: null, seq: 5,
+    });
+    p.enqueueVerdict({
+      type: 'TILE_VERDICT', layerId: 'l1', token: 9, tileX: -0x7fffffff, tileY: 0,
+      wholeLayer: false, version: 6,
+    });
+    p.pump();
+    expect(batches[0].map((e) => [e.seq, !!e.mask, !!e.verdict])).toEqual([
+      [4, false, false],
+      [5, true, false],
+      [6, false, true],
+    ]);
+    const m = batches[0][1].packet;
+    const v = new DataView(m.buffer);
+    expect([m[0], m[1], ...[2, 6, 10, 14].map((o) => v.getUint32(o, true)), m[18]]).toEqual([
+      1, 1, 1, 2, 3, 4, 7,
+    ]);
   });
 });
 

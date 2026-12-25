@@ -124,7 +124,8 @@ const PEER_COLORS = [
 
 export const RECONNECT_BASE_DELAY_MS = 1000;
 export const RECONNECT_MAX_DELAY_MS = 30000;
-export const RECONNECT_MAX_ATTEMPTS = 12;
+/** After this many failed attempts the user is told once; the attempts go on until they leave. */
+export const RECONNECT_NOTICE_ATTEMPT = 12;
 
 export function computeReconnectDelayMs(
   attempt: number,
@@ -392,10 +393,13 @@ export function coalesceIncomingTile(
 
 /** Sends tiles that hold local work the room lacks (merged under a peer's, or drawn offline). */
 export function sendDirtyTiles(dirty: CollabDirtyLayer[] | undefined): void {
-  for (const { layerId, coords } of dirty ?? []) {
-    multiplayerService.streamNativeLayerTiles(layerId, {
-      coords: coords.map(([tx, ty]) => ({ tx, ty })),
-    });
+  for (const { layerId, coords, mask } of dirty ?? []) {
+    if (coords.length > 0) {
+      multiplayerService.streamNativeLayerTiles(layerId, {
+        coords: coords.map(([tx, ty]) => ({ tx, ty })),
+      });
+    }
+    if (mask) multiplayerService.sendNativeLayerMask(layerId);
   }
 }
 
@@ -1032,15 +1036,10 @@ export function useMultiplayer({
       clearReconnectTimer();
 
       const nextAttempt = reconnectAttemptRef.current + 1;
-      if (nextAttempt > RECONNECT_MAX_ATTEMPTS) {
-        const wasWebRtcGuest = params.kind === 'webrtc-guest';
-        resetSessionState();
+      if (nextAttempt === RECONNECT_NOTICE_ATTEMPT + 1) {
         showToastRef.current(
-          wasWebRtcGuest
-            ? t('Host disconnected — the P2P room has ended. Your canvas remains open locally.')
-            : t('Unable to reconnect to collaborative session')
+          t('Still no connection to the room. You can keep drawing: reconnection continues until you leave.')
         );
-        return;
       }
 
       reconnectAttemptRef.current = nextAttempt;
@@ -1118,7 +1117,7 @@ export function useMultiplayer({
           });
       }, delay);
     },
-    [clearReconnectTimer, resetSessionState]
+    [clearReconnectTimer]
   );
   scheduleReconnectRef.current = scheduleReconnect;
 
@@ -1966,7 +1965,14 @@ export function useMultiplayer({
         }
 
         case 'BINARY_MASK': {
-          onRemoteMaskDataRef.current?.(msg as LayerMaskDataMessage);
+          const mMsg = msg as LayerMaskDataMessage;
+          const isMergedByEngine = multiplayerService.hasTileVersioning();
+          onRemoteMaskDataRef.current?.(isMergedByEngine ? { ...mMsg, isMergedByEngine } : mMsg);
+          if (isMergedByEngine) {
+            nativeTileApply.enqueueMask(mMsg);
+            pumpNativeTileApplies();
+            if (snapshotDoneTimerRef.current !== null) armSnapshotDone();
+          }
           break;
         }
 

@@ -155,6 +155,8 @@ pub struct SparseLayerGrid {
     /// The CPU renderer writes the unfinished stroke into the layer every frame. This holds the
     /// same tiles WITHOUT it, kept current with what peers draw meanwhile (empty between strokes).
     pub live_clean: HashMap<TileCoord, Option<Arc<TileData>>>,
+    /// [`Self::live_clean`] of a mask stroke.
+    pub live_clean_mask: HashMap<TileCoord, Option<Arc<TileData>>>,
 }
 
 impl Default for SparseLayerGrid {
@@ -177,6 +179,7 @@ impl SparseLayerGrid {
             mask_version: allocate_tile_version(),
             remote_epochs: HashMap::new(),
             live_clean: HashMap::new(),
+            live_clean_mask: HashMap::new(),
         }
     }
 
@@ -185,6 +188,14 @@ impl SparseLayerGrid {
         match self.live_clean.get(&coord) {
             Some(clean) => clean.clone(),
             None => self.tiles.get(&coord).cloned(),
+        }
+    }
+
+    /// The mask tile as it is without a CPU stroke in progress.
+    pub fn mask_without_live_stroke(&self, coord: TileCoord) -> Option<Arc<TileData>> {
+        match self.live_clean_mask.get(&coord) {
+            Some(clean) => clean.clone(),
+            None => self.mask_tiles.get(&coord).cloned(),
         }
     }
 
@@ -202,6 +213,7 @@ impl SparseLayerGrid {
             mask_version: self.mask_version,
             remote_epochs: self.remote_epochs.clone(),
             live_clean: HashMap::new(),
+            live_clean_mask: HashMap::new(),
         }
     }
 

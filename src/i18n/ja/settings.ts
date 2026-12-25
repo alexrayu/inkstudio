@@ -1269,9 +1269,8 @@ export const JA_SETTINGS: TranslationDictionary = {
     'ペンタブレット・筆圧感知・リアルタイム同期に対応しています。',
 
   // Multiplayer & Collab Sync Hook Toasts & Messages
-  'Host disconnected — the P2P room has ended. Your canvas remains open locally.':
-    'ホストが切断されたためP2Pルームは終了しました。キャンバスはローカルに保持されています。',
-  'Unable to reconnect to collaborative session': '共同制作セッションに再接続できませんでした',
+  'Still no connection to the room. You can keep drawing: reconnection continues until you leave.':
+    'まだルームに接続できません。描画は続けられます。退出するまで再接続を試みます。',
   'Reconnected to collaborative session': '共同制作セッションに再接続しました',
   'Access denied': 'アクセスが拒否されました',
   'Your role was changed to Viewer (read-only)': '権限が「閲覧者（閲覧のみ）」に変更されました',

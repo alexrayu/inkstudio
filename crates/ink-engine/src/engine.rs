@@ -847,14 +847,16 @@ fn tiles_changed_under_stroke(
     layer: &crate::document::LayerNode,
     stroke: &ActiveGpuStroke,
 ) -> HashMap<TileCoord, Option<Arc<TileData>>> {
-    if stroke.is_mask_stroke {
-        return HashMap::new();
-    }
+    let grid = &layer.grid;
+    let now = |c| match stroke.is_mask_stroke {
+        true => grid.mask_without_live_stroke(c),
+        false => grid.tile_without_live_stroke(c),
+    };
     stroke
         .before_epochs
         .iter()
         .filter(|(c, &seen)| layer.grid.remote_epochs.get(c).copied().unwrap_or(0) != seen)
-        .map(|(&c, _)| (c, layer.grid.tile_without_live_stroke(c)))
+        .map(|(&c, _)| (c, now(c)))
         .collect()
 }
 
@@ -3390,6 +3392,7 @@ impl EngineThreadState {
             Mask {
                 batch: crate::brush::CommittedTileBatch,
                 scratch: Arc<dyn ScratchBackend>,
+                painted_on: HashMap<TileCoord, Arc<TileData>>,
             },
             Raster {
                 batch: crate::brush::CommittedTileBatch,
@@ -3464,7 +3467,11 @@ impl EngineThreadState {
                 self.renderer
                     .invalidate_layer_tiles(&active.doc_id, &mask_tmp_id);
                 match commit_res {
-                    Ok(batch) => GpuCommitResult::Mask { batch, scratch },
+                    Ok(batch) => GpuCommitResult::Mask {
+                        batch,
+                        scratch,
+                        painted_on: mask_tiles,
+                    },
                     Err(err) => {
                         eprintln!("[ink-engine] GPU mask stroke commit failed: {err}");
                         self.renderer.clear_live_stroke();
@@ -3607,12 +3614,24 @@ impl EngineThreadState {
                             scratch,
                         )
                     }
-                    GpuCommitResult::Mask { batch, scratch } => {
-                        let (mask_deltas, _) = layer.grid.apply_gpu_committed_mask_tiles_with_epochs(
+                    GpuCommitResult::Mask {
+                        batch,
+                        scratch,
+                        painted_on,
+                    } => {
+                        let moved = tiles_changed_under_stroke(layer, &active);
+                        let (mut mask_deltas, _) = layer.grid.apply_gpu_committed_mask_tiles_with_epochs(
                             &active.layer_id,
                             batch.tiles,
                             &active.before_mask_tiles,
                             Some(&active.before_epochs),
+                        );
+                        crate::collab::rebase_finished_mask_stroke(
+                            &mut layer.grid,
+                            &mut mask_deltas,
+                            &moved,
+                            |c| painted_on.get(&c).cloned(),
+                            Some(scratch.as_ref()),
                         );
                         layer.meta.mask_version = Some(layer.grid.mask_version);
                         (

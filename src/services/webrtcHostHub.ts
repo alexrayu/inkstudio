@@ -85,6 +85,8 @@ const CODE_PONG = 0x0f;
 /** See `CODE_TILE_VERSIONED` / `CODE_TILE_VERDICT` in `src-tauri/src/server.rs`. */
 const CODE_TILE_VERSIONED = 0x10;
 const CODE_TILE_VERDICT = 0x11;
+const CODE_MASK_VERSIONED = 0x12;
+const VERDICT_MASK = -0x7fffffff;
 const VERDICT_WHOLE_LAYER = -0x80000000;
 
 const KNOWN_BINARY_OPCODES = new Set<number>([
@@ -104,6 +106,7 @@ const KNOWN_BINARY_OPCODES = new Set<number>([
   CODE_PING,
   CODE_PONG,
   CODE_TILE_VERSIONED,
+  CODE_MASK_VERSIONED,
 ]);
 
 const STROKE_START_BINARY_VERSION = 0x02;
@@ -266,7 +269,7 @@ function extractBinaryTileMeta(bytes: Uint8Array): BinaryTileMeta | null {
 }
 
 /** Splits a versioned tile into the plain tile the room relays and the version it was built on. */
-function unwrapVersionedTile(
+function unwrapVersioned(
   bytes: Uint8Array
 ): { token: number; base: number; plain: Uint8Array } | null {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -275,7 +278,7 @@ function unwrapVersionedTile(
   const plain = new Uint8Array(bytes.byteLength - 8);
   plain.set(bytes.subarray(0, 11));
   plain.set(bytes.subarray(19), 11);
-  plain[2] = CODE_TILE_DELTA;
+  plain[2] = bytes[2] === CODE_MASK_VERSIONED ? CODE_LAYER_MASK_DATA : CODE_TILE_DELTA;
   new DataView(plain.buffer).setUint32(7, payloadLen - 8, true);
   return { token: view.getUint32(11, true), base: view.getUint32(15, true), plain };
 }
@@ -557,6 +560,7 @@ export class WebRtcHostHub implements ICollabTransport {
   private tileHeads = new Map<string, RoomHead>();
   private layerHeads = new Map<string, RoomHead>();
   private canvasHead: RoomHead = { seq: 0, peerId: '' };
+  private maskHeads = new Map<string, RoomHead>();
   private staleOpLogEntries = 0;
 
   // Bounded self-contained full tile packet store for safe SUBRECT_LZ4 composition
@@ -1157,7 +1161,7 @@ export class WebRtcHostHub implements ICollabTransport {
     commit: (plain: Uint8Array) => void,
     reply: (verdict: Uint8Array) => void
   ): void {
-    const v = unwrapVersionedTile(bytes);
+    const v = unwrapVersioned(bytes);
     const meta = v && extractBinaryTileMeta(v.plain);
     if (!v || !meta) return;
     const before = this.seq;
@@ -1176,6 +1180,30 @@ export class WebRtcHostHub implements ICollabTransport {
     );
   }
 
+  /** {@link commitVersionedTile} for a layer mask. */
+  private commitVersionedMask(
+    bytes: Uint8Array,
+    peerId: string,
+    commit: (plain: Uint8Array) => void,
+    reply: (verdict: Uint8Array) => void
+  ): void {
+    const v = unwrapVersioned(bytes);
+    const layerId = v && this.extractBinaryLayerId(v.plain, CODE_LAYER_MASK_DATA);
+    if (!v || !layerId) return;
+    const before = this.seq;
+    const isCurrent = [this.maskHeads.get(layerId), this.canvasHead].every(
+      (h) => !h || h.seq <= v.base || h.peerId === peerId
+    );
+    if (isCurrent) commit(v.plain);
+    const accepted = this.seq > before ? this.seq : 0;
+    reply(buildTileVerdictPacket(v.token, accepted, layerId, VERDICT_MASK, 0));
+  }
+
+  private noteMaskChange(bytes: Uint8Array, seq: number, peerId: string): void {
+    const layerId = this.extractBinaryLayerId(bytes, CODE_LAYER_MASK_DATA);
+    if (layerId) this.maskHeads.set(layerId, { seq, peerId });
+  }
+
   /** Records layer-wide changes for the version check; returns the verdict a clear asked for. */
   private noteStructuralChange(
     parsed: Record<string, unknown>,
@@ -1186,6 +1214,7 @@ export class WebRtcHostHub implements ICollabTransport {
       this.canvasHead = { seq, peerId };
       this.tileHeads.clear();
       this.layerHeads.clear();
+      this.maskHeads.clear();
       return null;
     }
     if (parsed.type !== 'LAYER_CLEAR' && parsed.type !== 'LAYER_DELETE') return null;
@@ -1196,6 +1225,7 @@ export class WebRtcHostHub implements ICollabTransport {
     }
     if (parsed.type === 'LAYER_DELETE') {
       this.layerHeads.delete(layerId);
+      this.maskHeads.delete(layerId);
       return null;
     }
     this.layerHeads.set(layerId, { seq, peerId });
@@ -1616,6 +1646,15 @@ export class WebRtcHostHub implements ICollabTransport {
       );
       return;
     }
+    if (rawOpcode === CODE_MASK_VERSIONED) {
+      this.commitVersionedMask(
+        raw,
+        this.hostPeerId,
+        (plain) => this.sendBinary(plain, options),
+        (verdict) => this.deliverToHost(verdict)
+      );
+      return;
+    }
 
     // Sub-rect tile patches must compose cleanly onto a known full base tile so op_log
     // and late-joiner/reconnecting replays NEVER receive an orphaned sub-rect patch.
@@ -1689,6 +1728,7 @@ export class WebRtcHostHub implements ICollabTransport {
         }
       }
       this.pushOpLog(seq, 'binary', stamped, this.hostPeerId);
+      if (opcode === CODE_LAYER_MASK_DATA) this.noteMaskChange(stamped, seq, this.hostPeerId);
     }
 
     const ephemeral = options?.ephemeral ?? isEphemeralWireBinary(stamped);
@@ -2331,6 +2371,15 @@ export class WebRtcHostHub implements ICollabTransport {
       );
       return;
     }
+    if (opcode === CODE_MASK_VERSIONED) {
+      this.commitVersionedMask(
+        bytes,
+        guestPeerId,
+        (plain) => this.handleGuestBinaryMessage(guest, plain.buffer as ArrayBuffer),
+        (verdict) => this.sendBinaryToGuest(guest, verdict, false)
+      );
+      return;
+    }
 
     if (
       opcode === CODE_STROKE_START ||
@@ -2434,6 +2483,7 @@ export class WebRtcHostHub implements ICollabTransport {
         }
       }
       this.pushOpLog(seq, 'binary', bytes, guestPeerId);
+      if (opcode === CODE_LAYER_MASK_DATA) this.noteMaskChange(bytes, seq, guestPeerId);
     }
 
     // Deliver locally to the Host's multiplayerService
@@ -2561,6 +2611,7 @@ export class WebRtcHostHub implements ICollabTransport {
     this.tileLatestSeq.clear();
     this.tileHeads.clear();
     this.layerHeads.clear();
+    this.maskHeads.clear();
     this.clearTileBasePackets();
     this.brushAssetCache.clear();
     this.brushAssetCacheBytes = 0;

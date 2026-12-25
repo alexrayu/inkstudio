@@ -4809,6 +4809,8 @@ export type CollabShadowOp =
 export interface CollabDirtyLayer {
   layerId: string;
   coords: [number, number][];
+  /** The layer mask must be sent too. */
+  mask?: boolean;
 }
 
 /** Life cycle of the engine's record of what the room holds (see `native_collab_shadow`). */
@@ -4911,7 +4913,7 @@ export async function nativeCollabApplyTileDeltas(
   for (let i = 0; i < entries.length; i++) {
     const idBytes = encoded[i];
     const pkt = entries[i].packet;
-    view.setUint8(off, entries[i].verdict ? 1 : 0);
+    view.setUint8(off, entries[i].verdict ? 1 : entries[i].mask ? 2 : 0);
     view.setUint32(off + 1, entries[i].seq ?? 0, true);
     off += 5;
     view.setUint16(off, idBytes.byteLength, true);
@@ -4943,21 +4945,29 @@ export interface NativeTileBatchEntry {
   packet: Uint8Array;
   seq?: number;
   verdict?: boolean;
+  /** `packet` is a layer mask: `[full u8][solid u8][x, y, width, height u32]` + pixels. */
+  mask?: boolean;
 }
 
 const bridgeTextEncoder = new TextEncoder();
 
+/** `versionPrefix` (`[token u32][base u32]`) is there when the room checks versions. */
 export async function nativeCollabEncodeMask(
   layerId: string,
-  docId?: string | null
-): Promise<Uint8Array | null> {
+  docId?: string | null,
+  tracked: boolean = false
+): Promise<{ packet: Uint8Array; versionPrefix?: Uint8Array } | null> {
   if (!isTauriDesktopRuntime()) return null;
   const invoke = await getTauriInvoke();
   const raw = await invoke<ArrayBuffer>('native_collab_encode_mask', {
     docId: docId ?? null,
     layerId,
+    tracked,
   });
-  return new Uint8Array(raw);
+  const bytes = new Uint8Array(raw);
+  return bytes[0] === 0x81
+    ? { packet: bytes.subarray(9), versionPrefix: bytes.subarray(1, 9) }
+    : { packet: bytes };
 }
 
 export async function nativeCollabApplyMask(

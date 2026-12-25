@@ -2993,6 +2993,7 @@ impl Document {
                     mask_version: l.grid.mask_version,
                     remote_epochs: HashMap::new(),
                     live_clean: HashMap::new(),
+                    live_clean_mask: HashMap::new(),
                 },
             })
             .collect();

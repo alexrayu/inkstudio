@@ -64,6 +64,10 @@ const CODE_TILE_VERSIONED: u8 = 0x10;
 /// `tx == i32::MIN` answers a `LAYER_CLEAR` that carried a `token`.
 const CODE_TILE_VERDICT: u8 = 0x11;
 const VERDICT_WHOLE_LAYER: i32 = i32::MIN;
+/// `tx` of the answer to a mask, `ink_engine::collab::MASK_AT`.
+const VERDICT_MASK: i32 = i32::MIN + 1;
+/// `CODE_TILE_VERSIONED` for `CODE_LAYER_MASK_DATA`.
+const CODE_MASK_VERSIONED: u8 = 0x12;
 
 const STROKE_START_BINARY_VERSION: u8 = 0x02;
 const PING_PAYLOAD_BYTES: usize = 12;
@@ -487,6 +491,8 @@ struct RoomState {
     /// Version and author of the last `LAYER_CLEAR` per layer, and of the last `CANVAS_RESIZE`.
     layer_heads: HashMap<String, Head>,
     canvas_head: Head,
+    /// Version and author of every layer mask, for `CODE_MASK_VERSIONED`.
+    mask_heads: HashMap<String, Head>,
     /// Tiles dropped from `tiles` only because the store hit its cap. They are NOT empty: a
     /// resync for them is forwarded to the host instead of being answered with a tombstone.
     evicted_tiles: HashSet<TileKey>,
@@ -528,6 +534,7 @@ impl RoomState {
             tile_heads: HashMap::new(),
             layer_heads: HashMap::new(),
             canvas_head: Head::default(),
+            mask_heads: HashMap::new(),
             evicted_tiles: HashSet::new(),
             tile_tombstones: HashMap::new(),
             masks: HashMap::new(),
@@ -2054,6 +2061,7 @@ impl RoomState {
                 if let Some(layer_id) = obj.get("layerId").and_then(|v| v.as_str()) {
                     self.tile_heads.retain(|k, _| k.layer_id != layer_id);
                     self.layer_heads.remove(layer_id);
+                    self.mask_heads.remove(layer_id);
                 }
                 self.commit_and_broadcast_text(client_id, obj, true);
                 HandleTextOutcome::None
@@ -2359,6 +2367,7 @@ impl RoomState {
                 self.canvas_head = self.head_now(client_id);
                 self.tile_heads.clear();
                 self.layer_heads.clear();
+                self.mask_heads.clear();
                 HandleTextOutcome::None
             }
 
@@ -2580,6 +2589,11 @@ impl RoomState {
         frame: ValidatedBinaryFrame,
         precomposed_subrect: Option<(Arc<Vec<u8>>, Vec<u8>)>,
     ) {
+        if let ParsedBinaryKind::Mask { layer_id, .. } = &frame.kind {
+            let layer_id = layer_id.clone();
+            self.apply_mask_frame(client_id, &layer_id, frame);
+            return;
+        }
         let ParsedBinaryKind::Tile { key, .. } = &frame.kind else {
             self.commit_binary_frame(client_id, frame, precomposed_subrect);
             return;
@@ -2597,6 +2611,31 @@ impl RoomState {
         if let Some((token, _)) = versioned {
             let at = (key.tile_x, key.tile_y);
             self.send_tile_verdict(client_id, token, accepted.unwrap_or(0), &key.layer_id, at);
+        }
+    }
+
+    /// A mask is checked like a tile: refused when somebody else changed it since its base.
+    fn apply_mask_frame(&mut self, client_id: usize, layer_id: &str, frame: ValidatedBinaryFrame) {
+        let versioned = frame.versioned;
+        let before = self.seq;
+        let me = self.client_peer_id(client_id).unwrap_or_default();
+        let is_current = |base: u32| {
+            [self.mask_heads.get(layer_id), Some(&self.canvas_head)]
+                .into_iter()
+                .flatten()
+                .all(|h| h.seq <= base as u64 || (!me.is_empty() && h.peer_id == me))
+        };
+        if versioned.is_none_or(|(_, base)| is_current(base)) {
+            self.commit_binary_frame(client_id, frame, None);
+        }
+        let accepted = self.seq > before;
+        if accepted {
+            let head = self.head_now(client_id);
+            self.mask_heads.insert(layer_id.to_string(), head);
+        }
+        if let Some((token, _)) = versioned {
+            let seq = if accepted { self.seq } else { 0 };
+            self.send_tile_verdict(client_id, token, seq, layer_id, (VERDICT_MASK, 0));
         }
     }
 
@@ -5580,7 +5619,8 @@ enum ParsedBinaryKind {
 
 struct ValidatedBinaryFrame {
     bin: Vec<u8>,
-    /// `(token, base)` of a `CODE_TILE_VERSIONED` frame; `bin` is the plain tile it carried.
+    /// `(token, base)` of a `CODE_TILE_VERSIONED` / `CODE_MASK_VERSIONED` frame; `bin` is the plain
+    /// tile or mask it carried.
     versioned: Option<(u32, u32)>,
     kind: ParsedBinaryKind,
 }
@@ -5594,7 +5634,7 @@ fn parse_incoming_binary_frame(bin: Vec<u8>) -> Option<ValidatedBinaryFrame> {
     if bin[0] != BINARY_MAGIC_0 || bin[1] != BINARY_MAGIC_1 {
         return None;
     }
-    if bin[2] == CODE_TILE_VERSIONED {
+    if bin[2] == CODE_TILE_VERSIONED || bin[2] == CODE_MASK_VERSIONED {
         let len = u32::from_le_bytes([bin[7], bin[8], bin[9], bin[10]]) as usize;
         if len < 8 || BINARY_HEADER_BYTES.checked_add(len) != Some(bin.len()) {
             return None;
@@ -5603,7 +5643,10 @@ fn parse_incoming_binary_frame(bin: Vec<u8>) -> Option<ValidatedBinaryFrame> {
         let versioned = (at(BINARY_HEADER_BYTES), at(BINARY_HEADER_BYTES + 4));
         let mut bin = bin;
         bin.drain(BINARY_HEADER_BYTES..BINARY_HEADER_BYTES + 8);
-        bin[2] = CODE_TILE_DELTA;
+        bin[2] = match bin[2] {
+            CODE_MASK_VERSIONED => CODE_LAYER_MASK_DATA,
+            _ => CODE_TILE_DELTA,
+        };
         bin[7..11].copy_from_slice(&((len - 8) as u32).to_le_bytes());
         let mut frame = parse_incoming_binary_frame(bin)?;
         frame.versioned = Some(versioned);
@@ -6594,6 +6637,70 @@ mod tests {
             u32::from_le_bytes([p[0], p[1], p[2], p[3]]),
             u32::from_le_bytes([p[4], p[5], p[6], p[7]]),
         )
+    }
+
+    #[test]
+    fn test_versioned_mask_built_on_an_outdated_one_is_refused_and_never_relayed() {
+        let mut room = RoomState::new("Room".to_string());
+        let mut rx = [register_test_client(&mut room, 1), register_test_client(&mut room, 2)];
+        for (id, name) in [(1, "a"), (2, "b")] {
+            let join = serde_json::json!({
+                "type": "JOIN_REQUEST",
+                "peer": { "id": name, "name": name, "color": "#fff", "isHost": id == 1 }
+            });
+            room.handle_text_object(id, join.as_object().unwrap().clone());
+            if id == 1 {
+                let seed = serde_json::json!({
+                    "type": "DOC_SYNC_RESPONSE", "targetPeerId": "__server__",
+                    "dimensions": { "width": 512, "height": 512 }, "colorMode": "color",
+                    "layers": [{ "id": "l1", "name": "L", "type": "raster", "visible": true, "opacity": 1.0, "blendMode": "normal", "locked": false, "parentId": null }]
+                });
+                room.handle_text_object(1, seed.as_object().unwrap().clone());
+            }
+        }
+        for c in room.clients.values_mut() {
+            c.live = true;
+        }
+        let plain_mask = |v: u8| {
+            let mut p = vec![2, 0, b'l', b'1', 0x01 | 0x04];
+            for n in [0u32, 0, 512, 512] {
+                p.extend_from_slice(&n.to_le_bytes());
+            }
+            p.push(v);
+            let mut f = vec![BINARY_MAGIC_0, BINARY_MAGIC_1, CODE_LAYER_MASK_DATA, 0, 0, 0, 0];
+            f.extend_from_slice(&(p.len() as u32).to_le_bytes());
+            f.extend_from_slice(&p);
+            f
+        };
+        let mask = |v: u8, token, base| {
+            let mut f = versioned(plain_mask(v), token, base);
+            f[2] = CODE_MASK_VERSIONED;
+            f
+        };
+
+        room.handle_binary_frame(1, mask(1, 11, 0));
+        let (token, v1) = verdict_of(&mut rx[0]);
+        assert_eq!(token, 11);
+        let (seq, _) = next_binary(&mut rx[1], CODE_LAYER_MASK_DATA).expect("relayed as a plain mask");
+        assert_eq!(seq, v1);
+
+        room.handle_binary_frame(2, mask(2, 21, 0));
+        assert_eq!(verdict_of(&mut rx[1]), (21, 0));
+        assert!(next_binary(&mut rx[0], CODE_LAYER_MASK_DATA).is_none());
+        room.handle_binary_frame(2, mask(3, 22, v1));
+        let (_, v2) = verdict_of(&mut rx[1]);
+        assert!(v2 > v1);
+        // Clearing the pixels leaves the mask alone; the author's own masks build on each other.
+        let clear = serde_json::json!({ "type": "LAYER_CLEAR", "layerId": "l1" });
+        room.handle_text_object(1, clear.as_object().unwrap().clone());
+        room.handle_binary_frame(2, mask(4, 23, v1));
+        let (_, v3) = verdict_of(&mut rx[1]);
+        assert!(v3 > v2);
+        // Old clients keep working, and what they send counts as a change.
+        room.handle_binary_frame(1, plain_mask(9));
+        assert!(next_binary(&mut rx[1], CODE_LAYER_MASK_DATA).is_some());
+        room.handle_binary_frame(2, mask(5, 24, v3));
+        assert_eq!(verdict_of(&mut rx[1]), (24, 0));
     }
 
     #[test]

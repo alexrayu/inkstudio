@@ -196,7 +196,8 @@ fn collab_after_modal_tool(app: &tauri::AppHandle, did: &str) {
         (changed, collab_payload_from_change(did, doc, change))
     };
     if !changed.is_empty() {
-        native_engine::sync_active_document();
+        // Their strokes were drawn over the layer until now.
+        native_engine::remote_strokes_handoff(Vec::new());
         emit_doc_pixels_changed(app, did, changed);
     }
     emit_collab_local_pixels(app, payload);
@@ -2255,14 +2256,21 @@ fn encode_tracked_tiles(
 pub struct CollabDirtyLayer {
     pub layer_id: String,
     pub coords: Vec<(i32, i32)>,
+    /// The layer mask must be sent too.
+    pub mask: bool,
 }
 
 fn dirty_layers(tiles: ink_engine::collab::DirtyTiles) -> Vec<CollabDirtyLayer> {
     tiles
         .into_iter()
-        .map(|(layer_id, coords)| CollabDirtyLayer {
-            layer_id,
-            coords: coords.into_iter().map(|c| (c.tx, c.ty)).collect(),
+        .map(|(layer_id, mut coords)| {
+            let all = coords.len();
+            coords.retain(|c| *c != ink_engine::collab::MASK_AT);
+            CollabDirtyLayer {
+                layer_id,
+                mask: coords.len() < all,
+                coords: coords.into_iter().map(|c| (c.tx, c.ty)).collect(),
+            }
         })
         .collect()
 }
@@ -2378,7 +2386,8 @@ pub async fn native_collab_apply_tile_delta(
 ///
 /// Body layout: `[count: u32 LE] ([kind: u8][seq: u32 LE][layer_id_len: u16 LE][layer_id utf8]
 /// [pkt_len: u32 LE][pkt])*`. `kind` 0 is a tile that became room version `seq`; 1 is the relay's
-/// verdict on an own tile, `pkt` = `[token: u32][tx: i32][ty: i32]` and `seq` 0 = refused.
+/// verdict on an own tile, `pkt` = `[token: u32][tx: i32][ty: i32]` and `seq` 0 = refused; 2 is a
+/// layer mask (`ink_engine::collab::MASK_PACKET_HEADER_BYTES`).
 /// Returns the tiles that now also hold local work the room lacks and must be sent back.
 ///
 /// Compared to one `native_collab_apply_tile_delta` invoke per tile this:
@@ -2433,6 +2442,7 @@ pub async fn native_collab_apply_tile_deltas(
         let did = resolve_doc_id(doc_id_hdr.as_deref())?;
         let mut resend = ink_engine::collab::DirtyTiles::new();
         let mut applied_layers: Vec<String> = Vec::new();
+        let mut masked_layers: Vec<String> = Vec::new();
         let mut applied_count: u32 = 0;
         {
             let docs = documents_handle();
@@ -2446,12 +2456,34 @@ pub async fn native_collab_apply_tile_deltas(
             applied_count += flushed.len() as u32;
             applied_layers.append(&mut flushed);
             resend.extend(send_back);
-            for &TileBatchEntry { verdict, seq, layer_id, pkt } in &entries {
-                if verdict {
+            let ended_a_tool = !applied_layers.is_empty();
+            for &TileBatchEntry { kind, seq, layer_id, pkt } in &entries {
+                if kind == BATCH_VERDICT {
                     apply_tile_verdict(layer_id, seq, pkt);
                     continue;
                 }
                 let scratch = Some(scratch.as_ref());
+                if kind == BATCH_MASK {
+                    let applied = ink_engine::collab::with_shadow(|s| match s {
+                        Some(s) => s.apply_remote_mask(doc, layer_id, pkt, seq, scratch),
+                        None => Err("no collaboration session".to_string()),
+                    });
+                    match applied {
+                        Ok(send_back) => {
+                            if send_back {
+                                let list = resend.entry(layer_id.to_string()).or_default();
+                                if !list.contains(&ink_engine::collab::MASK_AT) {
+                                    list.push(ink_engine::collab::MASK_AT);
+                                }
+                            }
+                            applied_count += 1;
+                            applied_layers.push(layer_id.to_string());
+                            masked_layers.push(layer_id.to_string());
+                        }
+                        Err(e) => eprintln!("[collab] mask of layer '{layer_id}' rejected: {e}"),
+                    }
+                    continue;
+                }
                 let applied = if bump_epoch {
                     ink_engine::collab::apply_room_tile(doc, layer_id, pkt, seq, scratch)
                 } else {
@@ -2476,7 +2508,7 @@ pub async fn native_collab_apply_tile_deltas(
             }
             // Still under the write lock: the engine cannot render the new tiles before it
             // has the handoff (draft drop + doc sync) queued.
-            if !dispose_strokes.is_empty() {
+            if !dispose_strokes.is_empty() || ended_a_tool {
                 native_engine::remote_strokes_handoff(std::mem::take(&mut dispose_strokes));
             } else if applied_count > 0 {
                 native_engine::sync_active_document();
@@ -2485,6 +2517,10 @@ pub async fn native_collab_apply_tile_deltas(
         if applied_count > 0 {
             applied_layers.dedup();
             emit_doc_pixels_changed(&app, &did, applied_layers);
+        }
+        if !masked_layers.is_empty() {
+            masked_layers.dedup();
+            native_docs::spawn_thumbnail_generation(app, did, masked_layers);
         }
         Ok(TileBatchResult {
             applied: applied_count,
@@ -2502,8 +2538,11 @@ pub struct TileBatchResult {
     pub resend: Vec<CollabDirtyLayer>,
 }
 
+const BATCH_VERDICT: u8 = 1;
+const BATCH_MASK: u8 = 2;
+
 struct TileBatchEntry<'a> {
-    verdict: bool,
+    kind: u8,
     seq: u32,
     layer_id: &'a str,
     pkt: &'a [u8],
@@ -2537,7 +2576,7 @@ fn parse_tile_delta_batch(body: &[u8]) -> Result<Vec<TileBatchEntry<'_>>, String
         if off + 7 > body.len() {
             return Err("Truncated tile batch (entry header)".to_string());
         }
-        let verdict = body[off] == 1;
+        let kind = body[off];
         let seq =
             u32::from_le_bytes([body[off + 1], body[off + 2], body[off + 3], body[off + 4]]);
         off += 5;
@@ -2559,7 +2598,7 @@ fn parse_tile_delta_batch(body: &[u8]) -> Result<Vec<TileBatchEntry<'_>>, String
             return Err("Truncated tile batch (packet)".to_string());
         }
         out.push(TileBatchEntry {
-            verdict,
+            kind,
             seq,
             layer_id,
             pkt: &body[off..off + pkt_len],
@@ -2569,23 +2608,49 @@ fn parse_tile_delta_batch(body: &[u8]) -> Result<Vec<TileBatchEntry<'_>>, String
     Ok(out)
 }
 
+/// With `tracked` and a room that checks versions, the packet starts with
+/// `[0x81][token: u32 LE][base: u32 LE]`, followed by the plain packet.
 #[tauri::command]
 pub async fn native_collab_encode_mask(
     doc_id: Option<String>,
     layer_id: String,
+    tracked: Option<bool>,
 ) -> Result<tauri::ipc::Response, String> {
     let bytes = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<u8>, String> {
         let did = resolve_doc_id(doc_id.as_deref())?;
-        let (doc_snap, scratch) = {
+        let (doc_snap, scratch, version) = {
             let docs = documents_handle();
             let mgr = docs.read();
             let scratch = std::sync::Arc::clone(mgr.scratch_backend());
             let doc = mgr
                 .get_document(&did)
                 .ok_or_else(|| format!("Document not found: {did}"))?;
-            (doc.clone_cow_snapshot(), scratch)
+            let version = (tracked == Some(true))
+                .then(|| {
+                    ink_engine::collab::with_shadow(|s| s.as_mut()?.prepare_mask(doc, &layer_id))
+                })
+                .flatten();
+            let mut copy = doc.clone_cow_snapshot();
+            if let (Some(live), Some(l)) = (doc.layer(&layer_id), copy.layer_mut(&layer_id)) {
+                for c in live.grid.live_clean_mask.keys() {
+                    match live.grid.mask_without_live_stroke(*c) {
+                        Some(t) => l.grid.mask_tiles.insert(*c, t),
+                        None => l.grid.mask_tiles.remove(c),
+                    };
+                }
+            }
+            (copy, scratch, version)
         };
-        encode_layer_mask_packet(&doc_snap, &layer_id, Some(scratch.as_ref()))
+        let plain = encode_layer_mask_packet(&doc_snap, &layer_id, Some(scratch.as_ref()))?;
+        let Some((token, base)) = version else {
+            return Ok(plain);
+        };
+        let mut out = Vec::with_capacity(9 + plain.len());
+        out.push(0x81);
+        out.extend_from_slice(&token.to_le_bytes());
+        out.extend_from_slice(&base.to_le_bytes());
+        out.extend_from_slice(&plain);
+        Ok(out)
     })
     .await
     .map_err(|e| format!("Collab encode mask worker failed: {e}"))??;
@@ -2956,8 +3021,8 @@ mod tile_batch_tests {
             body.extend_from_slice(&pkt);
         }
         let e = parse_tile_delta_batch(&body).unwrap();
-        assert_eq!((e[0].verdict, e[0].seq, e[0].layer_id, e[0].pkt), (false, 9, "l1", &[1u8, 2, 3][..]));
-        assert_eq!((e[1].verdict, e[1].seq, e[1].pkt.len()), (true, 0, 12));
+        assert_eq!((e[0].kind, e[0].seq, e[0].layer_id, e[0].pkt), (0, 9, "l1", &[1u8, 2, 3][..]));
+        assert_eq!((e[1].kind, e[1].seq, e[1].pkt.len()), (super::BATCH_VERDICT, 0, 12));
         assert!(parse_tile_delta_batch(&body[..body.len() - 1]).is_err());
     }
 }

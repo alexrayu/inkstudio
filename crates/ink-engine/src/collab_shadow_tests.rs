@@ -473,3 +473,261 @@ fn a_stroke_finished_over_a_changed_tile_keeps_the_peer_and_undoes_only_itself()
     assert!(raw(&deltas[0].before) == raw(&theirs));
     assert!(raw(&grid.tiles.get(&c).cloned()) == raw(&half(red, blue)));
 }
+
+/// A soft black stroke across red artwork, while the other side moves the artwork: whoever merges,
+/// the stroke must end up whole on the moved picture, without red left along its edges.
+#[test]
+fn a_soft_stroke_on_a_layer_being_moved_keeps_clean_edges() {
+    use crate::collab::LayerHold;
+    let at = TileCoord::new(0, 0);
+    let art = |left: usize| -> Vec<[u8; 4]> {
+        (0..256 * 256)
+            .map(|i| if (left..left + 80).contains(&(i % 256)) { [255, 0, 0, 255] } else { [0; 4] })
+            .collect()
+    };
+    let stroke = |on: &[[u8; 4]]| -> Vec<[u8; 4]> {
+        let paint = |(i, p): (usize, &[u8; 4])| {
+            let from_edge = (i / 256).abs_diff(120) as f32;
+            let a = ((30.0 - from_edge) / 20.0).clamp(0.0, 1.0);
+            let ba = p[3] as f32 / 255.0;
+            let out_a = a + ba * (1.0 - a);
+            if out_a <= 0.0 {
+                return [0; 4];
+            }
+            let red = (p[0] as f32 * ba * (1.0 - a) / out_a).round() as u8;
+            [red, 0, 0, (out_a * 255.0).round() as u8]
+        };
+        on.iter().enumerate().map(paint).collect()
+    };
+    let tile_of = |px: &[[u8; 4]]| {
+        let raw = px.as_flattened().to_vec();
+        Arc::new(TileData::from_raw_auto_compact(TileFormat::Color32Bit, TileKind::Raster, raw))
+    };
+    let (old, moved) = (art(40), art(100));
+    let expected = stroke(&moved);
+    let run = |mine: &[[u8; 4]], theirs: &[[u8; 4]], by_tool: bool| {
+        let mut doc = new_doc();
+        doc.id = format!("doc-shift-{by_tool}");
+        let lid = doc.active_layer_id.clone().unwrap();
+        doc.layer_mut(&lid).unwrap().grid.set_tile(at, tile_of(&old));
+        let mut shadow = CollabShadow::new(&doc, true);
+        let hold = by_tool.then(|| LayerHold::new(&doc.id, vec![lid.clone()]));
+        doc.layer_mut(&lid).unwrap().grid.set_tile(at, tile_of(mine));
+        drop(hold);
+        let packet =
+            encode_tile_packet_for(at, Some(&*tile_of(theirs)), TileFormat::Color32Bit, None).unwrap();
+        assert!(shadow.apply_remote(&mut doc, &lid, &packet, 3, None).unwrap().1);
+        let raw = doc.layer(&lid).unwrap().grid.tiles[&at].to_rgba8(None, false).unwrap();
+        for (i, (p, e)) in raw.as_chunks::<4>().0.iter().zip(&expected).enumerate() {
+            let visible = |p: &[u8; 4]| [p[0] as i32 * p[3] as i32 / 255, p[3] as i32];
+            let (p2, e2) = (visible(p), visible(e));
+            assert!(
+                (p2[0] - e2[0]).abs() <= 6 && (p2[1] - e2[1]).abs() <= 6,
+                "by_tool={by_tool} at {},{}: {p:?}, expected {e:?}",
+                i % 256,
+                i / 256
+            );
+        }
+    };
+    run(&moved, &stroke(&old), true);
+    run(&stroke(&old), &moved, false);
+}
+
+fn mask_packet(px: &[u8]) -> Vec<u8> {
+    let mut p = vec![1, 0];
+    for n in [0, 0, SIZE, SIZE] {
+        p.extend_from_slice(&n.to_le_bytes());
+    }
+    p.extend_from_slice(px);
+    p
+}
+
+/// Two people paint different places of one mask at once, one of them partly without a link.
+#[test]
+fn simultaneous_and_offline_mask_edits_all_survive() {
+    use crate::collab::MASK_AT;
+    const N: usize = 2;
+    let full = RectI32::new(0, 0, SIZE, SIZE);
+    for seed in 1..=12u64 {
+        let mut rng = Rng(seed * 7919);
+        let mut c: Vec<Client> = (0..N).map(|i| Client::new(4 + 5 * i as u64)).collect();
+        for c in &mut c {
+            c.doc.layer_mut(&c.lid.clone()).unwrap().grid.init_mask(255);
+            c.shadow = CollabShadow::new(&c.doc, true);
+        }
+        // Arrival time, author, token, base, pixels.
+        let mut up: Vec<(u64, usize, u32, u32, Vec<u8>)> = Vec::new();
+        // Arrival time per receiver: version and pixels, or a verdict.
+        let mut down: Vec<VecDeque<(u64, u32, Result<Vec<u8>, u32>)>> = vec![VecDeque::new(); N];
+        let mut log: Vec<(u32, usize, Vec<u8>)> = Vec::new();
+        let (mut head, mut refused) = ((0u32, usize::MAX), 0);
+        let mut painted = Vec::new();
+        let send = |c: &mut Client, i: usize, now: u64, up: &mut Vec<(u64, usize, u32, u32, Vec<u8>)>| {
+            if !c.online {
+                return;
+            }
+            let (token, base) = c.shadow.prepare_mask(&c.doc, &c.lid).unwrap();
+            let px = c.doc.layer(&c.lid).unwrap().grid.read_mask8_rect(full, None).unwrap();
+            let last = up.iter().filter(|u| u.1 == i).map(|u| u.0).max().unwrap_or(0);
+            up.push((last.max(now + c.latency), i, token, base, px));
+        };
+        for now in 0..700u64 {
+            for i in 0..N {
+                if now < 300 && rng.below(12) == 0 {
+                    let n = painted.len() as i32;
+                    let rect = RectI32::new(n % 25 * 20, n / 25 * 20, 14, 14);
+                    let v = rng.below(200) as u8;
+                    let lid = c[i].lid.clone();
+                    let grid = &mut c[i].doc.layer_mut(&lid).unwrap().grid;
+                    grid.write_mask8_rect(&[v; 14 * 14], rect, None).unwrap();
+                    painted.push((rect, v));
+                    send(&mut c[i], i, now, &mut up);
+                }
+            }
+            if now == 80 {
+                c[1].online = false;
+                up.retain(|u| u.1 != 1);
+                down[1].clear();
+            }
+            if now == 200 {
+                c[1].online = true;
+                for (v, _, px) in log.iter().filter(|l| l.0 > c[1].seen) {
+                    down[1].push_back((now, *v, Ok(px.clone())));
+                }
+                let lid = c[1].lid.clone();
+                let c1 = &mut c[1];
+                if c1.shadow.resume(&mut c1.doc, None).get(&lid).is_some_and(|d| d.contains(&MASK_AT)) {
+                    send(c1, 1, now, &mut up);
+                }
+            }
+            while let Some(k) = up.iter().position(|u| u.0 <= now) {
+                let (_, by, token, base, px) = up.remove(k);
+                let ok = head.0 <= base || head.1 == by;
+                if ok {
+                    head = (head.0 + 1, by);
+                    log.push((head.0, by, px.clone()));
+                    for to in (0..N).filter(|&to| to != by && c[to].online) {
+                        let at = down[to].back().map_or(0, |d| d.0).max(now + c[to].latency);
+                        down[to].push_back((at, head.0, Ok(px.clone())));
+                    }
+                } else {
+                    refused += 1;
+                }
+                let at = down[by].back().map_or(0, |d| d.0).max(now + c[by].latency);
+                down[by].push_back((at, if ok { head.0 } else { 0 }, Err(token)));
+            }
+            for i in 0..N {
+                while down[i].front().is_some_and(|d| d.0 <= now) {
+                    let (_, version, what) = down[i].pop_front().unwrap();
+                    let c = &mut c[i];
+                    let lid = c.lid.clone();
+                    c.seen = c.seen.max(version);
+                    match what {
+                        Err(token) => {
+                            c.shadow.verdict(&lid, MASK_AT, token, (version > 0).then_some(version))
+                        }
+                        Ok(px) => {
+                            let p = mask_packet(&px);
+                            if c.shadow.apply_remote_mask(&mut c.doc, &lid, &p, version, None).unwrap() {
+                                send(c, i, now, &mut up);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(refused > 0 && up.is_empty() && down.iter().all(|d| d.is_empty()));
+        let px: Vec<Vec<u8>> = c
+            .iter()
+            .map(|c| c.doc.layer(&c.lid).unwrap().grid.read_mask8_rect(full, None).unwrap())
+            .collect();
+        assert!(px[0] == px[1], "seed {seed}: the masks differ");
+        for (r, v) in painted {
+            let o = (r.y as usize + 7) * SIZE as usize + r.x as usize + 7;
+            assert_eq!(px[0][o], v, "seed {seed}: a mask stroke at {},{} is gone", r.x, r.y);
+        }
+    }
+}
+
+/// The room's snapshot replaces the document: a mask painted without a link goes on top of it.
+#[test]
+fn offline_mask_edits_survive_a_full_document_replacement() {
+    use crate::collab::MASK_AT;
+    let full = RectI32::new(0, 0, SIZE, SIZE);
+    let mut c = Client::new(1);
+    let lid = c.lid.clone();
+    c.doc.layer_mut(&lid).unwrap().grid.init_mask(255);
+    c.shadow = CollabShadow::new(&c.doc, true);
+    let spot = |doc: &mut Document, x: i32| {
+        let grid = &mut doc.layer_mut(&lid).unwrap().grid;
+        grid.write_mask8_rect(&[0; 100], RectI32::new(x, 10, 10, 10), None).unwrap();
+        grid.read_mask8_rect(full, None).unwrap()
+    };
+    spot(&mut c.doc, 10);
+    c.shadow.stash_offline(&c.doc, None);
+
+    let mut fresh = Client::new(1);
+    fresh.doc.layer_mut(&fresh.lid.clone()).unwrap().meta.id = lid.clone();
+    fresh.doc.layer_mut(&lid).unwrap().grid.init_mask(255);
+    let mut shadow = CollabShadow::new(&fresh.doc, false);
+    shadow.take_offline_from(&mut c.shadow);
+    let mut room = fresh.doc.clone_cow_snapshot();
+    let theirs = mask_packet(&spot(&mut room, 300));
+    assert!(shadow.apply_remote_mask(&mut fresh.doc, &lid, &theirs, 40, None).unwrap());
+    let px = fresh.doc.layer(&lid).unwrap().grid.read_mask8_rect(full, None).unwrap();
+    let at = |x: usize| px[15 * SIZE as usize + x];
+    assert_eq!((at(15), at(305), at(100)), (0, 0, 255));
+    assert!(shadow.resume(&mut fresh.doc, None)[&lid].contains(&MASK_AT));
+
+    // A guest whose snapshot has not arrived yet must not send its blank mask.
+    let mut blank = Client::new(1);
+    let id = blank.lid.clone();
+    blank.doc.layer_mut(&id).unwrap().grid.init_mask(255);
+    let mut shadow = CollabShadow::new(&blank.doc, false);
+    assert!(shadow.resume(&mut blank.doc, None).is_empty());
+}
+
+/// The CPU renderer keeps an unfinished mask stroke in the layer: a peer's mask goes below it,
+/// and finishing the stroke leaves only the stroke in history.
+#[test]
+fn a_mask_arriving_under_the_pen_keeps_both() {
+    use crate::collab::rebase_finished_mask_stroke;
+    let at = TileCoord::new(0, 0);
+    let mut c = Client::new(1);
+    let lid = c.lid.clone();
+    c.doc.layer_mut(&lid).unwrap().grid.init_mask(255);
+    c.shadow = CollabShadow::new(&c.doc, true);
+    let half = |left: u8, right: u8| -> Vec<u8> {
+        (0..256 * 256).map(|i| if i % 256 < 128 { left } else { right }).collect()
+    };
+    let tile = |px: Vec<u8>| Arc::new(TileData::from_raw_auto_compact(TileFormat::Grayscale8Bit, TileKind::Mask, px));
+    let mine = tile(half(0, 255));
+    let grid = &mut c.doc.layer_mut(&lid).unwrap().grid;
+    grid.live_clean_mask.insert(at, None);
+    grid.mask_tiles.insert(at, Arc::clone(&mine));
+
+    let mut px = vec![255u8; (SIZE * SIZE) as usize];
+    for y in 0..256 {
+        px[y * SIZE as usize + 128..][..128].fill(60);
+    }
+    let resend = c.shadow.apply_remote_mask(&mut c.doc, &lid, &mask_packet(&px), 5, None).unwrap();
+    assert!(!resend, "an unfinished stroke is not sent");
+    let grid = &mut c.doc.layer_mut(&lid).unwrap().grid;
+    assert!(grid.mask_tiles[&at].materialize_raw(None).unwrap() == half(0, 60));
+    let clean = grid.mask_without_live_stroke(at);
+    assert!(clean.as_ref().unwrap().materialize_raw(None).unwrap() == half(255, 60));
+
+    let mut deltas = vec![CowTileDelta {
+        layer_id: lid.clone(),
+        kind: TileKind::Mask,
+        coord: at,
+        before: None,
+        after: Some(mine),
+        remote_epoch: 0,
+    }];
+    let now = HashMap::from([(at, clean)]);
+    rebase_finished_mask_stroke(grid, &mut deltas, &now, |_| None, None);
+    let raw = |t: &Option<Arc<TileData>>| t.as_ref().unwrap().materialize_raw(None).unwrap();
+    assert!(raw(&deltas[0].before) == half(255, 60) && raw(&deltas[0].after) == half(0, 60));
+    assert!(grid.mask_tiles[&at].materialize_raw(None).unwrap() == half(0, 60));
+}

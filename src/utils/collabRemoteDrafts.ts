@@ -16,6 +16,7 @@ import type {
   BrushAssetRefs,
   StrokeChunkMessage,
   StrokeStartMessage,
+  LayerMaskDataMessage,
   TileVerdictMessage,
   WireSymmetryRuler,
 } from '../types/multiplayer';
@@ -361,6 +362,20 @@ export class NativeTileApplyPipeline {
     view.setInt32(4, msg.tileX, true);
     view.setInt32(8, msg.tileY, true);
     this.tiles.push({ layerId: msg.layerId, packet, seq: msg.version, verdict: true });
+  }
+
+  /** A layer mask of the room, for the engine to merge with the local one. */
+  enqueueMask(msg: LayerMaskDataMessage): void {
+    const solid = msg.solidFill !== undefined;
+    const pixels = solid ? new Uint8Array([msg.solidFill!]) : msg.data;
+    if (!pixels) return;
+    const packet = new Uint8Array(18 + pixels.byteLength);
+    packet[0] = msg.isFullReplace ? 1 : 0;
+    packet[1] = solid ? 1 : 0;
+    const view = new DataView(packet.buffer);
+    [msg.x, msg.y, msg.width, msg.height].forEach((v, i) => view.setUint32(2 + i * 4, v, true));
+    packet.set(pixels, 18);
+    this.tiles.push({ layerId: msg.layerId, packet, seq: msg.seq ?? 0, mask: true });
   }
 
   enqueueHandoff(peerId: string, strokeId: string): void {

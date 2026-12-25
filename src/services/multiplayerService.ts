@@ -124,6 +124,8 @@ export const CODE_PONG = 0x0f;
 export const CODE_TILE_VERSIONED = 0x10;
 /** The room's answer to it: the version the tile became, or a refusal. */
 export const CODE_TILE_VERDICT = 0x11;
+/** `CODE_TILE_VERSIONED` for `CODE_LAYER_MASK_DATA`. */
+export const CODE_MASK_VERSIONED = 0x12;
 const VERDICT_WHOLE_LAYER = -0x80000000;
 
 // Slim binary STROKE_START v2 format constants (first payload byte 0x02 != JSON '{' 0x7b)
@@ -5331,15 +5333,21 @@ class MultiplayerService {
       }
     };
     const encodeTask = this.nativeEncodeChain.then(() =>
-      nativeCollabEncodeMask(layerId, docId ?? null)
+      nativeCollabEncodeMask(
+        layerId,
+        docId ?? null,
+        // As for tiles: what the P2P hub unicasts to one guest is no change of the room.
+        this.tileVersioning && (targetPeerId === undefined || this.transport === null)
+      )
     );
     this.nativeEncodeChain = encodeTask.then(
       () => undefined,
       () => undefined
     );
     void encodeTask
-      .then((packet) => {
+      .then((encoded) => {
         settleMask();
+        const packet = encoded?.packet;
         if (this.connectionEpoch !== epoch || !this.isConnected() || !packet || packet.byteLength < 10) {
           onFlushed?.();
           return;
@@ -5359,15 +5367,18 @@ class MultiplayerService {
           return;
         }
         const flags = MASK_FLAG_FULL_REPLACE | MASK_FLAG_LZ4;
-        const payloadSize = 2 + layerIdBytes.length + 1 + 16 + lz4Body.byteLength;
+        const versionPrefix = encoded?.versionPrefix;
+        const prefixSize = versionPrefix?.byteLength ?? 0;
+        const payloadSize = prefixSize + 2 + layerIdBytes.length + 1 + 16 + lz4Body.byteLength;
         const frame = new Uint8Array(11 + payloadSize);
         const view = new DataView(frame.buffer);
         view.setUint8(0, BINARY_MAGIC_0);
         view.setUint8(1, BINARY_MAGIC_1);
-        view.setUint8(2, CODE_LAYER_MASK_DATA);
+        view.setUint8(2, versionPrefix ? CODE_MASK_VERSIONED : CODE_LAYER_MASK_DATA);
         view.setUint32(3, this.getNextLamport(), true);
         view.setUint32(7, payloadSize, true);
-        let offset = 11;
+        if (versionPrefix) frame.set(versionPrefix, 11);
+        let offset = 11 + prefixSize;
         view.setUint16(offset, layerIdBytes.length, true);
         offset += 2;
         frame.set(layerIdBytes, offset);
