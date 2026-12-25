@@ -71,7 +71,7 @@ import {
   normalizeTextLayerForEditing,
   normalizeTextSettings,
 } from '../../utils/textSettings';
-import { useToolStore, toolStoreActions } from '../../stores';
+import { useDocumentStore, useToolStore, toolStoreActions } from '../../stores';
 import { t } from '../../i18n';
 import { liquifyNeedsGpuMessage } from '../../utils/nativeGpuApi';
 import { PushHistoryStepFn } from './types';
@@ -188,6 +188,9 @@ export interface TextPlacementSession {
   y: number;
   settings: TextSettings;
   editingLayerId?: string | null;
+  documentId: string | null;
+  /** The stored text as it was opened. */
+  original?: { x: number; y: number; settings: TextSettings };
 }
 
 export interface TextDragPreview {
@@ -315,6 +318,7 @@ export interface UseShapeAndFillToolsResult {
     opts?: SampleColorCallOptions
   ) => void;
   handleConfirmText: () => void;
+  finishOpenText: () => LayerItem | undefined;
   handleCancelText: () => void;
   handleDeleteText: () => void;
   handleShapeFillPointerDown: (
@@ -408,6 +412,8 @@ export function useShapeAndFillTools({
 
   const textSessionRef = useRef<TextPlacementSession | null>(null);
   textSessionRef.current = textSession;
+  const layersRef = useRef(layers);
+  layersRef.current = layers;
   const upsertTextLayerRef = useRef(upsertTextLayer);
   upsertTextLayerRef.current = upsertTextLayer;
   const textDragRef = useRef<{ start: { x: number; y: number }; end: { x: number; y: number } } | null>(null);
@@ -657,34 +663,7 @@ export function useShapeAndFillTools({
     };
   }, []);
 
-  const openLayerForEditing = useCallback(
-    (layer: LayerItem): boolean => {
-      if (layer.locked) {
-        showToast?.(t('Layer is locked'));
-        return false;
-      }
-      if (layer.type === 'text' && layer.textData) {
-        setActiveLayerId(layer.id);
-        const td = layer.textData;
-        const normalized = normalizeTextLayerForEditing(
-          td,
-          useToolStore.getState().textSettings.tateChuYoko
-        );
-        toolStoreActions.updateTextSettings(extractPersistableTextStyle(normalized));
-        setTextSession({
-          x: td.x,
-          y: td.y,
-          editingLayerId: layer.id,
-          settings: normalized,
-        });
-        return true;
-      }
-      return false;
-    },
-    [setActiveLayerId, showToast]
-  );
-
-  const commitTextSession = useCallback((session: TextPlacementSession | null) => {
+  const commitTextSession = useCallback((session: TextPlacementSession | null): LayerItem | undefined => {
     if (!session) return;
     const persistable = extractPersistableTextStyle(session.settings);
     toolStoreActions.updateTextSettings(persistable);
@@ -695,8 +674,60 @@ export function useShapeAndFillTools({
       x: Math.round(session.x),
       y: Math.round(session.y),
     };
-    upsertTextLayerRef.current(textData, session.editingLayerId);
+    return upsertTextLayerRef.current(textData, session.editingLayerId);
   }, []);
+
+  /** Ends editing when the user goes on to something else. Returns the layer if a text was stored. */
+  const finishOpenText = useCallback((): LayerItem | undefined => {
+    const session = textSessionRef.current;
+    // The text belongs to the document it was opened in
+    if (!session || session.documentId !== useDocumentStore.getState().activeDocumentId) return;
+    // Now, because storing the text runs the tool listener again
+    textSessionRef.current = null;
+    setTextSession(null);
+    const { editingLayerId, original, x, y, settings } = session;
+    if (!editingLayerId) return commitTextSession(session);
+
+    if (!layersRef.current.some((l) => l.id === editingLayerId && l.type === 'text')) return;
+    // Drawing an unchanged text again could change its look: imported or transformed pixels
+    const isUnchanged = JSON.stringify(original) === JSON.stringify({ x, y, settings });
+    return isUnchanged ? undefined : commitTextSession(session);
+  }, [commitTextSession]);
+
+  const openLayerForEditing = useCallback(
+    (layer: LayerItem): boolean => {
+      if (layer.locked) {
+        showToast?.(t('Layer is locked'));
+        return false;
+      }
+      if (layer.type === 'text' && layer.textData) {
+        const open = textSessionRef.current;
+        const documentId = useDocumentStore.getState().activeDocumentId;
+        const isOpen = open?.editingLayerId === layer.id && open.documentId === documentId;
+        if (!isOpen) finishOpenText();
+        setActiveLayerId(layer.id);
+        // The editor may hold newer text than the layer
+        if (isOpen) return true;
+        const td = layer.textData;
+        const normalized = normalizeTextLayerForEditing(
+          td,
+          useToolStore.getState().textSettings.tateChuYoko
+        );
+        toolStoreActions.updateTextSettings(extractPersistableTextStyle(normalized));
+        setTextSession({
+          x: td.x,
+          y: td.y,
+          editingLayerId: layer.id,
+          documentId,
+          settings: normalized,
+          original: { x: td.x, y: td.y, settings: normalized },
+        });
+        return true;
+      }
+      return false;
+    },
+    [finishOpenText, setActiveLayerId, showToast]
+  );
 
   useEffect(() => {
     let prevTool = useToolStore.getState().tool;
@@ -734,17 +765,16 @@ export function useShapeAndFillTools({
           .then(() => nativeLiquifyCancel())
           .catch(() => {});
       }
-      if (prevTool !== curTool && curTool !== 'text' && curTool !== 'object') {
+      const isToolChange = prevTool !== curTool;
+      // Before the commit, which changes the store and so runs this listener again
+      prevTool = curTool;
+      if (isToolChange && curTool !== 'text' && curTool !== 'object') {
         if (textDragRef.current) {
           textDragRef.current = null;
           setTextDragPreview(null);
         }
-        if (textSessionRef.current) {
-          commitTextSession(textSessionRef.current);
-          setTextSession(null);
-        }
+        finishOpenText();
       }
-      prevTool = curTool;
 
       if (state.textSettings !== prevTextSettings) {
         prevTextSettings = state.textSettings;
@@ -796,7 +826,7 @@ export function useShapeAndFillTools({
           .catch(() => {});
       }
     };
-  }, [commitTextSession]);
+  }, [finishOpenText]);
 
   // Track live loupe visibility across BOTH pipette tool & modifier/long-press eyedropper (#24.3)
   // so stale in-flight `!commit` nativePickColor IPCs never re-open a dismissed loupe.
@@ -1350,6 +1380,7 @@ export function useShapeAndFillTools({
         if (existingSession) {
           const hadText = Boolean(existingSession.settings.text.trim());
           commitTextSession(existingSession);
+          textSessionRef.current = null;
           setTextSession(null);
           if (hitText && hitText.id !== existingSession.editingLayerId && openLayerForEditing(hitText)) {
             return true;
@@ -1954,6 +1985,7 @@ export function useShapeAndFillTools({
           x: Math.round(originX),
           y: Math.round(originY),
           editingLayerId: null,
+          documentId: useDocumentStore.getState().activeDocumentId,
           settings: normalizeTextSettings({
             ...latestTextSettings,
             text: '',
@@ -1994,6 +2026,7 @@ export function useShapeAndFillTools({
     isPipetteSamplingRef,
     handleSampleColor,
     handleConfirmText,
+    finishOpenText,
     handleCancelText,
     handleDeleteText,
     handleShapeFillPointerDown,
