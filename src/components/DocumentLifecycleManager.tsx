@@ -662,8 +662,11 @@ export function useDocumentLifecycle({
   const handlePasteSelectedLayer = useCallback(async () => {
     // Collab: a paste creates a layer, which viewers may not do.
     if (!guardCollabEdit([])) return;
+    const docId = useDocumentStore.getState().activeDocumentId;
     const res = await pasteLayer();
     if (res.success && res.layerName) {
+      // The rest is about the document that is open now, not the one of the paste
+      if (useDocumentStore.getState().activeDocumentId !== docId) return;
       if (res.layerId && ((res.tileDeltas && res.tileDeltas.length > 0) || res.layerTreeDelta)) {
         pushHistoryStep(
           'selection-move',
@@ -716,6 +719,7 @@ export function useDocumentLifecycle({
         try {
           let layerName: string;
           let createdLayerId: string | null = null;
+          const docId = useDocumentStore.getState().activeDocumentId;
           if (importImageFileAsLayer) {
             const created = await importImageFileAsLayer(file);
             layerName = created.name;
@@ -723,6 +727,7 @@ export function useDocumentLifecycle({
           } else {
             layerName = await pasteLayerFromFile(file);
           }
+          if (useDocumentStore.getState().activeDocumentId !== docId) return;
           documentStoreActions.markDocumentDirty(useDocumentStore.getState().activeDocumentId, true);
           if (createdLayerId) {
             onStartTransformImportedLayer?.(createdLayerId);

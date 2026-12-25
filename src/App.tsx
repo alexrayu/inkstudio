@@ -857,17 +857,6 @@ export function App() {
     []
   );
 
-  const handleSyncNativeLayersFromSelection = useCallback(
-    (nextLayers: LayerItem[], nextActiveLayerId?: string) => {
-      layerMgr.layersRef.current = nextLayers;
-      layerMgr.setLayers(nextLayers);
-      if (nextActiveLayerId) {
-        layerMgr.setActiveLayerId(nextActiveLayerId);
-      }
-    },
-    [layerMgr.layersRef, layerMgr.setLayers, layerMgr.setActiveLayerId]
-  );
-
   // The text tool is set up further down
   const finishOpenTextRef = useRef<() => LayerItem | undefined>(() => undefined);
   const finishOpenText = useCallback(() => finishOpenTextRef.current(), []);
@@ -884,7 +873,7 @@ export function App() {
     finishOpenText,
     updateLayerThumbnail: layerMgr.updateLayerThumbnail,
     pushHistoryStep: stablePushHistoryStep,
-    onSyncNativeLayers: handleSyncNativeLayersFromSelection,
+    onLayerMade: layerMgr.adoptEngineLayer,
     onSelectionClipboardUpdated: layerMgr.markSelectionCopied,
     showToast,
   });
