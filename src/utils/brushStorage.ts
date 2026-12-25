@@ -981,20 +981,29 @@ export function saveCustomBrushDebounced(input: CspBrush, delayMs: number = 350)
  * Deletes a Clip Studio Paint brush from persistent storage.
  */
 export async function deleteCustomBrush(brushId: string): Promise<void> {
-  _deletedCustomBrushIds.add(brushId);
-  // Before the async IndexedDB delete, so a concurrent load cannot "migrate" the entry back.
-  removeFromLightweightIndex(brushId);
-  const pending = _debouncedBrushSaves.get(brushId);
-  if (pending) {
-    clearTimeout(pending);
-    _debouncedBrushSaves.delete(brushId);
-  }
-  const deletedBrush = _cachedCustomBrushes.find((b) => b.id === brushId);
-  _cachedCustomBrushes = _cachedCustomBrushes.filter((b) => b.id !== brushId);
-  _hydratedBrushIds = _hydratedBrushIds.filter((id) => id !== brushId);
+  await deleteCustomBrushes([brushId]);
+}
 
-  if (deletedBrush && tipImageCache.size > 0) {
-    const removedUrls = collectBrushAssetDataUrls(deletedBrush);
+/** Deletes several brushes, with one update of the brush list at the end. */
+export async function deleteCustomBrushes(brushIds: readonly string[]): Promise<void> {
+  if (brushIds.length === 0) return;
+  const ids = new Set(brushIds);
+  for (const id of ids) _deletedCustomBrushIds.add(id);
+  // Before the async IndexedDB delete, so a concurrent load cannot "migrate" the entries back.
+  removeFromLightweightIndex(ids);
+  for (const id of ids) {
+    const pending = _debouncedBrushSaves.get(id);
+    if (pending) {
+      clearTimeout(pending);
+      _debouncedBrushSaves.delete(id);
+    }
+  }
+  const deletedBrushes = _cachedCustomBrushes.filter((b) => ids.has(b.id));
+  _cachedCustomBrushes = _cachedCustomBrushes.filter((b) => !ids.has(b.id));
+  _hydratedBrushIds = _hydratedBrushIds.filter((id) => !ids.has(id));
+
+  if (deletedBrushes.length > 0 && tipImageCache.size > 0) {
+    const removedUrls = deletedBrushes.flatMap(collectBrushAssetDataUrls);
     if (removedUrls.length > 0) {
       const stillReferenced = new Set<string>();
       for (const b of _cachedCustomBrushes) {
@@ -1015,9 +1024,10 @@ export async function deleteCustomBrush(brushId: string): Promise<void> {
     await new Promise<void>((resolve, reject) => {
       const transaction = db.transaction([STORE_NAME], 'readwrite');
       const store = transaction.objectStore(STORE_NAME);
-      const request = store.delete(brushId);
-      request.onsuccess = () => resolve();
-      request.onerror = () => reject(request.error);
+      for (const id of ids) store.delete(id);
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
     });
   } catch {
     // Ignore IDB failure during delete
@@ -1056,8 +1066,8 @@ function syncLightweightIndexToLocalStorage(brushes: CspBrush[]): void {
   safeLocalStorageSetItem(BRUSH_INDEX_LS_KEY, JSON.stringify(current), 'custom brush list');
 }
 
-function removeFromLightweightIndex(brushId: string): void {
-  const current = loadLightweightIndexFromLocalStorage().filter((b) => b.id !== brushId);
+function removeFromLightweightIndex(brushIds: ReadonlySet<string>): void {
+  const current = loadLightweightIndexFromLocalStorage().filter((b) => !brushIds.has(b.id));
   safeLocalStorageSetItem(BRUSH_INDEX_LS_KEY, JSON.stringify(current), 'custom brush list');
 }
 

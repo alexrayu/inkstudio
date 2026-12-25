@@ -64,6 +64,7 @@ import {
 import {
   deleteBuiltinBrush,
   deleteCustomBrush,
+  deleteCustomBrushes,
   getCustomBrushPreviewUrl,
   getDeletedBuiltinBrushIds,
   restoreAllBuiltinBrushes,
@@ -782,6 +783,8 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
       y: number;
     } | null>(null);
 
+    const [importedMenu, setImportedMenu] = useState<{ x: number; y: number } | null>(null);
+
     const [shortcutModalTarget, setShortcutModalTarget] = useState<{
       commandId: string;
       label: string;
@@ -799,11 +802,11 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
     // Moves a menu up until its last entry is inside the window
     useLayoutEffect(() => {
       const menu = contextMenuRef.current;
-      const y = (brushContextMenu ?? groupContextMenu)?.y;
+      const y = (brushContextMenu ?? groupContextMenu ?? importedMenu)?.y;
       if (!menu || y === undefined) return;
       const lowest = window.innerHeight - menu.getBoundingClientRect().height - 8;
       menu.style.top = `${Math.max(40, Math.min(lowest, y))}px`;
-    }, [brushContextMenu, groupContextMenu]);
+    }, [brushContextMenu, groupContextMenu, importedMenu]);
 
     // Keep latest data accessible inside window pointer drag listeners
     const customGroupsRef = useRef(customGroups);
@@ -813,17 +816,19 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
 
     // Close context menus on outside click or Escape
     useEffect(() => {
-      if (!brushContextMenu && !groupContextMenu) return;
+      if (!brushContextMenu && !groupContextMenu && !importedMenu) return;
       const handleOutside = (e: MouseEvent) => {
         if (contextMenuRef.current?.contains(e.target as Node)) return;
         setBrushContextMenu(null);
         setGroupContextMenu(null);
+        setImportedMenu(null);
       };
       const handleKey = (e: KeyboardEvent) => {
         if (isImeComposing(e)) return;
         if (e.key === 'Escape') {
           setBrushContextMenu(null);
           setGroupContextMenu(null);
+          setImportedMenu(null);
         }
       };
       window.addEventListener('mousedown', handleOutside);
@@ -832,7 +837,7 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
         window.removeEventListener('mousedown', handleOutside);
         window.removeEventListener('keydown', handleKey);
       };
-    }, [brushContextMenu, groupContextMenu]);
+    }, [brushContextMenu, groupContextMenu, importedMenu]);
 
     const brushCustomGroups = useMemo(
       () => customGroups.filter((g) => !isDecorationCustomGroup(g)),
@@ -1069,6 +1074,50 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
       }
     };
 
+    /** Removes what still points to deleted brushes and picks another brush if one was in use. */
+    const cleanUpDeletedBrushes = (presetIds: BrushPresetId[], remainingCustom: CspBrush[]) => {
+      const pinned = new Set(useWorkspaceStore.getState().quickBrushPanel.brushIds);
+      for (const id of presetIds) {
+        if (pinned.has(id) || pinned.has(migrateLegacyPresetId(id))) {
+          workspaceStoreActions.removeQuickBrush(id);
+        }
+        subToolGroupStoreActions.removeBrushFromAllGroups(id);
+        removeOrphanShortcut(getSubToolCommandId(id));
+      }
+
+      // The Imported tab goes away with its last brush
+      const groupState = useSubToolGroupStore.getState();
+      if (
+        groupState.activeTab === 'custom' &&
+        getOrderedBrushIdsInBuiltinGroup(
+          'custom',
+          groupState.groups,
+          remainingCustom,
+          groupState.brushGroupOverrides,
+          groupState.builtinGroupOrders
+        ).length === 0
+      ) {
+        subToolGroupStoreActions.setActiveTab('all');
+      }
+
+      const normalizedActive = migrateLegacyPresetId(activePreset);
+      if (!presetIds.some((id) => id === activePreset || migrateLegacyPresetId(id) === normalizedActive)) {
+        return;
+      }
+      const fallbackId = currentTool === 'eraser'
+        ? getFallbackEraserPresetId(remainingCustom, normalizedActive)
+        : isDecorationMode
+        ? DECORATION_BRUSHES.find(
+            (b) => b.id !== normalizedActive && !deletedBuiltinSet.has(b.id)
+          )?.id ||
+          remainingCustom.find((b) => isDecorationCategory(b.category))?.id ||
+          getFallbackBrushPresetId(remainingCustom, normalizedActive)
+        : getFallbackBrushPresetId(remainingCustom, normalizedActive);
+      if (fallbackId && fallbackId !== normalizedActive) {
+        activateSubToolPreset(fallbackId, remainingCustom);
+      }
+    };
+
     const handleDeleteBrush = async (target: {
       presetId: BrushPresetId;
       name: string;
@@ -1119,26 +1168,7 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
         deleteSavedBrushSettings(presetId);
       }
 
-      workspaceStoreActions.removeQuickBrush(presetId);
-      subToolGroupStoreActions.removeBrushFromAllGroups(presetId);
-      removeOrphanShortcut(getSubToolCommandId(presetId));
-
-      const normalizedActive = migrateLegacyPresetId(activePreset);
-      const normalizedDeleted = migrateLegacyPresetId(presetId);
-      if (activePreset === presetId || normalizedActive === normalizedDeleted) {
-        const fallbackId = currentTool === 'eraser'
-          ? getFallbackEraserPresetId(remainingCustom, normalizedDeleted)
-          : isDecorationMode
-          ? DECORATION_BRUSHES.find(
-              (b) => b.id !== normalizedDeleted && !deletedBuiltinSet.has(b.id)
-            )?.id ||
-            remainingCustom.find((b) => isDecorationCategory(b.category))?.id ||
-            getFallbackBrushPresetId(remainingCustom, normalizedDeleted)
-          : getFallbackBrushPresetId(remainingCustom, normalizedDeleted);
-        if (fallbackId && fallbackId !== normalizedDeleted) {
-          activateSubToolPreset(fallbackId, remainingCustom);
-        }
-      }
+      cleanUpDeletedBrushes([presetId], remainingCustom);
       uiStoreActions.showToast(t('Deleted brush "{name}"', { name: displayName }));
     };
 
@@ -1257,13 +1287,75 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
       );
     }, [t, td]);
 
+    const removeGroup = (group: CustomSubToolGroup) => {
+      subToolGroupStoreActions.deleteGroup(group.id);
+      removeOrphanShortcut(getSubToolGroupCommandId(group.id));
+      if (addBrushesGroupId === group.id) setAddBrushesGroupId(null);
+    };
+
+    const deleteBrushesTogether = async (brushIds: BrushPresetId[]): Promise<CspBrush[]> => {
+      const ids = new Set<string>(brushIds);
+      await deleteCustomBrushes(brushIds);
+      const remaining = customBrushes.filter((b) => !ids.has(b.id));
+      setCustomBrushes(remaining);
+      return remaining;
+    };
+
+    const handleDeleteGroupWithBrushes = async (group: CustomSubToolGroup) => {
+      const brushIds = group.brushIds.filter((id) => customById.has(id));
+      const confirmed = await uiStoreActions.confirmDialog({
+        variant: 'danger',
+        title: t('Delete Group and Brushes'),
+        message: t('Delete group "{name}" together with its brushes ({count})?', {
+          name: group.name,
+          count: brushIds.length,
+        }),
+        detail: t(
+          'This permanently removes the brushes from your library and cannot be undone. Default brushes return to their sections.'
+        ),
+        confirmLabel: t('Delete'),
+        cancelLabel: t('Cancel'),
+      });
+      if (!confirmed) return;
+      const remaining = await deleteBrushesTogether(brushIds);
+      removeGroup(group);
+      cleanUpDeletedBrushes(brushIds, remaining);
+      uiStoreActions.showToast(t('Deleted group "{name}"', { name: group.name }));
+    };
+
+    const handleDeleteImportedBrushes = async () => {
+      const memberIds = builtinGroupMemberIds.custom;
+      const brushIds = memberIds.filter((id) => customById.has(id));
+      const confirmed = await uiStoreActions.confirmDialog({
+        variant: 'danger',
+        title: t('Delete All Imported Brushes'),
+        message: t('Delete all brushes in "Imported" ({count})?', { count: brushIds.length }),
+        detail: t(
+          'This permanently removes them from your library and cannot be undone. Brushes in other groups are not affected.'
+        ),
+        confirmLabel: t('Delete'),
+        cancelLabel: t('Cancel'),
+      });
+      if (!confirmed) return;
+      const remaining = await deleteBrushesTogether(brushIds);
+      // Default brushes that were moved here go back to their own sections
+      for (const id of memberIds) {
+        if (!customById.has(id)) subToolGroupStoreActions.removeBrushFromAllGroups(id);
+      }
+      cleanUpDeletedBrushes(brushIds, remaining);
+      uiStoreActions.showToast(t('Deleted brushes: {count}', { count: brushIds.length }));
+    };
+
     const handleDeleteCustomGroup = async (group: CustomSubToolGroup) => {
       const confirmed = await uiStoreActions.confirmDialog({
         variant: 'danger',
         title: t('Delete Sub Tool Group'),
         message: t('Delete custom group "{name}"?', { name: group.name }),
-        detail:
-          group.brushIds.length === 1
+        detail: group.brushIds.some((id) => customById.has(id))
+          ? t(
+              'Its brushes are kept, and imported ones move to "Imported". To remove them too, use "Delete Group and Brushes".'
+            )
+          : group.brushIds.length === 1
             ? t('Its 1 sub tool will safely return to their default sections.')
             : group.brushIds.length > 1
               ? t('Its {count} sub tools will safely return to their default sections.', {
@@ -1274,9 +1366,7 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
         cancelLabel: t('Cancel'),
       });
       if (confirmed) {
-        subToolGroupStoreActions.deleteGroup(group.id);
-        removeOrphanShortcut(getSubToolGroupCommandId(group.id));
-        if (addBrushesGroupId === group.id) setAddBrushesGroupId(null);
+        removeGroup(group);
         uiStoreActions.showToast(t('Deleted group "{name}"', { name: group.name }));
       }
     };
@@ -1305,6 +1395,7 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
       e.preventDefault();
       e.stopPropagation();
       setGroupContextMenu(null);
+      setImportedMenu(null);
       setBrushContextMenu({
         presetId,
         name,
@@ -1319,12 +1410,21 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
       e.preventDefault();
       e.stopPropagation();
       setBrushContextMenu(null);
+      setImportedMenu(null);
       setGroupContextMenu({
         group,
         index,
         x: besidePointer(e.clientX),
         y: e.clientY,
       });
+    };
+
+    const openImportedMenu = (e: React.MouseEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setBrushContextMenu(null);
+      setGroupContextMenu(null);
+      setImportedMenu({ x: besidePointer(e.clientX), y: e.clientY });
     };
 
     const activePointerDragCleanupRef = useRef<(() => void) | null>(null);
@@ -1339,7 +1439,7 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
     useEffect(() => {
       notifyOccludersDirty();
       return () => notifyOccludersDirty();
-    }, [Boolean(brushContextMenu), Boolean(groupContextMenu)]);
+    }, [Boolean(brushContextMenu), Boolean(groupContextMenu), Boolean(importedMenu)]);
 
     // The tabs are one scrolling row: the active one stays in view. Nothing moves under a pressed
     // pointer, a click (a double-click must not hit the neighbour) or a group that was dropped.
@@ -3064,6 +3164,7 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
               data-active-tab={effectiveActiveTab === 'custom'}
               data-subtool-drop-tab="custom"
               onClick={() => subToolGroupStoreActions.setActiveTab('custom')}
+              onContextMenu={openImportedMenu}
               title={t('Imported & custom brushes — Drag any brush here to move it into Imported')}
               className={`relative h-5 px-1.5 rounded-ui-xs text-[10px] shrink-0 transition-colors cursor-pointer border ${
                 activeBrushDrag?.target?.kind === 'group-tab' &&
@@ -3449,18 +3550,21 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
                       : ''
                   }`}
                 >
-                  {effectiveActiveTab === 'all' && (
+                  <div className="flex items-center gap-0.5 pr-1">
                     <button
                       type="button"
-                      onClick={() => toggleSection('custom')}
-                      className={`w-full flex items-center justify-between gap-1 px-1 select-none cursor-pointer ${
+                      onClick={() =>
+                        effectiveActiveTab === 'all' ? toggleSection('custom') : undefined
+                      }
+                      onContextMenu={openImportedMenu}
+                      className={`flex-1 min-w-0 flex items-center justify-between gap-1 px-1 select-none cursor-pointer ${
                         brushListStyle === 'tips'
                           ? 'pointer-coarse:py-1 text-[11px] leading-[15px] text-ui-secondary hover:text-ui-primary rounded-ui-xs hover:bg-ui-control-hover/40'
                           : 'py-0.5 pointer-coarse:py-1 text-[9px] leading-[11px] uppercase tracking-[0.06em] text-ui-muted hover:text-ui-primary'
                       }`}
                     >
                       <span className="flex items-center gap-1.5 min-w-0">
-                        {collapsedSections.custom ? (
+                        {effectiveActiveTab !== 'all' ? null : collapsedSections.custom ? (
                           <ChevronRight
                             className={`${brushListStyle === 'tips' ? 'w-3 h-3' : 'w-2.5 h-2.5'} shrink-0 text-ui-icon-muted`}
                           />
@@ -3479,7 +3583,16 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
                         {resolvedImported.length}
                       </span>
                     </button>
-                  )}
+                    <button
+                      type="button"
+                      data-testid="subtool-imported-menu-btn"
+                      onClick={openImportedMenu}
+                      title={t('Options for "{name}"', { name: t('Imported') })}
+                      className="p-0.5 rounded-ui-xs text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover cursor-pointer shrink-0"
+                    >
+                      <MoreHorizontal className="w-2.5 h-2.5" />
+                    </button>
+                  </div>
 
                   {(effectiveActiveTab === 'custom' || !collapsedSections.custom) &&
                     renderBrushCollection(resolvedImported, 'custom')}
@@ -4006,6 +4119,60 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
               >
                 <Trash2 className="w-3 h-3" />
                 <span>{t('Delete Group')}</span>
+              </button>
+
+              {groupContextMenu.group.brushIds.some((id) => customById.has(id)) && (
+                <button
+                  type="button"
+                  data-testid="subtool-grp-ctx-delete-with-brushes"
+                  onClick={() => {
+                    const grp = groupContextMenu.group;
+                    setGroupContextMenu(null);
+                    void handleDeleteGroupWithBrushes(grp);
+                  }}
+                  className="w-full flex items-center gap-1.5 px-2 py-1 rounded-ui-sm hover:bg-ui-danger/15 text-ui-danger cursor-pointer text-left"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  <span>{t('Delete Group and Brushes')}</span>
+                </button>
+              )}
+            </div>,
+            document.body
+          )}
+
+        {/* Portaled Imported Section Menu */}
+        {importedMenu &&
+          typeof document !== 'undefined' &&
+          createPortal(
+            <div
+              ref={contextMenuRef}
+              data-testid="subtool-imported-context-menu"
+              data-native-occluder="true"
+              style={{
+                position: 'fixed',
+                left: importedMenu.x,
+                top: importedMenu.y,
+                zIndex: 1000,
+              }}
+              onPointerDown={(e) => e.stopPropagation()}
+              className="w-52 max-h-[80vh] overflow-y-auto rounded-ui-md bg-ui-elevated border border-ui-default shadow-ui-popover p-1 text-[11px] text-ui-primary select-none"
+            >
+              <div className="px-2 py-0.5 text-[10px] text-ui-muted truncate font-medium">
+                {t('Group: {name}', { name: t('Imported') })}
+              </div>
+              <div className="my-0.5 border-t border-ui-subtle" />
+              <button
+                type="button"
+                data-testid="subtool-imported-ctx-delete-all"
+                disabled={!importedMemberIds.some((id) => customById.has(id))}
+                onClick={() => {
+                  setImportedMenu(null);
+                  void handleDeleteImportedBrushes();
+                }}
+                className="w-full flex items-center gap-1.5 px-2 py-1 rounded-ui-sm hover:bg-ui-danger/15 text-ui-danger disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer text-left"
+              >
+                <Trash2 className="w-3 h-3" />
+                <span>{t('Delete All Imported Brushes')}</span>
               </button>
             </div>,
             document.body

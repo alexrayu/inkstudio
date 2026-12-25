@@ -34,7 +34,7 @@ import {
   dispatchNativeOsHotkeyForTest,
   extractNativeOsHotkeyBindings,
 } from '../nativeOsHotkeys';
-import { resetBrushStorageCache, saveCustomBrush } from '../brushStorage';
+import { getCachedCustomBrushes, resetBrushStorageCache, saveCustomBrush } from '../brushStorage';
 import * as inkbBrushFormat from '../inkbBrushFormat';
 import {
   subToolGroupStoreActions,
@@ -940,6 +940,88 @@ describe('UI & GlobalShortcutListener Integration for Custom Groups, SubTool Sho
       expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ title: 'Delete Brush' }));
     }
   );
+
+  describe('deleting many brushes at once', () => {
+    const packBrush = createSampleCustomBrush('inkb-pack-1', 'Pack Brush');
+    const brushes = [customBrush, packBrush];
+    const setCustomBrushes = vi.fn();
+    const click = async (testId: string) => {
+      await act(async () => {
+        invokeReactProp(dom.body.findByAttr('data-testid', testId), 'onClick', {
+          clientX: 10,
+          clientY: 10,
+        });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+    };
+    const cachedIds = () => getCachedCustomBrushes().map((b) => b.id);
+    let groupId = '';
+
+    beforeEach(async () => {
+      setCustomBrushes.mockClear();
+      await saveCustomBrush(packBrush);
+      groupId = subToolGroupStoreActions.createGroup({
+        name: 'Pack',
+        initialBrushIds: [packBrush.id, 'g-pen'],
+      }).id;
+      uiStoreActions.updateAppSettings({
+        ...DEFAULT_APP_SETTINGS,
+        shortcuts: { [getSubToolCommandId(packBrush.id)]: 'Alt+7' },
+      });
+    });
+
+    const render = () =>
+      act(() => {
+        root = createRoot(dom.container as unknown as Element);
+        root.render(<SubToolList customBrushes={brushes} setCustomBrushes={setCustomBrushes} />);
+      });
+
+    it('deletes a group together with its brushes after one confirmation', async () => {
+      activateSubToolPreset(packBrush.id, brushes);
+      render();
+      const confirm = vi.spyOn(uiStoreActions, 'confirmDialog').mockResolvedValue(true);
+      await click(`subtool-group-menu-btn-${groupId}`);
+      await click('subtool-grp-ctx-delete-with-brushes');
+
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(useSubToolGroupStore.getState().groups).toEqual([]);
+      expect(cachedIds()).toEqual([customBrush.id]);
+      expect(setCustomBrushes).toHaveBeenLastCalledWith([customBrush]);
+      expect(useUiStore.getState().appSettings.shortcuts).toEqual({});
+      expect(useToolStore.getState().activePresetId).not.toBe(packBrush.id);
+    });
+
+    it('keeps the brushes when only the group is deleted, and says where they go', async () => {
+      render();
+      const confirm = vi.spyOn(uiStoreActions, 'confirmDialog').mockResolvedValue(true);
+      await click(`subtool-group-menu-btn-${groupId}`);
+      await click('subtool-grp-ctx-delete');
+
+      expect(confirm.mock.calls[0][0].detail).toContain('Imported');
+      expect(useSubToolGroupStore.getState().groups).toEqual([]);
+      expect(cachedIds()).toEqual([customBrush.id, packBrush.id]);
+    });
+
+    it('empties Imported at once, leaves other groups alone and does not stay on its tab', async () => {
+      subToolGroupStoreActions.moveBrushToGroup('real-g-pen', 'custom');
+      subToolGroupStoreActions.setActiveTab('custom');
+      render();
+      const confirm = vi.spyOn(uiStoreActions, 'confirmDialog').mockResolvedValue(false);
+      await click('subtool-imported-menu-btn');
+      await click('subtool-imported-ctx-delete-all');
+      expect(cachedIds()).toEqual([customBrush.id, packBrush.id]);
+
+      confirm.mockResolvedValue(true);
+      await click('subtool-imported-menu-btn');
+      await click('subtool-imported-ctx-delete-all');
+      expect(confirm).toHaveBeenCalledTimes(2);
+      expect(cachedIds()).toEqual([packBrush.id]);
+      const state = useSubToolGroupStore.getState();
+      expect(state.groups[0].brushIds).toEqual([packBrush.id, 'g-pen']);
+      expect(state.brushGroupOverrides).toEqual({});
+      expect(state.activeTab).toBe('all');
+    });
+  });
 
   it('opens the brush menu beside the pointer and inside the window', () => {
     const setSize = MiniEl.prototype.getBoundingClientRect;

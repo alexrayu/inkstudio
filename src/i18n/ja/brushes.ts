@@ -981,6 +981,22 @@ export const JA_BRUSHES: TranslationDictionary = {
     '含まれる1個のサブツールは元のセクションに安全に戻されます。',
   'Its {count} sub tools will safely return to their default sections.':
     '含まれる{count}個のサブツールは元のセクションに安全に戻されます。',
+  'Delete Group and Brushes':
+    'グループとブラシを削除',
+  'Delete group "{name}" together with its brushes ({count})?':
+    'グループ「{name}」をブラシ（{count}個）ごと削除しますか？',
+  'This permanently removes the brushes from your library and cannot be undone. Default brushes return to their sections.':
+    'ブラシはライブラリから完全に削除され、元に戻せません。初期ブラシは元のセクションに戻ります。',
+  'Its brushes are kept, and imported ones move to "Imported". To remove them too, use "Delete Group and Brushes".':
+    'ブラシは削除されず、読み込んだブラシは「読み込み」に移動します。ブラシも削除するには「グループとブラシを削除」を使ってください。',
+  'Delete All Imported Brushes':
+    '読み込んだブラシをすべて削除',
+  'Delete all brushes in "Imported" ({count})?':
+    '「読み込み」のブラシ（{count}個）をすべて削除しますか？',
+  'This permanently removes them from your library and cannot be undone. Brushes in other groups are not affected.':
+    'ライブラリから完全に削除され、元に戻せません。ほかのグループのブラシには影響しません。',
+  'Deleted brushes: {count}':
+    '削除したブラシ: {count}個',
   'Cancel creating group': 'グループ作成をキャンセル',
   'Group Shortcut': 'グループショートカット',
   'Group Tag Color': 'グループタグカラー',

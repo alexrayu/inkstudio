@@ -4,6 +4,7 @@ import {
   BRUSH_INDEX_LS_KEY,
   MAX_HYDRATED_CUSTOM_BRUSHES,
   deleteCustomBrush,
+  deleteCustomBrushes,
   getCachedCustomBrushes,
   hydrateCustomBrush,
   loadCustomBrushes,
@@ -379,6 +380,22 @@ describe('Storage Safety, IndexedDB Migration & QuotaExceededError Handling', ()
     resetBrushStorageCache();
     expect((await loadCustomBrushes()).map((b) => b.id).sort()).toEqual([...expected].sort());
     expect((await hydrateCustomBrush('csp-pack-19'))?.tipDataUrl).toContain('PPP');
+  });
+
+  it('deletes several brushes with one update of the brush list, also after a restart', async () => {
+    const pack = Array.from({ length: 20 }, (_, i) => makeHeavyBrush(`csp-gone-${i}`, 'G'));
+    await saveCustomBrushes([makeHeavyBrush('csp-kept', 'K'), ...pack]);
+    let listWrites = 0;
+    const setItem = localStorage.setItem.bind(localStorage);
+    localStorage.setItem = (key: string, value: string) => {
+      if (key === BRUSH_INDEX_LS_KEY) listWrites += 1;
+      setItem(key, value);
+    };
+    await deleteCustomBrushes(pack.map((b) => b.id));
+    expect(listWrites).toBe(1);
+    expect(getCachedCustomBrushes().map((b) => b.id)).toEqual(['csp-kept']);
+    resetBrushStorageCache();
+    expect((await loadCustomBrushes()).map((b) => b.id)).toEqual(['csp-kept']);
   });
 
   it('never drops stored tips when a lightweight brush entry (or a copy of it) is saved', async () => {
