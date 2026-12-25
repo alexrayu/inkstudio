@@ -3797,6 +3797,7 @@ pub fn run() {
             native_tools::native_enclose_fill_doc,
             native_tools::native_paint_unfilled_doc,
             native_tools::native_easy_fill_doc,
+            native_tools::native_easy_fill_preview,
             native_tools::native_pick_color,
             native_tools::native_transform_begin,
             native_tools::native_transform_update,

@@ -2,7 +2,10 @@
 
 use crate::document::{BlendMode, CanvasColorMode, CanvasDimensions, Document, LayerNodeMeta};
 use crate::tiles::RectI32;
-use crate::tools::{easy_fill_document, EasyFillParams, FillReferMode};
+use crate::tools::{
+    easy_fill_document, easy_fill_preview, EasyFillCache, EasyFillParams, EasyFillPreview,
+    EasyFillPreviewOptions, FillOutcome, FillReferMode,
+};
 
 const RED: [u8; 4] = [0xe0, 0x30, 0x40, 255];
 const BLUE: [u8; 4] = [0x30, 0x60, 0xe0, 255];
@@ -116,6 +119,34 @@ fn params(points: &[[f32; 2]], radius: f32, color: [u8; 4]) -> EasyFillParams {
     }
 }
 
+fn preview(
+    doc: &Document,
+    p: &EasyFillParams,
+    cache: &mut EasyFillCache,
+    (grow, known_serial): (bool, u32),
+) -> EasyFillPreview {
+    let options = EasyFillPreviewOptions {
+        grow,
+        known_serial,
+        contour: 1.0,
+        max_size: 4096,
+    };
+    easy_fill_preview(doc, p, &options, cache, None).unwrap()
+}
+
+/// Fills the way the app does, after a preview. A fill without one has to give the same.
+fn fill(doc: &mut Document, p: &EasyFillParams) -> FillOutcome {
+    let mut cache = EasyFillCache::default();
+    let mut direct = doc.clone_cow_snapshot_for_tool();
+    let shown = preview(doc, p, &mut cache, (false, 0));
+    let out = easy_fill_document(doc, p, &mut cache, None).unwrap();
+    let same = easy_fill_document(&mut direct, p, &mut EasyFillCache::default(), None).unwrap();
+    assert_eq!(out.filled_pixels, same.filled_pixels);
+    assert!(shown.serial != 0 || !out.modified);
+    assert!(read(doc, "flat") == read(&direct, "flat"));
+    out
+}
+
 fn px(doc: &Document, layer: &str, x: i32, y: i32) -> [u8; 4] {
     let buf = doc
         .layer(layer)
@@ -189,7 +220,7 @@ fn one_stroke_fills_every_crossed_strand_and_nothing_else() {
         let xs = draw_strands(&mut doc, "line", pitch);
         let mut p = params(&[[xs[0] as f32, 118.0], [xs[3] as f32, 122.0]], 3.0, RED);
         p.refer_mode = mode;
-        assert!(easy_fill_document(&mut doc, &p, None).unwrap().modified);
+        assert!(fill(&mut doc, &p).modified);
         for (i, &x) in xs.iter().enumerate() {
             for y in [50, 120, 190] {
                 let x = x + (y - 120) * 6 / 160;
@@ -234,7 +265,7 @@ fn hatching_does_not_stop_the_fill() {
         }
         draw(&mut doc, "line", &ring(120.0, 120.0, 80.0), 5.0, BLACK);
         let trail = [[60.0, 118.0], [180.0, 122.0]];
-        easy_fill_document(&mut doc, &params(&trail, 6.0, RED), None).unwrap();
+        fill(&mut doc, &params(&trail, 6.0, RED));
         assert_eq!(
             holes(&doc, (120.0, 120.0, 76.0), RED, true),
             0,
@@ -265,7 +296,7 @@ fn loose_texture_lines_are_painted_under() {
     }
     draw(&mut doc, "line", &ring(100.0, 165.0, 3.0), 2.0, BLACK);
     let p = params(&[[60.0, 100.0], [70.0, 130.0]], 6.0, RED);
-    easy_fill_document(&mut doc, &p, None).unwrap();
+    fill(&mut doc, &p);
     assert_eq!(holes(&doc, (120.0, 120.0, 76.0), RED, false), 0);
     assert_eq!(spill(&doc, "flat", (120.0, 120.0, 80.0)), 0);
 }
@@ -275,10 +306,10 @@ fn recolors_painted_areas_and_leaves_the_neighbors() {
     let mut doc = make_doc(240, 240);
     let xs = draw_strands(&mut doc, "line", 24.0);
     let (first, last) = ([xs[0] as f32, 120.0], [xs[4] as f32, 120.0]);
-    easy_fill_document(&mut doc, &params(&[first, last], 4.0, RED), None).unwrap();
+    fill(&mut doc, &params(&[first, last], 4.0, RED));
     let steps = doc.history.len();
     let p = params(&[[xs[1] as f32, 120.0], [xs[2] as f32, 120.0]], 4.0, BLUE);
-    easy_fill_document(&mut doc, &p, None).unwrap();
+    fill(&mut doc, &p);
     assert_eq!(doc.history.len(), steps + 1, "one stroke is one undo step");
     for (i, &x) in xs.iter().enumerate() {
         let want = if i == 1 || i == 2 { BLUE } else { RED };
@@ -304,13 +335,13 @@ fn keeps_lines_that_are_on_the_same_layer() {
         let before = ink(&doc);
         let mut p = params(&[[100.0, 130.0], [140.0, 130.0]], 6.0, RED);
         p.refer_mode = mode;
-        easy_fill_document(&mut doc, &p, None).unwrap();
+        fill(&mut doc, &p);
         assert_eq!(px(&doc, layer, 120, 150), RED);
         assert!(ink(&doc) >= before, "{} < {before}", ink(&doc));
         assert_eq!(px(&doc, layer, 20, 20)[3], 0);
         // And once more over the paint
         p.color = "#3060e0".into();
-        easy_fill_document(&mut doc, &p, None).unwrap();
+        fill(&mut doc, &p);
         assert_eq!(px(&doc, layer, 120, 150), BLUE);
         assert!(ink(&doc) >= before);
     }
@@ -323,7 +354,7 @@ fn a_gap_in_the_outline_does_not_leak() {
     // 7 px between two points of the ring, minus the round line ends
     draw(&mut doc, "line", &pts[1..], 2.0, BLACK);
     let p = params(&[[100.0, 120.0], [140.0, 120.0]], 6.0, RED);
-    easy_fill_document(&mut doc, &p, None).unwrap();
+    fill(&mut doc, &p);
     assert_eq!(holes(&doc, (120.0, 120.0, 74.0), RED, false), 0);
     assert!(spill(&doc, "flat", (120.0, 120.0, 83.0)) < 20);
 }
@@ -334,12 +365,12 @@ fn background_fills_only_when_the_stroke_really_goes_there() {
     draw(&mut doc, "line", &ring(350.0, 350.0, 40.0), 4.0, BLACK);
     // The brush is wide enough to stick out of the circle on every side
     let p = params(&[[340.0, 350.0], [360.0, 350.0]], 60.0, RED);
-    easy_fill_document(&mut doc, &p, None).unwrap();
+    fill(&mut doc, &p);
     assert_eq!(px(&doc, "flat", 350, 350), RED);
     assert_eq!(spill(&doc, "flat", (350.0, 350.0, 42.0)), 0);
 
     let p = params(&[[250.0, 350.0], [260.0, 350.0]], 6.0, BLUE);
-    easy_fill_document(&mut doc, &p, None).unwrap();
+    fill(&mut doc, &p);
     assert_eq!(px(&doc, "flat", 350, 350), RED);
     for (x, y) in [(0, 0), (699, 699), (699, 0), (300, 350)] {
         assert_eq!(px(&doc, "flat", x, y), BLUE);
@@ -357,7 +388,7 @@ fn crossing_only_a_line_changes_nothing() {
         BLACK,
     );
     let p = params(&[[60.0, 120.0], [180.0, 120.0]], 1.0, RED);
-    assert!(!easy_fill_document(&mut doc, &p, None).unwrap().modified);
+    assert!(!fill(&mut doc, &p).modified);
 }
 
 /// Loose hatching right across a strand: what is behind it is still the same strand.
@@ -386,7 +417,7 @@ fn a_band_of_loose_hatching_does_not_cut_a_strand() {
                 );
             }
             let p = params(&[[100.0, 60.0], [120.0, 60.0]], 5.0, RED);
-            easy_fill_document(&mut doc, &p, None).unwrap();
+            fill(&mut doc, &p);
             for y in (36..204).step_by(3) {
                 for x in (86..134).step_by(3) {
                     if px(&doc, "line", x, y)[3] < 200 {
@@ -424,7 +455,7 @@ fn slanted_hatching_does_not_cut_a_narrow_strand() {
         );
     }
     let p = params(&[[112.0, 60.0], [128.0, 60.0]], 5.0, RED);
-    easy_fill_document(&mut doc, &p, None).unwrap();
+    fill(&mut doc, &p);
     for y in [40, 80, 105, 150, 180, 200] {
         assert_eq!(px(&doc, "flat", 120, y), RED, "{y}");
     }
@@ -450,7 +481,7 @@ fn strands_that_meet_at_both_tips_stay_apart() {
     draw(&mut doc, "line", &side(45.0, 0.0, 1.0), 3.0, BLACK);
     draw(&mut doc, "line", &side(0.0, 0.12, 0.88), 3.0, BLACK);
     let p = params(&[[95.0, 110.0], [95.0, 130.0]], 4.0, RED);
-    easy_fill_document(&mut doc, &p, None).unwrap();
+    fill(&mut doc, &p);
     assert_eq!(px(&doc, "flat", 95, 120), RED);
     assert_eq!(px(&doc, "flat", 145, 120)[3], 0);
     assert_eq!(px(&doc, "flat", 40, 120)[3], 0);
@@ -480,7 +511,7 @@ fn multiply_layer_above_the_lines_has_no_holes() {
     }
     let mut p = params(&[[110.0, 60.0], [130.0, 60.0]], 5.0, RED);
     p.layer_id = Some("top".into());
-    easy_fill_document(&mut doc, &p, None).unwrap();
+    fill(&mut doc, &p);
     for y in (60..180).step_by(2) {
         for x in (75..165).step_by(2) {
             if (x as f32 - 120.0).hypot(y as f32 - 120.0) < 74.0 {
@@ -503,7 +534,7 @@ fn a_strip_of_uneven_width_has_no_holes() {
     draw(&mut doc, "line", &side(60.0, -1.5), 2.0, BLACK);
     draw(&mut doc, "line", &side(72.0, 1.5), 2.0, BLACK);
     let p = params(&[[60.0, 78.0], [90.0, 84.0]], 2.0, RED);
-    easy_fill_document(&mut doc, &p, None).unwrap();
+    fill(&mut doc, &p);
     for x in 20..380 {
         let y = (66.0 + x as f32 * 0.2) as i32;
         assert_eq!(px(&doc, "flat", x, y), RED, "{x}");
@@ -527,7 +558,7 @@ fn slipping_over_the_outline_paints_nothing_outside() {
     );
     // Along the line, 3 px above it
     let p = params(&[[100.0, 53.0], [300.0, 88.0]], 1.5, RED);
-    easy_fill_document(&mut doc, &p, None).unwrap();
+    fill(&mut doc, &p);
     let painted = read(&doc, "flat")
         .chunks_exact(4)
         .filter(|p| p[3] > 0)
@@ -558,14 +589,14 @@ fn details_painted_before_keep_their_color() {
         draw(&mut doc, "line", &cell, 1.2, BLACK);
         if painted {
             let p = params(&[[113.0, 118.0], [113.0, 122.0]], 1.0, BLUE);
-            easy_fill_document(&mut doc, &p, None).unwrap();
+            fill(&mut doc, &p);
             assert_eq!(px(&doc, "flat", 113, 120), BLUE);
             assert_eq!(px(&doc, "flat", 150, 120)[3], 0);
         }
         // Fill around it, then recolor
         for color in [RED, [0x20, 0xb0, 0x50, 255]] {
             let p = params(&[[150.0, 80.0], [160.0, 120.0]], 5.0, color);
-            easy_fill_document(&mut doc, &p, None).unwrap();
+            fill(&mut doc, &p);
             assert_eq!(px(&doc, "flat", 150, 120), color);
             assert_eq!(
                 px(&doc, "flat", 113, 120),
@@ -600,7 +631,7 @@ fn a_speck_in_the_outline_lets_no_background_in() {
         ];
         draw(&mut doc, "line", &inner, 6.0, BLACK);
         let p = params(&[[20.0, 20.0], [280.0, 20.0]], 8.0, RED);
-        easy_fill_document(&mut doc, &p, None).unwrap();
+        fill(&mut doc, &p);
         assert_eq!(px(&doc, "flat", 20, 250), RED);
         assert_eq!(px(&doc, "flat", 150, 150)[3], 0);
         for y in [146, 150, 154] {
@@ -630,7 +661,7 @@ fn a_faded_outline_does_not_leak() {
     let mut doc = make_doc(240, 240);
     draw_faded_frame(&mut doc);
     let p = params(&[[100.0, 100.0], [120.0, 140.0]], 5.0, RED);
-    easy_fill_document(&mut doc, &p, None).unwrap();
+    fill(&mut doc, &p);
     assert_eq!(px(&doc, "flat", 110, 120), RED);
     assert_eq!(px(&doc, "flat", 164, 120), RED);
     for (x, y) in [(178, 120), (210, 120), (20, 20)] {
@@ -654,7 +685,7 @@ fn faint_lines_leave_no_specks() {
         );
     }
     let p = params(&[[110.0, 70.0], [130.0, 70.0]], 5.0, RED);
-    easy_fill_document(&mut doc, &p, None).unwrap();
+    fill(&mut doc, &p);
     assert_eq!(holes(&doc, (120.0, 120.0, 74.0), RED, false), 0);
 }
 
@@ -664,7 +695,7 @@ fn no_band_along_a_slanted_line() {
     let mut doc = make_doc(400, 240);
     draw(&mut doc, "line", &[[0.0, 40.0], [400.0, 215.0]], 1.2, BLACK);
     let p = params(&[[300.0, 40.0], [360.0, 60.0]], 5.0, RED);
-    easy_fill_document(&mut doc, &p, None).unwrap();
+    fill(&mut doc, &p);
     for x in (4..396).step_by(4) {
         let y = 40.0 + x as f32 * 175.0 / 400.0;
         assert_eq!(px(&doc, "flat", x, y as i32 - 3), RED, "{x}");
@@ -682,7 +713,7 @@ fn narrow_strands_next_to_the_stroke_stay_empty() {
         1.0,
         RED,
     );
-    easy_fill_document(&mut doc, &p, None).unwrap();
+    fill(&mut doc, &p);
     for (i, &x) in xs.iter().enumerate() {
         assert_eq!(px(&doc, "flat", x, 120)[3] > 0, i == 1, "strand {i}");
     }
@@ -717,12 +748,85 @@ fn missed_spots_are_closed_and_lineless_shapes_stay_separate() {
         [0x20, 0xb0, 0x50, 255],
     );
     p.refer_mode = FillReferMode::ReferAll;
-    easy_fill_document(&mut doc, &p, None).unwrap();
+    fill(&mut doc, &p);
     for (x, y) in [(150, 100), (151, 100), (160, 130), (170, 120), (60, 120)] {
         assert_eq!(px(&doc, "flat", x, y), [0x20, 0xb0, 0x50, 255], "{x} {y}");
     }
     assert_eq!(px(&doc, "flat", 100, 120), BLUE);
     assert_eq!(px(&doc, "flat", 120, 20)[3], 0);
+}
+
+#[test]
+fn the_preview_shows_what_gets_filled() {
+    let mut doc = make_doc(300, 200);
+    draw(&mut doc, "line", &ring(80.0, 100.0, 60.0), 3.0, BLACK);
+    draw(&mut doc, "line", &ring(220.0, 100.0, 60.0), 3.0, BLACK);
+    let mut cache = EasyFillCache::default();
+    let p = params(&[[70.0, 100.0], [90.0, 100.0]], 4.0, RED);
+    let shown = preview(&doc, &p, &mut cache, (false, 0));
+    assert!(!shown.partial);
+    easy_fill_document(&mut doc, &p, &mut cache, None).unwrap();
+    let r = shown.rect;
+    assert_eq!((r.width, r.height), (shown.width, shown.height));
+    let flat = read(&doc, "flat");
+    for y in 0..200 {
+        for x in 0..300 {
+            let inside = x >= r.x && y >= r.y && x < r.right() && y < r.bottom();
+            let m = if inside {
+                shown.mask[((y - r.y) * r.width as i32 + x - r.x) as usize]
+            } else {
+                0
+            };
+            assert_eq!(m > 0, flat[(y * 300 + x) as usize * 4 + 3] > 0, "{x},{y}");
+        }
+    }
+    // The contour is only on the edge
+    assert_eq!(shown.mask[(60 * r.width + 60) as usize], 254);
+    assert!(shown.mask.contains(&255));
+}
+
+#[test]
+fn the_preview_follows_the_stroke_and_the_drawing() {
+    let mut doc = make_doc(300, 200);
+    draw(&mut doc, "line", &ring(80.0, 100.0, 60.0), 3.0, BLACK);
+    draw(&mut doc, "line", &ring(220.0, 100.0, 60.0), 3.0, BLACK);
+    let mut cache = EasyFillCache::default();
+    let start = params(&[[70.0, 100.0]], 4.0, RED);
+    let first = preview(&doc, &start, &mut cache, (false, 0));
+    // Still the same area: nothing new to send
+    let more = params(&[[70.0, 100.0], [90.0, 100.0]], 4.0, RED);
+    let same = preview(&doc, &more, &mut cache, (false, first.serial));
+    assert_eq!((same.serial, same.mask.len()), (first.serial, 0));
+    // The brush reaches the next one
+    let both = params(&[[70.0, 100.0], [220.0, 100.0]], 4.0, RED);
+    let second = preview(&doc, &both, &mut cache, (false, first.serial));
+    assert!(second.serial != first.serial && second.rect.width > first.rect.width);
+    // A line drawn in between counts right away
+    draw(&mut doc, "line", &[[80.0, 40.0], [80.0, 160.0]], 3.0, BLACK);
+    let halved = preview(&doc, &start, &mut cache, (false, 0));
+    assert!(halved.rect.width < first.rect.width * 2 / 3);
+    // Crossing only a line fills nothing
+    let line = params(&[[80.0, 100.0]], 0.5, RED);
+    assert_eq!(preview(&doc, &line, &mut cache, (false, 0)).serial, 0);
+}
+
+#[test]
+fn a_large_area_is_shown_in_parts() {
+    let mut doc = make_doc(4000, 1200);
+    let mut cache = EasyFillCache::default();
+    let p = params(&[[600.0, 600.0]], 4.0, RED);
+    let near = preview(&doc, &p, &mut cache, (false, 0));
+    assert!(near.partial && near.rect.width < 1000);
+    let all = preview(&doc, &p, &mut cache, (true, near.serial));
+    let all = if all.partial {
+        preview(&doc, &p, &mut cache, (true, all.serial))
+    } else {
+        all
+    };
+    assert!(!all.partial);
+    assert_eq!(all.rect, RectI32::new(0, 0, 4000, 1200));
+    let out = easy_fill_document(&mut doc, &p, &mut cache, None).unwrap();
+    assert_eq!(out.filled_pixels, 4000 * 1200);
 }
 
 /// `cargo test -p ink-engine --lib easy_fill_timing -- --ignored --nocapture`
@@ -745,8 +849,32 @@ fn easy_fill_timing() {
         ("strands", [[1500.0, 2000.0], [1900.0, 2000.0]]),
         ("background", [[500.0, 500.0], [600.0, 500.0]]),
     ] {
+        let p = params(&trail, 12.0, RED);
+        let mut cache = EasyFillCache::default();
+        let mut copy = doc.clone_cow_snapshot_for_tool();
         let t = std::time::Instant::now();
-        let r = easy_fill_document(&mut doc, &params(&trail, 12.0, RED), None).unwrap();
+        let r = easy_fill_document(&mut copy, &p, &mut cache, None).unwrap();
         println!("{name}: {:?}, {} px", t.elapsed(), r.filled_pixels);
+        cache.clear();
+        let (mut grow, mut serial) = (false, 0);
+        loop {
+            let t = std::time::Instant::now();
+            let shown = preview(&doc, &p, &mut cache, (grow, serial));
+            println!(
+                "{name}: preview {:?}, partial: {}",
+                t.elapsed(),
+                shown.partial
+            );
+            (grow, serial) = (shown.partial, shown.serial);
+            if !grow {
+                break;
+            }
+        }
+        let t = std::time::Instant::now();
+        preview(&doc, &p, &mut cache, (false, serial));
+        println!("{name}: preview of the same areas {:?}", t.elapsed());
+        let t = std::time::Instant::now();
+        easy_fill_document(&mut doc, &p, &mut cache, None).unwrap();
+        println!("{name}: release {:?}", t.elapsed());
     }
 }

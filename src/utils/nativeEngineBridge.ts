@@ -4014,33 +4014,89 @@ export async function nativePaintUnfilledDoc(
   });
 }
 
+export interface NativeEasyFillParams {
+  points: [number, number][];
+  brushRadius: number;
+  color: string;
+  tolerance: number;
+  closeGap: number;
+  areaScale: number;
+  detail: number;
+  antiAlias: boolean;
+  opacity: number;
+  referMode: NativeFillReferMode;
+  layerId: string;
+}
+
+const roundEasyFillParams = (params: NativeEasyFillParams): NativeEasyFillParams => ({
+  ...params,
+  tolerance: Math.round(params.tolerance),
+  closeGap: Math.max(0, Math.round(params.closeGap)),
+  areaScale: Math.round(params.areaScale),
+  detail: Math.max(0, Math.round(params.detail)),
+});
+
 export async function nativeEasyFillDoc(
-  params: {
-    points: [number, number][];
-    brushRadius: number;
-    color: string;
-    tolerance: number;
-    closeGap: number;
-    areaScale: number;
-    detail: number;
-    antiAlias: boolean;
-    opacity: number;
-    referMode: NativeFillReferMode;
-    layerId: string;
-  },
+  params: NativeEasyFillParams,
   docId?: string | null
 ): Promise<NativeFillOutcome | null> {
   if (!isTauriDesktopRuntime()) return null;
   return invokeNative<NativeFillOutcome>('native_easy_fill_doc', {
     docId: docId ?? null,
-    params: {
-      ...params,
-      tolerance: Math.round(params.tolerance),
-      closeGap: Math.max(0, Math.round(params.closeGap)),
-      areaScale: Math.round(params.areaScale),
-      detail: Math.max(0, Math.round(params.detail)),
-    },
+    params: roundEasyFillParams(params),
   });
+}
+
+/** The areas an Easy Fill stroke is going to fill. */
+export interface NativeEasyFillPreview {
+  /** Changes with the areas, 0 = nothing gets filled */
+  serial: number;
+  /** The areas go on further than shown: ask again with `grow` */
+  partial: boolean;
+  /** Null when it is the preview passed as `knownSerial` */
+  mask: EasyFillMask | null;
+}
+
+export interface EasyFillMask {
+  /** Place on the canvas in document px */
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  /** Size of `data`: 0 = empty, up to 254 = filled, 255 = contour */
+  cols: number;
+  rows: number;
+  data: Uint8Array;
+}
+
+export function decodeEasyFillPreview(raw: ArrayBuffer | Uint8Array): NativeEasyFillPreview | null {
+  const bytes = raw instanceof ArrayBuffer ? new Uint8Array(raw) : raw;
+  if (bytes.byteLength < 32) return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const [serial, partial, x, y, width, height, cols, rows] = Array.from({ length: 8 }, (_, i) =>
+    view.getInt32(i * 4, true)
+  );
+  if (bytes.byteLength !== 32 + cols * rows) return null;
+  const data = bytes.subarray(32);
+  return {
+    serial: serial >>> 0,
+    partial: partial !== 0,
+    mask: data.length > 0 ? { x, y, width, height, cols, rows, data } : null,
+  };
+}
+
+export async function nativeEasyFillPreview(
+  params: NativeEasyFillParams,
+  options: { grow: boolean; knownSerial: number; contour: number; maxSize: number },
+  docId?: string | null
+): Promise<NativeEasyFillPreview | null> {
+  if (!isTauriDesktopRuntime()) return null;
+  const raw = await invokeNative<ArrayBuffer | Uint8Array>('native_easy_fill_preview', {
+    docId: docId ?? null,
+    params: roundEasyFillParams(params),
+    options,
+  });
+  return raw ? decodeEasyFillPreview(raw) : null;
 }
 
 export async function nativePickColor(params: {

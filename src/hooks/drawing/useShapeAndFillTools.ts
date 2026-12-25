@@ -21,6 +21,14 @@ import {
   isBackgroundLayerId,
   resolveLiquifyTargetLayers,
 } from '../layerManager/layerTreeOps';
+import {
+  FILL_CONTOUR_PX,
+  FILL_PREVIEW_FADE_MS,
+  FILL_PREVIEW_MAX_SIZE,
+  startEasyFillPreview,
+  type EasyFillPreviewSession,
+  type FillAreaPreview,
+} from './easyFillPreview';
 import { documentStore } from '../../utils/documentStore';
 import { LASSO_MIN_SPACING_PX } from '../../utils/selectionUtils';
 import { computeShapeGeometry, resolveShapeFillColor } from '../../utils/shapeEngine';
@@ -30,6 +38,8 @@ import {
   dispatchEyedropperLoupe,
   nativeClearToolPreview,
   nativeEasyFillDoc,
+  nativeEasyFillPreview,
+  type NativeEasyFillParams,
   nativeEncloseFillDoc,
   nativeFloodFillDoc,
   nativeLassoFillDoc,
@@ -223,6 +233,26 @@ function resolveDragFillMode(tool: ToolType, fillSettings: FillSettings): DragFi
 const resolveFillBrushSize = (fillSettings: FillSettings): number =>
   Math.max(2, Math.min(300, fillSettings.brushSize ?? 24));
 
+function easyFillParams(
+  points: [number, number][],
+  layerId: string,
+  { fillSettings, primaryColor, isTransparentColor }: ReturnType<typeof useToolStore.getState>
+): NativeEasyFillParams {
+  return {
+    points,
+    brushRadius: resolveFillBrushSize(fillSettings) / 2,
+    color: isTransparentColor ? '#00000000' : primaryColor,
+    tolerance: fillSettings.tolerance ?? 32,
+    closeGap: fillSettings.smartCloseGap ?? 10,
+    areaScale: fillSettings.smartAreaScale ?? 1,
+    detail: fillSettings.easyFillDetail ?? 8,
+    antiAlias: fillSettings.antiAlias ?? true,
+    opacity: Math.max(0, Math.min(1, fillSettings.opacity ?? 1)),
+    referMode: mapFillReferMode(fillSettings.smartReferMode ?? 'refer-reference'),
+    layerId,
+  };
+}
+
 export interface LassoFillPreview {
   points: Point2D[];
   color: string;
@@ -245,6 +275,7 @@ export interface UseShapeAndFillToolsParams {
   isLayerEffectivelyVisible: (layer: LayerItem) => boolean;
   getEffectiveOpacity: (layer: LayerItem) => number;
   getCanvasCoords: (e: React.PointerEvent<HTMLElement> | PointerEvent) => { x: number; y: number };
+  zoomRef?: React.RefObject<number>;
   setActiveLayerId: (id: string) => void;
   upsertTextLayer: (textData: TextLayerData, editingLayerId?: string | null) => LayerItem;
   createFrameFolder: (
@@ -275,6 +306,7 @@ export interface UseShapeAndFillToolsResult {
   frameDragPreview: FrameDragPreview | null;
   shapeDragPreview: ShapeDragPreview | null;
   lassoFillPreview: LassoFillPreview | null;
+  fillAreaPreview: FillAreaPreview | null;
   openLayerForEditing: (layer: LayerItem) => boolean;
   isPipetteSamplingRef: React.MutableRefObject<boolean>;
   handleSampleColor: (
@@ -357,6 +389,7 @@ export function useShapeAndFillTools({
   flushPendingHistoryTasks,
   isLayerEffectivelyVisible,
   getCanvasCoords,
+  zoomRef,
   setActiveLayerId,
   upsertTextLayer,
   createFrameFolder,
@@ -371,6 +404,7 @@ export function useShapeAndFillTools({
   const [frameDragPreview, setFrameDragPreview] = useState<FrameDragPreview | null>(null);
   const [shapeDragPreview, setShapeDragPreview] = useState<ShapeDragPreview | null>(null);
   const [lassoFillPreview, setLassoFillPreview] = useState<LassoFillPreview | null>(null);
+  const [fillAreaPreview, setFillAreaPreview] = useState<FillAreaPreview | null>(null);
 
   const textSessionRef = useRef<TextPlacementSession | null>(null);
   textSessionRef.current = textSession;
@@ -393,6 +427,7 @@ export function useShapeAndFillTools({
   const lassoFillPointsRef = useRef<Array<{ x: number; y: number }>>([]);
   const lassoFillLayerOpacityRef = useRef(1);
   const activeSmartFillModeRef = useRef<DragFillMode | null>(null);
+  const easyFillSessionRef = useRef<EasyFillPreviewSession | null>(null);
   const frameStartRef = useRef<{ x: number; y: number } | null>(null);
   // Unconstrained pointer position of the frame drag, so Shift can toggle without a pointer move
   const frameRawEndRef = useRef<{ x: number; y: number } | null>(null);
@@ -492,12 +527,83 @@ export function useShapeAndFillTools({
     };
   }, [isShapeDragging, pushLiveShapePreview]);
 
+  /** Starts showing what the stroke in `lassoFillPointsRef` fills, in place of the last one. */
+  const beginFillAreaPreview = useCallback(
+    (layer: LayerItem) => {
+      easyFillSessionRef.current?.stop();
+      setFillAreaPreview(null);
+      const docId = documentStore.getActiveDocumentId();
+      const ts = useToolStore.getState();
+      const look = {
+        color: ts.primaryColor,
+        opacity: lassoPreviewOpacity(ts.fillSettings.opacity, layer.opacity, ts.isTransparentColor),
+        isErase: ts.isTransparentColor,
+      };
+      const contour = FILL_CONTOUR_PX / Math.max(0.02, zoomRef?.current ?? 1);
+      let points: [number, number][] = [];
+      const session = startEasyFillPreview(
+        (options) => {
+          // Empty once the brush is lifted
+          const latest = lassoFillPointsRef.current;
+          if (latest.length > 0) points = latest.map((p) => [p.x, p.y]);
+          return nativeEasyFillPreview(
+            easyFillParams(points, layer.id, useToolStore.getState()),
+            { ...options, contour, maxSize: FILL_PREVIEW_MAX_SIZE },
+            docId
+          );
+        },
+        (area) =>
+          setFillAreaPreview((last) =>
+            area ? { ...look, ...area, phase: last?.phase ?? 'drag' } : null
+          )
+      );
+      easyFillSessionRef.current = session;
+      session.update();
+    },
+    [zoomRef]
+  );
+
+  const cancelFillAreaPreview = useCallback(() => {
+    easyFillSessionRef.current?.stop();
+    easyFillSessionRef.current = null;
+    setFillAreaPreview(null);
+  }, []);
+
+  /** Keeps the areas on screen until `fill` has painted them, so nothing blinks in between. */
+  const settleFillAreaPreview = useCallback((fill: Promise<{ modified: boolean } | null>) => {
+    const session = easyFillSessionRef.current;
+    if (!session) return;
+    session.finish();
+    setFillAreaPreview((area) => area && { ...area, phase: 'filling' });
+    // A new stroke has its own session and preview
+    const end = (update: (area: FillAreaPreview | null) => FillAreaPreview | null) => {
+      if (easyFillSessionRef.current === session) setFillAreaPreview(update);
+    };
+    void fill
+      .then(
+        (res) => res?.modified ?? false,
+        () => false
+      )
+      .then((modified) => {
+        session.stop();
+        if (!modified) {
+          end(() => null);
+          return;
+        }
+        end((area) => area && { ...area, phase: 'done' });
+        setTimeout(() => end(() => null), FILL_PREVIEW_FADE_MS);
+      });
+  }, []);
+
+  useEffect(() => () => easyFillSessionRef.current?.stop(), []);
+
   useEffect(() => {
     const cancelLassoFill = () => {
       if (lassoFillPointsRef.current.length > 0 || activeSmartFillModeRef.current !== null) {
         lassoFillPointsRef.current = [];
         activeSmartFillModeRef.current = null;
         setLassoFillPreview(null);
+        cancelFillAreaPreview();
       }
     };
     const cancelFrameDrag = () => {
@@ -1169,6 +1275,7 @@ export function useShapeAndFillTools({
               ? resolveFillBrushSize(fillSettings)
               : undefined,
           });
+          if (dragMode === 'easy-fill') beginFillAreaPreview(activeLayer);
           return true;
         }
 
@@ -1417,6 +1524,7 @@ export function useShapeAndFillTools({
               mode: dragMode,
               brushSize: isBrush ? resolveFillBrushSize(ts.fillSettings) : undefined,
             });
+            if (dragMode === 'easy-fill') easyFillSessionRef.current?.update();
           });
         }
         return true;
@@ -1585,6 +1693,7 @@ export function useShapeAndFillTools({
         activeSmartFillModeRef.current = null;
         setLassoFillPreview(null);
         if (isCancel) {
+          cancelFillAreaPreview();
           return true;
         }
         if (!isBrush && pts.length < 3) {
@@ -1598,6 +1707,7 @@ export function useShapeAndFillTools({
           activeLayer.locked ||
           !isLayerEffectivelyVisible(activeLayer)
         ) {
+          cancelFillAreaPreview();
           return true;
         }
 
@@ -1607,26 +1717,14 @@ export function useShapeAndFillTools({
         const fillColor = isEraseMode ? '#00000000' : primaryColor;
         const fillOpacity = Math.max(0, Math.min(1, fillSettings.opacity ?? 1));
         const targetLayerId = activeLayerId;
-        if (!guardCollabEdit(targetLayerId)) return true;
+        if (!guardCollabEdit(targetLayerId)) {
+          cancelFillAreaPreview();
+          return true;
+        }
 
         const opPromise =
           activeMethod === 'easy-fill'
-            ? nativeEasyFillDoc(
-                {
-                  points: pts,
-                  brushRadius: resolveFillBrushSize(fillSettings) / 2,
-                  color: fillColor,
-                  tolerance: fillSettings.tolerance ?? 32,
-                  closeGap: fillSettings.smartCloseGap ?? 10,
-                  areaScale: fillSettings.smartAreaScale ?? 1,
-                  detail: fillSettings.easyFillDetail ?? 8,
-                  antiAlias: fillSettings.antiAlias ?? true,
-                  opacity: fillOpacity,
-                  referMode: mapFillReferMode(fillSettings.smartReferMode ?? 'refer-reference'),
-                  layerId: targetLayerId,
-                },
-                docId
-              )
+            ? nativeEasyFillDoc(easyFillParams(pts, targetLayerId, useToolStore.getState()), docId)
             : activeMethod === 'enclose-and-fill'
             ? nativeEncloseFillDoc(
                 {
@@ -1669,6 +1767,8 @@ export function useShapeAndFillTools({
                   },
                   docId
                 );
+
+        if (activeMethod === 'easy-fill') settleFillAreaPreview(opPromise);
 
         void opPromise
           .then((res) => {
@@ -1889,6 +1989,7 @@ export function useShapeAndFillTools({
     frameDragPreview,
     shapeDragPreview,
     lassoFillPreview,
+    fillAreaPreview,
     openLayerForEditing,
     isPipetteSamplingRef,
     handleSampleColor,

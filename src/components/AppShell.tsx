@@ -30,6 +30,7 @@ import {
   FrameDragPreview,
   LassoFillPreview,
 } from '../hooks/drawing/useShapeAndFillTools';
+import type { FillAreaPreview } from '../hooks/drawing/easyFillPreview';
 import { extractPersistableTextStyle } from '../utils/textSettings';
 import type { GradientMeshMarqueeRect } from '../hooks/drawing/useGradientTool';
 import type { FrameEditOverlay } from '../utils/frameEditGeometry';
@@ -209,6 +210,7 @@ interface CanvasAreaContainerProps {
   shapeDragPreview?: ShapeDragPreview | null;
   quickShapePreview?: QuickShapePreviewState | null;
   lassoFillPreview?: LassoFillPreview | null;
+  fillAreaPreview?: FillAreaPreview | null;
   gradientDragPreview?: GradientDragPreview | null;
   gradientMesh?: GradientMeshState | null;
   gradientMeshMarqueeRect?: GradientMeshMarqueeRect | null;
@@ -421,6 +423,7 @@ const CanvasAreaContainer: React.FC<CanvasAreaContainerProps> = React.memo((prop
       shapeDragPreview={props.shapeDragPreview}
       quickShapePreview={props.quickShapePreview}
       lassoFillPreview={props.lassoFillPreview}
+      fillAreaPreview={props.fillAreaPreview}
       gradientDragPreview={props.gradientDragPreview}
       gradientMesh={props.gradientMesh}
       gradientMeshMarqueeRect={props.gradientMeshMarqueeRect}
