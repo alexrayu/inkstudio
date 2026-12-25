@@ -837,6 +837,15 @@ async fn project_set_layout(
 }
 
 #[tauri::command]
+async fn project_set_page_numbers(
+    app: tauri::AppHandle,
+    path: String,
+    numbers: project::PageNumbers,
+) -> Result<project::ProjectSnapshot, String> {
+    run_project_op(&app, &path, move |p| project::set_page_numbers(p, numbers)).await
+}
+
+#[tauri::command]
 async fn project_set_settings(
     app: tauri::AppHandle,
     path: String,
@@ -909,6 +918,7 @@ async fn project_export(
     ids: Vec<String>,
     target: String,
     options: project_export::ExportOptions,
+    stamps: Vec<project_export::NumberStamp>,
 ) -> Result<Option<String>, String> {
     if !has_allowed_extension(Path::new(&target), &[options.extension()]) {
         return Err("The file name does not match the export format".to_string());
@@ -917,7 +927,7 @@ async fn project_export(
     native_engine::wait_for_init().await;
     let events = app.clone();
     run_project_op(&app, &path, move |p| {
-        project_export::run(p, &ids, &target, &options, |done, total| {
+        project_export::run(p, &ids, &target, &options, &stamps, |done, total| {
             let _ = events.emit(
                 project_export::PROGRESS_EVENT,
                 project_export::ExportProgress { done, total },
@@ -3772,6 +3782,7 @@ pub fn run() {
             project_create,
             project_open,
             project_set_layout,
+            project_set_page_numbers,
             project_set_settings,
             project_combine_pages,
             project_split_spread,

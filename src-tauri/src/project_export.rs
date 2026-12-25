@@ -3,11 +3,15 @@
 //! Pages are read, rendered and written one at a time. A failed or canceled export leaves
 //! nothing behind, and an existing file is replaced only when the new one is complete.
 
-use crate::project::{export_pages, is_regular_file, ExportPage, ExportPages, PrintGuides, Side, MM_PER_INCH};
+use crate::project::{
+    export_pages, is_regular_file, ExportPage, ExportPages, NumberEdge, PrintGuides, Side,
+    MM_PER_INCH,
+};
 use crate::{file_open::normalize_display_path, native_engine, wic_codec};
 use flate2::{write::ZlibEncoder, Compression};
 use ink_engine::{
-    io::parse_ink_document, tiles::RectI32, CanvasDimensions, Document, FlattenOptions,
+    io::parse_ink_document, tiles::RectI32, CanvasColorMode, CanvasDimensions, Document,
+    FlattenOptions,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -82,6 +86,33 @@ pub struct ExportProgress {
     pub total: usize,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StampAlign {
+    Left,
+    Center,
+    Right,
+}
+
+/// The page number of one page, drawn by the app window, which has the fonts.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NumberStamp {
+    /// Page id.
+    pub id: String,
+    /// PNG file with transparency.
+    pub png: Vec<u8>,
+    /// Resolution the image was drawn for.
+    pub dpi: u32,
+    /// The half of a spread the number belongs to.
+    #[serde(default)]
+    pub half: Option<Side>,
+    pub align: StampAlign,
+    pub edge: NumberEdge,
+    pub margin_x_mm: f64,
+    pub margin_y_mm: f64,
+}
+
 /// A rendered page: opaque RGBA8 pixels.
 struct PageImage {
     width: u32,
@@ -104,6 +135,7 @@ pub fn run(
     ids: &[String],
     target: &Path,
     options: &ExportOptions,
+    stamps: &[NumberStamp],
     progress: impl FnMut(usize, usize),
 ) -> Result<Option<String>, String> {
     let _running = match RUNNING.try_lock() {
@@ -117,7 +149,7 @@ pub fn run(
     let render = |doc: Document, region: RectI32| {
         native_engine::render_snapshot_flattened(Arc::new(doc), page_options(region))
     };
-    let written = export(project_path, ids, target, options, &CANCELED, render, progress)?;
+    let written = export(project_path, ids, target, options, stamps, &CANCELED, render, progress)?;
     Ok(written.map(|p| normalize_display_path(&p)))
 }
 
@@ -134,11 +166,13 @@ fn page_options(region: RectI32) -> FlattenOptions {
     FlattenOptions { region: Some(region), fill_white_background: true, ..Default::default() }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn export(
     project_path: &Path,
     ids: &[String],
     target: &Path,
     options: &ExportOptions,
+    stamps: &[NumberStamp],
     canceled: &AtomicBool,
     render: impl Fn(Document, RectI32) -> Result<(u32, u32, Vec<u8>), String>,
     mut progress: impl FnMut(usize, usize),
@@ -171,10 +205,14 @@ fn export(
                 return Err("The page is animated and cannot be exported".to_string());
             }
             let dims = doc.dimensions;
+            let hard_edges = doc.color_mode == CanvasColorMode::Monochrome;
             let area = crop_rect(&dims, page.spread, guides.as_ref(), options.crop)?;
-            let (width, height, rgba) = render(doc, area)?;
+            let (width, height, mut rgba) = render(doc, area)?;
             if (width, height) != (area.width, area.height) {
                 return Err("The page was rendered at the wrong size".to_string());
+            }
+            for stamp in stamps.iter().filter(|s| s.id == page.id) {
+                draw_stamp(&mut rgba, &area, stamp, &dims, guides.as_ref(), hard_edges)?;
             }
             let boxes = guides.as_ref().map(|g| PrintBoxes::new(&dims, page.spread, g, &area));
             output.add_page(
@@ -232,6 +270,86 @@ fn crop_rect(
         return Err("The crop area is empty".to_string());
     }
     Ok(rect)
+}
+
+/// Draws a page number at its distance from the trim edge, or from the paper edge without guides.
+/// `placeNumber` in src/utils/pageNumbers.ts does the same for the overlay.
+fn draw_stamp(
+    rgba: &mut [u8],
+    area: &RectI32,
+    stamp: &NumberStamp,
+    dims: &CanvasDimensions,
+    guides: Option<&PrintGuides>,
+    hard_edges: bool,
+) -> Result<(), String> {
+    let (sw, sh, pixels) = wic_codec::decode_image_rgba8(&stamp.png)?;
+    if sw == 0 || sh == 0 || stamp.dpi == 0 || pixels.len() != sw as usize * sh as usize * 4 {
+        return Err("The page number image is invalid".to_string());
+    }
+    // A page can have another resolution than the project.
+    let scale = dims.dpi.max(1) as f64 / stamp.dpi as f64;
+    let size = |v: u32| (v as f64 * scale).round().max(1.0);
+    let (w, h) = (size(sw), size(sh));
+    let px = |mm: f64| mm * dims.dpi as f64 / MM_PER_INCH;
+    let width = if stamp.half.is_some() { dims.width / 2 } else { dims.width };
+    let page = CanvasDimensions { width, ..*dims };
+    let mut sheet =
+        guides.map_or(RectI32::new(0, 0, width, dims.height), |g| trim_rect(&page, false, g));
+    if stamp.half == Some(Side::Right) {
+        sheet.x += (dims.width - width) as i32;
+    }
+    let (left, top) = (sheet.x as f64, sheet.y as f64);
+    let (right, bottom) = (left + sheet.width as f64, top + sheet.height as f64);
+    let x = match stamp.align {
+        StampAlign::Left => left + px(stamp.margin_x_mm),
+        StampAlign::Center => (left + right - w) / 2.0,
+        StampAlign::Right => right - px(stamp.margin_x_mm) - w,
+    };
+    let y = match stamp.edge {
+        NumberEdge::Top => top + px(stamp.margin_y_mm),
+        NumberEdge::Bottom => bottom - px(stamp.margin_y_mm) - h,
+    };
+    let (x, y) = (x.round() as i32, y.round() as i32);
+
+    // Source pixels covered by one target pixel
+    let span = |at: i32, target: f64, source: u32| {
+        let step = source as f64 / target;
+        let from = ((at as f64 * step) as u32).min(source - 1);
+        let to = (((at + 1) as f64 * step).round() as u32).clamp(from + 1, source);
+        from..to
+    };
+    let visible = RectI32::new(x, y, w as u32, h as u32).intersect(*area);
+    for page_y in visible.y..visible.y + visible.height as i32 {
+        let rows = span(page_y - y, h, sh);
+        for page_x in visible.x..visible.x + visible.width as i32 {
+            let (mut sum, mut alpha, mut count) = ([0u32; 3], 0u32, 0u32);
+            for sy in rows.clone() {
+                for sx in span(page_x - x, w, sw) {
+                    let p = &pixels[(sy as usize * sw as usize + sx as usize) * 4..][..4];
+                    for (total, value) in sum.iter_mut().zip(p) {
+                        *total += *value as u32 * p[3] as u32;
+                    }
+                    alpha += p[3] as u32;
+                    count += 1;
+                }
+            }
+            if alpha == 0 {
+                continue;
+            }
+            let mut color = sum.map(|c| (c + alpha / 2) / alpha);
+            let mut cover = (alpha + count / 2) / count;
+            // Monochrome pages stay free of gray edge pixels.
+            if hard_edges {
+                color = color.map(|c| if c >= 128 { 255 } else { 0 });
+                cover = if cover >= 128 { 255 } else { 0 };
+            }
+            let at = (page_y - area.y) as usize * area.width as usize + (page_x - area.x) as usize;
+            for (under, over) in rgba[at * 4..][..3].iter_mut().zip(color) {
+                *under = ((over * cover + *under as u32 * (255 - cover) + 127) / 255) as u8;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Bleed and trim area inside the exported area, in its pixels.
@@ -645,7 +763,7 @@ mod tests {
         target: &Path,
         options: &ExportOptions,
     ) -> Result<Option<PathBuf>, String> {
-        export(project, ids, target, options, &AtomicBool::new(false), paint, |_, _| {})
+        export(project, ids, target, options, &[], &AtomicBool::new(false), paint, |_, _| {})
     }
 
     fn project(count: usize) -> (TempDir, PathBuf, ProjectSnapshot) {
@@ -719,7 +837,7 @@ mod tests {
         let target = tmp.0.join("Out.png");
         let png = options(Container::Images, ImageType::Png, Crop::Trim);
         let steps = Mutex::new(Vec::new());
-        let written = export(&path, &chosen, &target, &png, &AtomicBool::new(false), paint, |d, t| {
+        let written = export(&path, &chosen, &target, &png, &[], &AtomicBool::new(false), paint, |d, t| {
             steps.lock().unwrap().push((d, t))
         });
         let dir = written.unwrap().unwrap();
@@ -811,6 +929,122 @@ mod tests {
         }
     }
 
+    /// A page number image: a solid black box.
+    fn stamp(id: &str, dpi: u32, align: StampAlign, edge: NumberEdge) -> NumberStamp {
+        let pixels = [0, 0, 0, 255].repeat(20 * 10);
+        let png = wic_codec::encode_image_rgba8(20, 10, &pixels, "png", 1.0).unwrap();
+        NumberStamp { id: id.to_string(), png, dpi, half: None, align, edge, margin_x_mm: 25.4, margin_y_mm: 12.7 }
+    }
+
+    /// Bounds (left, top, right, bottom) of the black pixels.
+    fn black_box(width: u32, rgba: &[u8]) -> Option<(u32, u32, u32, u32)> {
+        let black = rgba.chunks_exact(4).enumerate().filter(|(_, p)| p[..3] == [0, 0, 0]);
+        black.map(|(i, _)| (i as u32 % width, i as u32 / width)).fold(None, |b, (x, y)| {
+            let (l, t, r, d) = b.unwrap_or((x, y, x, y));
+            Some((l.min(x), t.min(y), r.max(x), d.max(y)))
+        })
+    }
+
+    #[test]
+    fn places_page_numbers_from_the_trim_or_paper_edge() {
+        let guides = PrintGuides {
+            trim_width_mm: 50.8,
+            trim_height_mm: 76.2,
+            bleed_mm: 0.0,
+            inner_width_mm: 10.0,
+            inner_height_mm: 10.0,
+        };
+        // Trim size 200 x 300 px, 50 px inside the paper
+        let dims = CanvasDimensions { width: 300, height: 400, dpi: 100 };
+        let draw = |stamp: &NumberStamp, area: RectI32, guides| {
+            let mut rgba = vec![255; area.width as usize * area.height as usize * 4];
+            draw_stamp(&mut rgba, &area, stamp, &dims, guides, false).unwrap();
+            black_box(area.width, &rgba)
+        };
+        use {NumberEdge::*, StampAlign::*};
+        let paper = RectI32::new(0, 0, 300, 400);
+        let trimmed = RectI32::new(50, 50, 200, 300);
+        let guides = Some(&guides);
+        assert_eq!(draw(&stamp("a", 100, Left, Top), paper, guides), Some((150, 100, 169, 109)));
+        assert_eq!(draw(&stamp("a", 100, Right, Bottom), paper, guides), Some((130, 290, 149, 299)));
+        assert_eq!(draw(&stamp("a", 100, Center, Bottom), paper, guides), Some((140, 290, 159, 299)));
+        assert_eq!(draw(&stamp("a", 100, Left, Top), paper, None), Some((100, 50, 119, 59)));
+        // The crop moves the image, not the number on the page.
+        assert_eq!(draw(&stamp("a", 100, Left, Top), trimmed, guides), Some((100, 50, 119, 59)));
+        // Partly and fully outside the exported area
+        assert_eq!(draw(&stamp("a", 100, Left, Top), RectI32::new(160, 105, 50, 50), guides), Some((0, 0, 9, 4)));
+        assert_eq!(draw(&stamp("a", 100, Left, Top), RectI32::new(0, 0, 50, 50), guides), None);
+        // On the halves of a spread, each with its own trim edge
+        let spread = CanvasDimensions { width: 600, ..dims };
+        let half = |half, align| {
+            let stamp = NumberStamp { half: Some(half), ..stamp("a", 100, align, Top) };
+            let mut rgba = vec![255; 600 * 400 * 4];
+            let area = RectI32::new(0, 0, 600, 400);
+            draw_stamp(&mut rgba, &area, &stamp, &spread, guides, false).unwrap();
+            black_box(600, &rgba)
+        };
+        assert_eq!(half(Side::Left, Left), Some((150, 100, 169, 109)));
+        assert_eq!(half(Side::Right, Left), Some((450, 100, 469, 109)));
+        assert_eq!(half(Side::Right, Center), Some((440, 100, 459, 109)));
+        // Drawn for another resolution: same size on paper
+        assert_eq!(draw(&stamp("a", 200, Left, Top), paper, guides), Some((150, 100, 159, 104)));
+        assert_eq!(draw(&stamp("a", 50, Left, Top), paper, guides), Some((150, 100, 189, 119)));
+    }
+
+    #[test]
+    fn blends_page_number_edges_except_on_monochrome_pages() {
+        let dims = CanvasDimensions { width: 2, height: 1, dpi: 100 };
+        let area = RectI32::new(0, 0, 2, 1);
+        let png = wic_codec::encode_image_rgba8(2, 1, &[0, 0, 0, 64, 0, 0, 0, 191], "png", 1.0).unwrap();
+        let stamp = NumberStamp {
+            png,
+            margin_x_mm: 0.0,
+            margin_y_mm: 0.0,
+            ..stamp("a", 100, StampAlign::Left, NumberEdge::Top)
+        };
+        let draw = |hard_edges| {
+            let mut rgba = vec![255; 8];
+            draw_stamp(&mut rgba, &area, &stamp, &dims, None, hard_edges).unwrap();
+            rgba
+        };
+        assert_eq!(draw(false), [191, 191, 191, 255, 64, 64, 64, 255]);
+        assert_eq!(draw(true), [255, 255, 255, 255, 0, 0, 0, 255]);
+        let broken = NumberStamp { png: b"nope".to_vec(), ..stamp.clone() };
+        assert!(draw_stamp(&mut [255; 8], &area, &broken, &dims, None, false).is_err());
+    }
+
+    #[test]
+    fn exports_each_page_with_its_own_number() {
+        let (tmp, path, snap) = project(3);
+        let ids = ids(&snap);
+        let parsed: NumberStamp = serde_json::from_str(
+            r#"{"id":"x","png":[1,2],"dpi":600,"align":"center","edge":"bottom",
+                "marginXMm":8,"marginYMm":7.5}"#,
+        )
+        .unwrap();
+        assert_eq!((parsed.png.len(), parsed.align), (2, StampAlign::Center));
+
+        // Page 1 shows no number.
+        let stamps = [
+            stamp(&ids[2], 72, StampAlign::Left, NumberEdge::Top),
+            stamp(&ids[1], 72, StampAlign::Right, NumberEdge::Bottom),
+        ];
+        let png = options(Container::Images, ImageType::Png, Crop::Trim);
+        let never = AtomicBool::new(false);
+        let target = tmp.0.join("Out.png");
+        let dir = export(&path, &ids, &target, &png, &stamps, &never, paint, |_, _| {});
+        let dir = dir.unwrap().unwrap();
+        let found = |name: &str| {
+            let bytes = std::fs::read(dir.join(name)).unwrap();
+            let (w, _, rgba) = wic_codec::decode_image_rgba8(&bytes).unwrap();
+            black_box(w, &rgba)
+        };
+        // Trim size 340 x 510 px, 72 px from the side and 36 px from top or bottom
+        assert_eq!(found("Out_001.png"), None);
+        assert_eq!(found("Out_002.png"), Some((248, 464, 267, 473)));
+        assert_eq!(found("Out_003.png"), Some((72, 36, 91, 45)));
+    }
+
     #[test]
     fn refuses_animated_pages() {
         let (tmp, path, snap) = project(2);
@@ -856,7 +1090,7 @@ mod tests {
             // Canceled after the given number of pages, the last one included
             for stop in [1, 3] {
                 let canceled = AtomicBool::new(false);
-                let result = export(&path, &ids(&snap), &target, &png, &canceled, paint, |done, _| {
+                let result = export(&path, &ids(&snap), &target, &png, &[], &canceled, paint, |done, _| {
                     canceled.store(done == stop, Ordering::Release)
                 });
                 assert_eq!(result, Ok(None));
@@ -868,7 +1102,7 @@ mod tests {
                 if pages.get() == 2 { Err("no memory".to_string()) } else { paint(doc, area) }
             };
             let never = AtomicBool::new(false);
-            let result = export(&path, &ids(&snap), &target, &png, &never, fail_second, |_, _| {});
+            let result = export(&path, &ids(&snap), &target, &png, &[], &never, fail_second, |_, _| {});
             assert_eq!(result.unwrap_err(), "Page 2: no memory");
             assert_eq!(names(&tmp.0), before);
         }
@@ -881,7 +1115,7 @@ mod tests {
         std::fs::write(&target, "old").unwrap();
         let pdf = options(Container::Pdf, ImageType::Png, Crop::Paper);
         let fail = |_, _| Err("lost".to_string());
-        assert!(export(&path, &ids(&snap), &target, &pdf, &AtomicBool::new(false), fail, |_, _| {})
+        assert!(export(&path, &ids(&snap), &target, &pdf, &[], &AtomicBool::new(false), fail, |_, _| {})
             .is_err());
         assert_eq!(std::fs::read(&target).unwrap(), b"old");
         assert_eq!(names(&tmp.0), ["Manga", "Out.pdf"]);
@@ -928,7 +1162,7 @@ mod tests {
         let (tmp, path, snap) = project(1);
         let png = options(Container::Images, ImageType::Png, Crop::Trim);
         let never = AtomicBool::new(false);
-        let dir = export(&path, &ids(&snap), &tmp.0.join("Out.png"), &png, &never, render, |_, _| {});
+        let dir = export(&path, &ids(&snap), &tmp.0.join("Out.png"), &png, &[], &never, render, |_, _| {});
         let bytes = std::fs::read(dir.unwrap().unwrap().join("Out_001.png")).unwrap();
         let (w, h, rgba) = wic_codec::decode_image_rgba8(&bytes).unwrap();
         assert_eq!((w, h), (340, 510));

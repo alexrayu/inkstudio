@@ -167,6 +167,7 @@ export interface UiStoreState {
   isNewCanvasModalOpen: boolean;
   isNewProjectModalOpen: boolean;
   isExportPagesModalOpen: boolean;
+  isPageNumbersModalOpen: boolean;
   isProjectSettingsModalOpen: boolean;
   isCanvasTextureModalOpen: boolean;
   isClipStudioImportOpen: boolean;
@@ -249,6 +250,7 @@ const createInitialUiState = (): UiStoreState => {
     isNewCanvasModalOpen: false,
     isNewProjectModalOpen: false,
     isExportPagesModalOpen: false,
+    isPageNumbersModalOpen: false,
     isProjectSettingsModalOpen: false,
     isCanvasTextureModalOpen: false,
     isClipStudioImportOpen: false,
@@ -538,6 +540,10 @@ export const uiStoreActions = {
 
   setExportPagesModalOpen(open: boolean): void {
     useUiStore.setState({ isExportPagesModalOpen: open });
+  },
+
+  setPageNumbersModalOpen(open: boolean): void {
+    useUiStore.setState({ isPageNumbersModalOpen: open });
   },
 
   setProjectSettingsModalOpen(open: boolean): void {
@@ -833,6 +839,7 @@ export function selectIsAnyModalOpen(
     state.isNewCanvasModalOpen ||
     state.isNewProjectModalOpen ||
     state.isExportPagesModalOpen ||
+    state.isPageNumbersModalOpen ||
     state.isProjectSettingsModalOpen ||
     state.isCanvasTextureModalOpen ||
     state.isClipStudioImportOpen ||
