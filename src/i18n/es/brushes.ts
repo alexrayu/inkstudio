@@ -960,7 +960,6 @@ export const ES_BRUSHES: TranslationDictionary = {
   'Sub Tool Shortcut': 'Atajo de subherramienta',
   'Sub Tool options for {name} (move group, shortcut, export)':
     'Opciones de subherramienta para {name} (mover de grupo, atajo, exportar)',
-  '+ Group': '+ Grupo',
   '+ Add Sub Tools': '+ Añadir subherramientas',
   '+ Create New Group': '+ Crear grupo nuevo',
   'New Group': 'Grupo nuevo',
