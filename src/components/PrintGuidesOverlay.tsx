@@ -28,14 +28,13 @@ export const PrintGuidesOverlay: React.FC<PrintGuidesOverlayProps> = React.memo(
   ({ dimensions, livePan, liveZoom, liveRotation, liveFlipX, liveFlipY, navigation }) => {
     const guides = useProjectStore((s) => (s.showPrintGuides ? s.project?.page.guides : null));
     const project = useProjectStore((s) => s.project);
-    const isProjectPage = useDocumentStore(
-      (s) =>
-        findPageIndexOfDocument(
-          project,
-          s.documents.find((d) => d.id === s.activeDocumentId)
-        ) >= 0
+    const pageIndex = useDocumentStore((s) =>
+      findPageIndexOfDocument(
+        project,
+        s.documents.find((d) => d.id === s.activeDocumentId)
+      )
     );
-    const visible = Boolean(guides) && isProjectPage;
+    const visible = Boolean(guides) && pageIndex >= 0;
     const groupRef = useRef<SVGGElement>(null);
     const dimsRef = useRef(dimensions);
     dimsRef.current = dimensions;
@@ -79,12 +78,14 @@ export const PrintGuidesOverlay: React.FC<PrintGuidesOverlayProps> = React.memo(
 
     if (!visible || !guides) return null;
 
-    const rect = (widthMm: number, heightMm: number) => {
+    // A spread has the guides of both of its pages.
+    const centers = project?.pages[pageIndex]?.spread ? [0.25, 0.75] : [0.5];
+    const rect = (center: number, widthMm: number, heightMm: number) => {
       const dpi = dimensions.dpi ?? 300;
       const width = mmToPixels(widthMm, dpi);
       const height = mmToPixels(heightMm, dpi);
       return {
-        x: (dimensions.width - width) / 2,
+        x: dimensions.width * center - width / 2,
         y: (dimensions.height - height) / 2,
         width,
         height,
@@ -99,15 +100,29 @@ export const PrintGuidesOverlay: React.FC<PrintGuidesOverlayProps> = React.memo(
         className="pointer-events-none absolute inset-0 z-[24] w-full h-full overflow-hidden select-none"
       >
         <g ref={groupRef} fill="none" strokeWidth={1}>
-          {guides.bleedMm > 0 && (
-            <rect
-              {...rect(guides.trimWidthMm + 2 * guides.bleedMm, guides.trimHeightMm + 2 * guides.bleedMm)}
-              stroke="rgba(226, 72, 72, 0.9)"
-              strokeDasharray="6 4"
-            />
-          )}
-          <rect {...rect(guides.trimWidthMm, guides.trimHeightMm)} stroke="rgba(56, 132, 255, 0.95)" />
-          <rect {...rect(guides.innerWidthMm, guides.innerHeightMm)} stroke="rgba(38, 166, 118, 0.95)" />
+          {centers.map((center) => (
+            <React.Fragment key={center}>
+              {guides.bleedMm > 0 && (
+                <rect
+                  {...rect(
+                    center,
+                    guides.trimWidthMm + 2 * guides.bleedMm,
+                    guides.trimHeightMm + 2 * guides.bleedMm
+                  )}
+                  stroke="rgba(226, 72, 72, 0.9)"
+                  strokeDasharray="6 4"
+                />
+              )}
+              <rect
+                {...rect(center, guides.trimWidthMm, guides.trimHeightMm)}
+                stroke="rgba(56, 132, 255, 0.95)"
+              />
+              <rect
+                {...rect(center, guides.innerWidthMm, guides.innerHeightMm)}
+                stroke="rgba(38, 166, 118, 0.95)"
+              />
+            </React.Fragment>
+          ))}
         </g>
       </svg>
     );

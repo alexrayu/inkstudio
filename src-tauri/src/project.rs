@@ -5,10 +5,13 @@
 //! stays the only source of truth. Reordering never renames page files. Removed pages move to
 //! `removed/`.
 
-use crate::{file_open::normalize_display_path, save_dialog::write_file_atomic};
+use crate::{file_open::normalize_display_path, page_canvas, save_dialog::write_file_atomic};
 use ink_engine::{
     document::Point2D,
-    io::{copy_ink_as_new_document, read_ink_preview_from_file, write_ink_document_to_file},
+    io::{
+        copy_ink_as_new_document, parse_ink_document, read_ink_preview_from_file,
+        write_ink_document_to_file,
+    },
     CanvasColorMode, CanvasDimensions, ComicFrame, Document, LayerNode, LayerNodeMeta, LayerType,
     TileFormat,
 };
@@ -25,6 +28,8 @@ const REMOVED_DIR: &str = "removed";
 const MAX_PROJECT_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_PAGES: usize = 500;
 const MAX_PAGE_DIM: u32 = 32_768;
+/// Same limit as `MAX_CANVAS_DIM` in src/utils/canvasResizeCrop.ts.
+const MAX_SPREAD_WIDTH: u32 = 20_000;
 const MM_PER_INCH: f64 = 25.4;
 const DEFAULT_FRAME_MARGIN_MM: f64 = 15.0;
 
@@ -80,6 +85,9 @@ struct PageEntry {
     id: String,
     /// Path relative to the project folder: `pages/<name>.ink`.
     file: String,
+    /// Two pages on one canvas.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    spread: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -98,6 +106,8 @@ pub struct ProjectPageSnapshot {
     pub id: String,
     pub path: String,
     pub missing: bool,
+    /// Two pages on one canvas.
+    pub spread: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -250,6 +260,7 @@ fn snapshot(project_path: &Path, project: ProjectFile) -> Result<ProjectSnapshot
                 let path = dir.join(&p.file);
                 ProjectPageSnapshot {
                     id: p.id,
+                    spread: p.spread,
                     missing: !is_regular_file(&path),
                     path: normalize_display_path(&path),
                 }
@@ -343,16 +354,13 @@ fn blank_page(id: &str, spec: &PageSpec) -> Document {
     if spec.frame_folder {
         let folder_id = format!("frame-folder-{id}");
         let px = |mm: f64| (mm * spec.dpi as f64 / MM_PER_INCH) as f32;
-        let (x, y, w, h) = spec.frame_rect();
         let mut meta = LayerNodeMeta::new_raster(&folder_id, "Frame 1");
         meta.layer_type = LayerType::FrameFolder;
         // Same border and gutters as `createRectFrame` in src/utils/frameEngine.ts.
         meta.comic_frames = Some(vec![ComicFrame {
             id: format!("frame-{id}"),
             layer_id: folder_id.clone(),
-            polygon: [(x, y), (x + w, y), (x + w, y + h), (x, y + h)]
-                .map(|(x, y)| Point2D { x, y })
-                .to_vec(),
+            polygon: rect_polygon(spec.frame_rect(), 0.0).to_vec(),
             border_width: px(0.5).round().max(2.0),
             gutter_vertical: px(3.0),
             gutter_horizontal: px(5.0),
@@ -385,7 +393,7 @@ fn write_blank_pages(
             let path = pages_dir.join(&name);
             new_files.0.push(path.clone());
             write_ink_document_to_file(&blank_page(&id, spec), &path, 1, None)?;
-            Ok(PageEntry { id, file: format!("{PAGES_DIR}/{name}") })
+            Ok(PageEntry { id, file: format!("{PAGES_DIR}/{name}"), spread: false })
         })
         .collect()
 }
@@ -504,7 +512,7 @@ pub fn duplicate_pages(project_path: &Path, ids: &[String]) -> Result<ProjectSna
                 let id = random_id()?;
                 copy_ink_as_new_document(&source, &target, &format!("tl-{id}"))
                     .map_err(|e| format!("Failed to copy \"{}\": {e}", page.file))?;
-                Some(PageEntry { id, file: format!("{PAGES_DIR}/{name}") })
+                Some(PageEntry { id, file: format!("{PAGES_DIR}/{name}"), spread: page.spread })
             } else {
                 None
             };
@@ -521,7 +529,7 @@ pub fn duplicate_pages(project_path: &Path, ids: &[String]) -> Result<ProjectSna
 
 /// Takes pages out of the project and moves their files to `removed/`.
 pub fn remove_pages(project_path: &Path, ids: &[String]) -> Result<ProjectSnapshot, String> {
-    let removed_dir = project_subdir(project_path, REMOVED_DIR)?;
+    project_subdir(project_path, REMOVED_DIR)?;
     let mut removed = Vec::new();
     let snap = modify(project_path, |project| {
         let (gone, kept): (Vec<_>, Vec<_>) =
@@ -533,9 +541,16 @@ pub fn remove_pages(project_path: &Path, ids: &[String]) -> Result<ProjectSnapsh
         removed = gone;
         Ok(())
     })?;
-    // The project file is already updated: a file that cannot be moved stays in `pages/`, unlisted.
+    retire_files(project_path, &removed)?;
+    Ok(snap)
+}
+
+/// Takes files out of the project that no page uses any more. The project file is already updated:
+/// a file that cannot be moved stays in `pages/`, unlisted.
+fn retire_files(project_path: &Path, pages: &[PageEntry]) -> Result<(), String> {
+    let removed_dir = project_subdir(project_path, REMOVED_DIR)?;
     let dir = project_dir(project_path)?;
-    for page in &removed {
+    for page in pages {
         let source = dir.join(&page.file);
         if !is_regular_file(&source) {
             continue;
@@ -546,6 +561,196 @@ pub fn remove_pages(project_path: &Path, ids: &[String]) -> Result<ProjectSnapsh
             eprintln!("[Project] Failed to move {} to removed: {e}", source.display());
         }
     }
+    Ok(())
+}
+
+fn read_page(project_path: &Path, page: &PageEntry) -> Result<Document, String> {
+    let bytes = std::fs::read(project_dir(project_path)?.join(&page.file))
+        .map_err(|e| format!("Failed to read \"{}\": {e}", page.file))?;
+    parse_ink_document(&bytes, &page.id, &page.id, 1)
+        .map_err(|e| format!("Failed to read \"{}\": {e}", page.file))
+}
+
+/// Writes a changed page as a new file, so the old one stays as it is until the project uses the
+/// new one.
+fn write_page(
+    pages_dir: &Path,
+    names: &mut PageNames,
+    new_files: &mut NewFiles,
+    doc: &Document,
+    id: String,
+    spread: bool,
+) -> Result<PageEntry, String> {
+    let name = names.take();
+    let path = pages_dir.join(&name);
+    new_files.0.push(path.clone());
+    write_ink_document_to_file(doc, &path, 1, None)?;
+    Ok(PageEntry { id, file: format!("{PAGES_DIR}/{name}"), spread })
+}
+
+fn rect_polygon((x, y, w, h): (f64, f64, f64, f64), offset: f64) -> [Point2D; 4] {
+    [(x, y), (x + w, y), (x + w, y + h), (x, y + h)].map(|(x, y)| Point2D { x: x + offset, y })
+}
+
+/// Fits a page to changed settings: the canvas gets the new paper size with the art in the middle,
+/// and frames that still are the inner frame follow it. False if there is nothing to change.
+fn refit_page(doc: &mut Document, spread: bool, old: &PageSpec, new: &PageSpec) -> Result<bool, String> {
+    let sides = if spread { 2 } else { 1 };
+    // The user gave this page another size on purpose.
+    if (doc.dimensions.width, doc.dimensions.height) != (old.width * sides, old.height) {
+        return Ok(false);
+    }
+    let mut frames = Vec::new();
+    for (l, layer) in doc.layers.iter().enumerate() {
+        for (f, frame) in layer.meta.comic_frames.iter().flatten().enumerate() {
+            for side in 0..sides {
+                let before = rect_polygon(old.frame_rect(), (side * old.width) as f64);
+                let is_inner_frame = frame.polygon.len() == 4
+                    && frame.polygon.iter().zip(&before).all(|(a, b)| {
+                        (a.x - b.x).abs() < 0.5 && (a.y - b.y).abs() < 0.5
+                    });
+                if is_inner_frame {
+                    frames.push((l, f, side));
+                }
+            }
+        }
+    }
+    let is_resized = (old.width, old.height) != (new.width, new.height);
+    let is_reframed = !frames.is_empty() && old.frame_rect() != new.frame_rect();
+    if !is_resized && !is_reframed {
+        return Ok(false);
+    }
+    if is_resized {
+        page_canvas::resize_centered(doc, new.width * sides, new.height)?;
+    }
+    for (l, f, side) in frames {
+        if let Some(frames) = &mut doc.layers[l].meta.comic_frames {
+            frames[f].polygon = rect_polygon(new.frame_rect(), (side * new.width) as f64).to_vec();
+        }
+    }
+    Ok(true)
+}
+
+/// Changes paper size, print guides and layout of the project, and fits the existing pages to
+/// them. The files from before move to `removed/`.
+pub fn set_settings(
+    project_path: &Path,
+    layout: PageLayout,
+    page: PageSpec,
+) -> Result<ProjectSnapshot, String> {
+    page.validate()?;
+    let pages_dir = pages_dir(project_path)?;
+    let mut new_files = NewFiles(Vec::new());
+    let mut replaced = Vec::new();
+    let snap = modify(project_path, |project| {
+        let old = project.page.clone();
+        if (page.dpi, page.color_mode) != (old.dpi, old.color_mode) {
+            return Err("Resolution and color mode of a project cannot be changed".to_string());
+        }
+        if project.pages.iter().any(|p| p.spread) {
+            check_spread_width(&page)?;
+        }
+        if (page.width, page.height) != (old.width, old.height) || page.guides != old.guides {
+            let mut names = PageNames::new(&pages_dir, Some(project));
+            for entry in &mut project.pages {
+                if !is_regular_file(&project_dir(project_path)?.join(&entry.file)) {
+                    continue;
+                }
+                let mut doc = read_page(project_path, entry)?;
+                if refit_page(&mut doc, entry.spread, &old, &page)? {
+                    let id = entry.id.clone();
+                    let next =
+                        write_page(&pages_dir, &mut names, &mut new_files, &doc, id, entry.spread)?;
+                    replaced.push(std::mem::replace(entry, next));
+                }
+            }
+        }
+        project.layout = layout;
+        project.page = page;
+        Ok(())
+    })?;
+    new_files.keep();
+    if !replaced.is_empty() {
+        retire_files(project_path, &replaced)?;
+    }
+    Ok(snap)
+}
+
+fn check_spread_width(page: &PageSpec) -> Result<(), String> {
+    if page.width.saturating_mul(2) > MAX_SPREAD_WIDTH {
+        return Err(format!("A spread of these pages would be wider than {MAX_SPREAD_WIDTH} px"));
+    }
+    Ok(())
+}
+
+/// Joins a page and the one after it into a single canvas.
+pub fn combine_pages(project_path: &Path, first: &str) -> Result<ProjectSnapshot, String> {
+    let pages_dir = pages_dir(project_path)?;
+    let mut new_files = NewFiles(Vec::new());
+    let mut replaced = Vec::new();
+    let snap = modify(project_path, |project| {
+        let at = project
+            .pages
+            .iter()
+            .position(|p| p.id == first)
+            .filter(|&at| at + 1 < project.pages.len())
+            .ok_or_else(|| "The page has no page after it".to_string())?;
+        if project.pages[at].spread || project.pages[at + 1].spread {
+            return Err("A spread cannot be combined with another page".to_string());
+        }
+        check_spread_width(&project.page)?;
+        let number = 1 + project.pages[..at].iter().map(|p| if p.spread { 2 } else { 1 }).sum::<usize>();
+        let read = |i: usize| {
+            Ok::<_, String>((
+                read_page(project_path, &project.pages[at + i])?,
+                format!("Page {}", number + i),
+            ))
+        };
+        // In a book bound on the right the earlier page is the right one.
+        let (left, right) =
+            if project.layout.binding == Side::Left { (read(0)?, read(1)?) } else { (read(1)?, read(0)?) };
+        let size = left.0.dimensions;
+        if (size.width, size.height) != (project.page.width, project.page.height) {
+            return Err("Both pages need the page size of the project".to_string());
+        }
+        let id = random_id()?;
+        let doc = page_canvas::combine(&id, left, right, &project.page.background_color)?;
+        let mut names = PageNames::new(&pages_dir, Some(project));
+        let spread = write_page(&pages_dir, &mut names, &mut new_files, &doc, id, true)?;
+        replaced = project.pages.splice(at..at + 2, [spread]).collect();
+        Ok(())
+    })?;
+    new_files.keep();
+    retire_files(project_path, &replaced)?;
+    Ok(snap)
+}
+
+/// Cuts a spread into its two pages.
+pub fn split_spread(project_path: &Path, id: &str) -> Result<ProjectSnapshot, String> {
+    let pages_dir = pages_dir(project_path)?;
+    let mut new_files = NewFiles(Vec::new());
+    let mut replaced = Vec::new();
+    let snap = modify(project_path, |project| {
+        let at = project
+            .pages
+            .iter()
+            .position(|p| p.id == id && p.spread)
+            .ok_or_else(|| "The page is not a spread".to_string())?;
+        check_page_total(project.pages.len() + 1)?;
+        let mut names = PageNames::new(&pages_dir, Some(project));
+        let is_first_left = project.layout.binding == Side::Left;
+        let mut halves = Vec::new();
+        for is_left in [is_first_left, !is_first_left] {
+            let mut doc = read_page(project_path, &project.pages[at])?;
+            page_canvas::cut_page(&mut doc, is_left)?;
+            let id = random_id()?;
+            halves.push(write_page(&pages_dir, &mut names, &mut new_files, &doc, id, false)?);
+        }
+        replaced = project.pages.splice(at..=at, halves).collect();
+        Ok(())
+    })?;
+    new_files.keep();
+    retire_files(project_path, &replaced)?;
     Ok(snap)
 }
 
@@ -589,7 +794,6 @@ pub fn page_previews(project_path: &Path, ids: &[String]) -> Result<Vec<PagePrev
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ink_engine::io::parse_ink_document;
 
     struct TempDir(PathBuf);
 
@@ -860,5 +1064,219 @@ mod tests {
         std::fs::rename(&pages, tmp.0.join("elsewhere")).unwrap();
         std::os::unix::fs::symlink(tmp.0.join("elsewhere"), &pages).unwrap();
         assert!(pages_dir(&path).is_err());
+    }
+
+    fn load_page(page: &ProjectPageSnapshot) -> Document {
+        parse_ink_document(&std::fs::read(&page.path).unwrap(), "d", "d", 1).unwrap()
+    }
+
+    fn picture(doc: &Document) -> (u32, u32, Vec<u8>) {
+        let (w, h, png) = doc.render_flattened_png(4096, true, None).unwrap();
+        let (_, _, rgba) = ink_engine::io::decode_png_rgba8(&png).unwrap();
+        (w, h, rgba)
+    }
+
+    /// Fills a rectangle on the drawing layer of a page and saves it.
+    fn draw(page: &ProjectPageSnapshot, rect: (i32, i32, u32, u32), color: [u8; 4]) {
+        let mut doc = load_page(page);
+        let layer = doc
+            .layers
+            .iter_mut()
+            .find(|l| l.meta.layer_type == LayerType::Raster && !Document::is_background_layer_id(&l.meta.id))
+            .unwrap();
+        let rect = ink_engine::tiles::RectI32::new(rect.0, rect.1, rect.2, rect.3);
+        let px = color.repeat((rect.width * rect.height) as usize);
+        layer.grid.write_rgba8_rect(&px, rect, 128, None).unwrap();
+        write_ink_document_to_file(&doc, Path::new(&page.path), 1, None).unwrap();
+    }
+
+    fn assert_halves(spread: &Document, left: &Document, right: &Document) {
+        let ((w, h, all), (lw, _, l), (_, _, r)) = (picture(spread), picture(left), picture(right));
+        assert_eq!(w, lw * 2);
+        let row = (lw * 4) as usize;
+        for y in 0..h as usize {
+            let line = &all[y * row * 2..(y + 1) * row * 2];
+            assert!(line[..row] == l[y * row..(y + 1) * row], "left page differs in row {y}");
+            assert!(line[row..] == r[y * row..(y + 1) * row], "right page differs in row {y}");
+        }
+    }
+
+    #[test]
+    fn combines_two_pages_and_splits_them_again() {
+        let tmp = TempDir::new();
+        let (path, snap) = make(&tmp, 4);
+        draw(&snap.pages[1], (80, 100, 200, 90), [0, 0, 0, 255]);
+        draw(&snap.pages[2], (100, 300, 150, 120), [255, 0, 0, 255]);
+        let (second, third) = (load_page(&snap.pages[1]), load_page(&snap.pages[2]));
+
+        let combined = combine_pages(&path, &snap.pages[1].id).unwrap();
+        assert_eq!(combined.pages.iter().map(|p| p.spread).collect::<Vec<_>>(), [false, true, false]);
+        let spread = load_page(&combined.pages[1]);
+        assert_eq!((spread.dimensions.width, spread.dimensions.height), (800, 600));
+        // Bound on the right: the earlier page is on the right.
+        assert_halves(&spread, &third, &second);
+        let backgrounds = |d: &Document| {
+            d.layers.iter().filter(|l| Document::is_background_layer_id(&l.meta.id)).count()
+        };
+        assert_eq!(backgrounds(&spread), 1);
+        assert_eq!(std::fs::read_dir(tmp.0.join("Manga/removed")).unwrap().count(), 2);
+        assert!(combine_pages(&path, &combined.pages[0].id).is_err());
+
+        let split = split_spread(&path, &combined.pages[1].id).unwrap();
+        assert_eq!(split.pages.len(), 4);
+        for (page, before) in [(&split.pages[1], &second), (&split.pages[2], &third)] {
+            let after = load_page(page);
+            assert!(picture(&after) == picture(before));
+            let names = |d: &Document| d.layers.iter().map(|l| l.meta.name.clone()).collect::<Vec<_>>();
+            assert_eq!(names(&after), names(before));
+        }
+        assert!(split_spread(&path, &split.pages[1].id).is_err());
+    }
+
+    #[test]
+    fn combines_copies_of_a_page_with_the_same_layer_ids() {
+        let tmp = TempDir::new();
+        let (path, snap) = make(&tmp, 1);
+        draw(&snap.pages[0], (90, 100, 60, 60), [0, 0, 0, 255]);
+        let page = load_page(&snap.pages[0]);
+        let snap = duplicate_pages(&path, &ids(&snap)).unwrap();
+        let spread = load_page(&combine_pages(&path, &snap.pages[0].id).unwrap().pages[0]);
+        assert_halves(&spread, &page, &page);
+        let unique: HashSet<_> = spread.layers.iter().map(|l| &l.meta.id).collect();
+        assert_eq!(unique.len(), spread.layers.len());
+        for l in &spread.layers {
+            assert!(l.meta.parent_id.as_ref().is_none_or(|p| unique.contains(p)));
+            assert!(l.meta.comic_frames.iter().flatten().all(|f| f.layer_id == l.meta.id));
+        }
+    }
+
+    #[test]
+    fn a_frame_over_the_fold_does_not_cover_the_other_page() {
+        let tmp = TempDir::new();
+        let (path, snap) = make(&tmp, 2);
+        let mut doc = load_page(&snap.pages[0]);
+        // Page 1 is on the right, and its frame bleeds over both sides.
+        let frame = &mut doc.layers[0].meta.comic_frames.as_mut().unwrap()[0];
+        frame.polygon = rect_polygon((-30.0, 50.0, 460.0, 400.0), 0.0).to_vec();
+        frame.fill_color = Some("#00ff00".to_string());
+        write_ink_document_to_file(&doc, Path::new(&snap.pages[0].path), 1, None).unwrap();
+        draw(&snap.pages[1], (340, 100, 60, 100), [0, 0, 255, 255]);
+        let (first, second) = (load_page(&snap.pages[0]), load_page(&snap.pages[1]));
+
+        let combined = combine_pages(&path, &snap.pages[0].id).unwrap();
+        assert_halves(&load_page(&combined.pages[0]), &second, &first);
+        let split = split_spread(&path, &combined.pages[0].id).unwrap();
+        assert!(picture(&load_page(&split.pages[0])) == picture(&first));
+        assert!(picture(&load_page(&split.pages[1])) == picture(&second));
+    }
+
+    #[test]
+    fn pages_with_different_paper_keep_it() {
+        let tmp = TempDir::new();
+        let (path, snap) = make(&tmp, 2);
+        let blue = PageSpec { background_color: "#3060c0".to_string(), ..spec() };
+        write_ink_document_to_file(&blank_page("blue", &blue), Path::new(&snap.pages[1].path), 1, None).unwrap();
+        let (first, second) = (load_page(&snap.pages[0]), load_page(&snap.pages[1]));
+        let combined = combine_pages(&path, &snap.pages[0].id).unwrap();
+        assert_halves(&load_page(&combined.pages[0]), &second, &first);
+    }
+
+    #[test]
+    fn text_and_strokes_move_with_their_page() {
+        let mut doc = blank_page("p", &spec());
+        doc.layers[1].meta.text_data = Some(serde_json::json!({ "x": 10, "y": 20.5, "text": "a" }));
+        doc.layers[1].meta.vector_strokes = Some(serde_json::json!([{
+            "layerId": "l", "knots": [{ "x": 1, "y": 2, "handleIn": { "x": 0, "y": 1 }, "handleOut": null }],
+            "bounds": { "minX": 1, "minY": 2, "maxX": 3, "maxY": 4 }
+        }]));
+        assert_eq!(page_canvas::resize_centered(&mut doc, 500, 580).unwrap(), (50, -10));
+        let meta = &doc.layers[1].meta;
+        assert_eq!(meta.text_data, Some(serde_json::json!({ "x": 60.0, "y": 10.5, "text": "a" })));
+        assert_eq!(
+            meta.vector_strokes,
+            Some(serde_json::json!([{
+                "layerId": "l",
+                "knots": [{ "x": 51.0, "y": -8.0, "handleIn": { "x": 50.0, "y": -9.0 }, "handleOut": null }],
+                "bounds": { "minX": 51.0, "minY": -8.0, "maxX": 53.0, "maxY": -6.0 }
+            }]))
+        );
+    }
+
+    #[test]
+    fn new_paper_size_and_margins_reach_existing_pages() {
+        let tmp = TempDir::new();
+        let (path, snap) = make(&tmp, 4);
+        draw(&snap.pages[0], (100, 100, 50, 50), [0, 0, 0, 255]);
+        let snap = combine_pages(&path, &snap.pages[1].id).unwrap();
+        // A page that the user has given another size
+        let own_size = blank_page("own", &PageSpec { width: 300, ..spec() });
+        write_ink_document_to_file(&own_size, Path::new(&snap.pages[2].path), 1, None).unwrap();
+
+        let mut next = PageSpec { width: 500, height: 700, ..spec() };
+        next.guides.as_mut().unwrap().inner_width_mm = 90.0;
+        let layout = PageLayout { binding: Side::Left, ..LAYOUT };
+        let after = set_settings(&path, layout, next.clone()).unwrap();
+        assert_eq!((after.page.clone(), after.layout), (next.clone(), layout));
+        assert_eq!(ids(&after), ids(&snap));
+        assert_eq!(after.pages[2].path, snap.pages[2].path);
+
+        let page = load_page(&after.pages[0]);
+        assert_eq!((page.dimensions.width, page.dimensions.height), (500, 700));
+        let same = |a: &[Point2D], b: [Point2D; 4]| {
+            a.iter().zip(&b).all(|(a, b)| (a.x - b.x).abs() < 1e-6 && (a.y - b.y).abs() < 1e-6)
+        };
+        let frame = |l: &LayerNode| l.meta.comic_frames.as_ref().unwrap()[0].polygon.clone();
+        assert!(same(&frame(&page.layers[0]), rect_polygon(next.frame_rect(), 0.0)));
+        let drawing = &page.layers[1].grid;
+        assert_eq!(drawing.get_pixel_rgba8(150, 150, None), [0, 0, 0, 255]);
+        assert_eq!(drawing.get_pixel_rgba8(149, 150, None)[3], 0);
+        assert_eq!(page.layers[2].grid.get_pixel_rgba8(499, 699, None), [255; 4]);
+
+        let spread = load_page(&after.pages[1]);
+        assert_eq!((spread.dimensions.width, spread.dimensions.height), (1000, 700));
+        let frames: Vec<_> = spread
+            .layers
+            .iter()
+            .filter(|l| l.meta.layer_type == LayerType::FrameFolder)
+            .map(frame)
+            .collect();
+        assert!(same(&frames[0], rect_polygon(next.frame_rect(), 0.0)));
+        assert!(same(&frames[1], rect_polygon(next.frame_rect(), 500.0)));
+
+        // Only the layout: no page is written again.
+        let same_files = set_settings(&path, LAYOUT, next.clone()).unwrap();
+        assert_eq!(same_files.pages[0].path, after.pages[0].path);
+        assert!(set_settings(&path, LAYOUT, PageSpec { dpi: 300, ..next }).is_err());
+    }
+
+    #[test]
+    fn a_damaged_page_stops_a_change_without_leaving_files() {
+        let tmp = TempDir::new();
+        let (path, snap) = make(&tmp, 2);
+        std::fs::write(&snap.pages[1].path, b"damaged").unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(set_settings(&path, LAYOUT, PageSpec { width: 500, ..spec() }).is_err());
+        assert!(combine_pages(&path, &snap.pages[0].id).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(std::fs::read_dir(tmp.0.join("Manga/pages")).unwrap().count(), 2);
+    }
+
+    /// Full-size manga pages with a drawing. Run with `--ignored --nocapture` to see the timing.
+    #[test]
+    #[ignore]
+    fn times_full_size_spreads() {
+        let tmp = TempDir::new();
+        let page = PageSpec { width: 6071, height: 8598, dpi: 600, ..spec() };
+        let (path, snap) = create(&tmp.0.join("Big.inkproj"), LAYOUT, page.clone(), 2).unwrap();
+        draw(&snap.pages[0], (500, 500, 5000, 7000), [0, 0, 0, 255]);
+        let start = std::time::Instant::now();
+        let snap = combine_pages(&path, &snap.pages[0].id).unwrap();
+        println!("combine: {:?}", start.elapsed());
+        let start = std::time::Instant::now();
+        set_settings(&path, LAYOUT, PageSpec { width: 6200, ..page }).unwrap();
+        println!("resize: {:?}", start.elapsed());
+        let start = std::time::Instant::now();
+        split_spread(&path, &snap.pages[0].id).unwrap();
+        println!("split: {:?}", start.elapsed());
     }
 }

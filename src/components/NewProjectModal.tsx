@@ -4,7 +4,7 @@ import { isImeComposing, useI18n } from '../i18n';
 import { projectManager } from '../services/projectManager';
 import { uiStoreActions } from '../stores';
 import type { CanvasColorMode } from '../types/editor';
-import type { PageSide, PrintGuides } from '../types/project';
+import type { ComicProject, PageSide, PrintGuides } from '../types/project';
 import { MAX_CANVAS_DIM } from '../utils/canvasResizeCrop';
 import { saveFileWithDialog } from '../utils/fileSaveDialog';
 import {
@@ -22,6 +22,8 @@ import {
 } from '../utils/projectPresets';
 
 export interface NewProjectModalProps {
+  /** Changes the settings of this project instead of making a new one. */
+  project?: ComicProject;
   onClose: () => void;
 }
 
@@ -62,19 +64,37 @@ function draftsOf(preset: ProjectPreset, pageCount: string): Drafts {
   };
 }
 
-export const NewProjectModal: React.FC<NewProjectModalProps> = ({ onClose }) => {
+/** The settings of an open project in the form of a preset. */
+function settingsOf({ page, layout }: ComicProject): ProjectPreset {
+  const mm = (px: number) => (px / page.dpi) * 25.4;
+  return {
+    id: 'project',
+    name: '',
+    paperWidthMm: mm(page.width),
+    paperHeightMm: mm(page.height),
+    dpi: page.dpi,
+    colorMode: page.colorMode,
+    toneFrequency: page.toneFrequency,
+    guides: page.guides,
+    frameFolder: page.frameFolder,
+    layout,
+  };
+}
+
+export const NewProjectModal: React.FC<NewProjectModalProps> = ({ project, onClose }) => {
   const { t, tc, td } = useI18n();
   const titleId = useId();
   const fieldId = useId();
 
-  const [presetId, setPresetId] = useState(PROJECT_PRESETS[0].id);
-  const [name, setName] = useState(() => t('Untitled'));
-  const [drafts, setDrafts] = useState(() => draftsOf(PROJECT_PRESETS[0], String(DEFAULT_PAGE_COUNT)));
-  const [dpi, setDpi] = useState(PROJECT_PRESETS[0].dpi);
-  const [colorMode, setColorMode] = useState(PROJECT_PRESETS[0].colorMode);
-  const [layout, setLayout] = useState(PROJECT_PRESETS[0].layout);
-  const [hasGuides, setHasGuides] = useState(true);
-  const [frameFolder, setFrameFolder] = useState(true);
+  const [initial] = useState(() => (project ? settingsOf(project) : PROJECT_PRESETS[0]));
+  const [presetId, setPresetId] = useState(initial.id);
+  const [name, setName] = useState(() => project?.title ?? t('Untitled'));
+  const [drafts, setDrafts] = useState(() => draftsOf(initial, String(DEFAULT_PAGE_COUNT)));
+  const [dpi, setDpi] = useState(initial.dpi);
+  const [colorMode, setColorMode] = useState(initial.colorMode);
+  const [layout, setLayout] = useState(initial.layout);
+  const [hasGuides, setHasGuides] = useState(initial.guides !== null);
+  const [frameFolder, setFrameFolder] = useState(initial.frameFolder ?? true);
   const [isCreating, setIsCreating] = useState(false);
   const [userPresets, setUserPresets] = useState(loadUserProjectPresets);
   /** Name typed for a new preset, or null while none is being saved. */
@@ -85,8 +105,11 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({ onClose }) => 
   const applyPreset = (preset: ProjectPreset) => {
     setPresetId(preset.id);
     setDrafts((prev) => draftsOf(preset, prev.pageCount));
-    setDpi(preset.dpi);
-    setColorMode(preset.colorMode);
+    // The art of an open project has its resolution and color mode already.
+    if (!project) {
+      setDpi(preset.dpi);
+      setColorMode(preset.colorMode);
+    }
     setLayout(preset.layout);
     setHasGuides(preset.guides !== null);
     setFrameFolder(preset.frameFolder ?? preset.guides !== null);
@@ -99,17 +122,28 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({ onClose }) => 
 
   // Values used for creation, all derived from the text fields
   const num = (key: NumberKey) => Number(drafts[key].trim().replace(',', '.') || NaN);
+  // The fields show rounded sizes. One that still shows the size of the open project keeps it exactly.
+  const guideMm = (key: keyof PrintGuides) => {
+    const current = project?.page.guides?.[key];
+    return current !== undefined && drafts[key] === formatMm(current) ? current : num(key);
+  };
   const guides: PrintGuides = {
-    trimWidthMm: num('trimWidthMm'),
-    trimHeightMm: num('trimHeightMm'),
-    bleedMm: num('bleedMm'),
-    innerWidthMm: num('innerWidthMm'),
-    innerHeightMm: num('innerHeightMm'),
+    trimWidthMm: guideMm('trimWidthMm'),
+    trimHeightMm: guideMm('trimHeightMm'),
+    bleedMm: guideMm('bleedMm'),
+    innerWidthMm: guideMm('innerWidthMm'),
+    innerHeightMm: guideMm('innerHeightMm'),
   };
   // The preset keeps its exact size: the fields show it rounded.
-  const preset = [...PROJECT_PRESETS, ...userPresets].find((p) => p.id === presetId);
-  const width = mmToWholePixels(preset?.paperWidthMm ?? num('paperWidth'), dpi);
-  const height = mmToWholePixels(preset?.paperHeightMm ?? num('paperHeight'), dpi);
+  const preset = [initial, ...PROJECT_PRESETS, ...userPresets].find((p) => p.id === presetId);
+  const width =
+    project && drafts.paperWidth === formatMm(initial.paperWidthMm)
+      ? project.page.width
+      : mmToWholePixels(preset?.paperWidthMm ?? num('paperWidth'), dpi);
+  const height =
+    project && drafts.paperHeight === formatMm(initial.paperHeightMm)
+      ? project.page.height
+      : mmToWholePixels(preset?.paperHeightMm ?? num('paperHeight'), dpi);
   const pageCount = num('pageCount');
   const tone = num('tone');
 
@@ -209,9 +243,48 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({ onClose }) => 
     uiStoreActions.showToast(t('Imported "{name}"', { name: added.preset.name }));
   };
 
+  const handleApply = async (open: ComicProject) => {
+    const { page } = open;
+    const nextGuides = hasGuides ? guides : null;
+    const isCropped = width < page.width || height < page.height;
+    const isRefitted =
+      width !== page.width ||
+      height !== page.height ||
+      (nextGuides === null) !== (page.guides === null) ||
+      Object.entries(nextGuides ?? {}).some(([key, mm]) => mm !== page.guides?.[key as keyof PrintGuides]);
+    if (isRefitted) {
+      const confirmed = await uiStoreActions.confirmDialog({
+        variant: isCropped ? 'danger' : 'confirm',
+        title: t('Change Project Settings'),
+        message: isCropped
+          ? t('The paper gets smaller. Everything outside of it is cut off on every page.')
+          : t('Fit all pages to the new settings?'),
+        detail: t(
+          'The art stays in the middle of the page and keeps its size. Open pages are saved and opened again without their undo history. The old files move to the "removed" folder of the project.'
+        ),
+        confirmLabel: t('Apply'),
+      });
+      if (!confirmed) return false;
+    }
+    return projectManager.setSettings(layout, {
+      ...page,
+      width,
+      height,
+      toneFrequency: tone,
+      frameFolder,
+      guides: nextGuides,
+    });
+  };
+
   const handleCreate = async () => {
     if (problem || isCreating) return;
     setIsCreating(true);
+    if (project) {
+      if (await handleApply(project)) onClose();
+      // The key that closed the dialog must not reach this window as well.
+      else window.setTimeout(() => setIsCreating(false));
+      return;
+    }
     const created = await projectManager.create({
       name: name.trim(),
       layout,
@@ -359,7 +432,7 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({ onClose }) => 
           <div className="flex items-center gap-2">
             <BookOpen className="w-3.5 h-3.5 text-ui-accent" />
             <h2 id={titleId} className="text-xs font-medium">
-              {t('New Comic Project')}
+              {project ? t('Project Settings') : t('New Comic Project')}
             </h2>
           </div>
           <button
@@ -472,23 +545,25 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({ onClose }) => 
 
           {/* Settings */}
           <div className="flex-1 p-4 overflow-y-auto space-y-4 min-h-0">
-            <section className="flex gap-2">
-              <div className="flex-[3] min-w-0 space-y-1">
-                <label htmlFor={`${fieldId}-name`} className={LABEL}>
-                  {t('Project Name')}
-                </label>
-                <input
-                  id={`${fieldId}-name`}
-                  type="text"
-                  autoFocus
-                  value={name}
-                  onFocus={(e) => e.target.select()}
-                  onChange={(e) => setName(e.target.value)}
-                  className="w-full px-2.5 py-1.5 text-xs bg-ui-input border border-ui-default rounded-ui-sm text-ui-primary"
-                />
-              </div>
-              {numberField('pageCount', t('Pages'))}
-            </section>
+            {!project && (
+              <section className="flex gap-2">
+                <div className="flex-[3] min-w-0 space-y-1">
+                  <label htmlFor={`${fieldId}-name`} className={LABEL}>
+                    {t('Project Name')}
+                  </label>
+                  <input
+                    id={`${fieldId}-name`}
+                    type="text"
+                    autoFocus
+                    value={name}
+                    onFocus={(e) => e.target.select()}
+                    onChange={(e) => setName(e.target.value)}
+                    className="w-full px-2.5 py-1.5 text-xs bg-ui-input border border-ui-default rounded-ui-sm text-ui-primary"
+                  />
+                </div>
+                {numberField('pageCount', t('Pages'))}
+              </section>
+            )}
 
             <section className="space-y-2">
               <div className="flex gap-2">
@@ -496,17 +571,21 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({ onClose }) => 
                 {numberField('paperHeight', t('Paper Height (mm)'))}
                 {numberField('tone', t('Tone (LPI)'))}
               </div>
-              {choice(
-                t('Resolution (DPI)'),
-                dpi,
-                DPI_CHOICES.map((d) => ({ id: d, label: String(d) })),
-                setDpi
-              )}
-              {choice(
-                t('Color Mode'),
-                colorMode,
-                COLOR_MODES.map((m) => ({ id: m.id, label: td(m.label) })),
-                setColorMode
+              {!project && (
+                <>
+                  {choice(
+                    t('Resolution (DPI)'),
+                    dpi,
+                    DPI_CHOICES.map((d) => ({ id: d, label: String(d) })),
+                    setDpi
+                  )}
+                  {choice(
+                    t('Color Mode'),
+                    colorMode,
+                    COLOR_MODES.map((m) => ({ id: m.id, label: td(m.label) })),
+                    setColorMode
+                  )}
+                </>
               )}
               {Number.isFinite(width) && Number.isFinite(height) && (
                 <p className="text-[10px] font-ui-mono tabular-nums text-ui-muted">
@@ -530,7 +609,7 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({ onClose }) => 
                   </div>
                 </>
               )}
-              {checkbox(t('Add a frame border folder to every page'), frameFolder, setFrameFolder)}
+              {checkbox(project ? t('Add a frame border folder to new pages') : t('Add a frame border folder to every page'), frameFolder, setFrameFolder)}
             </section>
 
             <section className="space-y-2">
@@ -550,7 +629,10 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({ onClose }) => 
         <div className="min-h-12 px-4 py-2 flex items-center justify-between gap-3 bg-ui-header border-t border-ui-subtle shrink-0">
           <span className="text-[11px] text-ui-muted flex items-center gap-1.5" role={problem ? 'alert' : undefined}>
             {problem && <AlertTriangle className="w-3.5 h-3.5 text-ui-danger shrink-0" />}
-            {problem ?? t('You choose the location next. The project gets its own folder there.')}
+            {problem ??
+              (project
+                ? t('Pages that you gave another size yourself stay as they are.')
+                : t('You choose the location next. The project gets its own folder there.'))}
           </span>
           <div className="flex items-center gap-2 shrink-0">
             <button
@@ -567,7 +649,7 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({ onClose }) => 
               disabled={Boolean(problem) || isCreating}
               className="px-4 py-1.5 rounded-ui-sm bg-ui-accent text-ui-accent-contrast font-medium transition-opacity hover:opacity-90 cursor-pointer disabled:opacity-40"
             >
-              {t('Create Project...')}
+              {project ? t('Apply') : t('Create Project...')}
             </button>
           </div>
         </div>

@@ -1762,6 +1762,12 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
             onClick: () => projectStoreActions.togglePrintGuides(),
           },
           {
+            id: 'view-project-settings',
+            label: t('Project Settings...'),
+            disabled: !hasProject,
+            onClick: () => uiStoreActions.setProjectSettingsModalOpen(true),
+          },
+          {
             id: 'view-page-previous',
             label: t('Previous Page'),
             shortcut: sc('page.previous'),

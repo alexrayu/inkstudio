@@ -4,6 +4,7 @@ import { DocumentTab } from '../types/editor';
 import { ThemePreset } from '../types/settings';
 import { isImeComposing, useI18n } from '../i18n';
 import { findPageIndexOfDocument, useProjectStore } from '../stores/useProjectStore';
+import { pageNumber } from '../utils/projectLayout';
 
 export interface DocumentTabBarProps {
   documents: DocumentTab[];
@@ -57,7 +58,7 @@ export const DocumentTabBar: React.FC<DocumentTabBarProps> = React.memo(({
           const pageIndex = findPageIndexOfDocument(project, doc);
           const displayName =
             pageIndex >= 0
-              ? `${project!.title} · ${t('Page {n}', { n: pageIndex + 1 })}`
+              ? `${project!.title} · ${t('Page {n}', { n: pageNumber(project!.pages, pageIndex) })}`
               : doc.name.replace(/\*+$/, '').trim() || t('Untitled');
 
           return (

@@ -18,6 +18,7 @@ mod native_docs;
 mod native_engine;
 mod native_tools;
 mod os_hotkeys;
+mod page_canvas;
 mod project;
 mod prores;
 mod psd_parser;
@@ -831,6 +832,34 @@ async fn project_set_layout(
     layout: project::PageLayout,
 ) -> Result<project::ProjectSnapshot, String> {
     run_project_op(&app, &path, move |p| project::set_layout(p, layout)).await
+}
+
+#[tauri::command]
+async fn project_set_settings(
+    app: tauri::AppHandle,
+    path: String,
+    layout: project::PageLayout,
+    page: project::PageSpec,
+) -> Result<project::ProjectSnapshot, String> {
+    run_project_op(&app, &path, move |p| project::set_settings(p, layout, page)).await
+}
+
+#[tauri::command]
+async fn project_combine_pages(
+    app: tauri::AppHandle,
+    path: String,
+    first_id: String,
+) -> Result<project::ProjectSnapshot, String> {
+    run_project_op(&app, &path, move |p| project::combine_pages(p, &first_id)).await
+}
+
+#[tauri::command]
+async fn project_split_spread(
+    app: tauri::AppHandle,
+    path: String,
+    id: String,
+) -> Result<project::ProjectSnapshot, String> {
+    run_project_op(&app, &path, move |p| project::split_spread(p, &id)).await
 }
 
 #[tauri::command]
@@ -3649,6 +3678,9 @@ pub fn run() {
             project_create,
             project_open,
             project_set_layout,
+            project_set_settings,
+            project_combine_pages,
+            project_split_spread,
             project_add_pages,
             project_duplicate_pages,
             project_remove_pages,

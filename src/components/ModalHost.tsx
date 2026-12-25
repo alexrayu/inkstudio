@@ -17,6 +17,7 @@ import { TonalCorrectionType } from '../utils/toolConfigs';
 import { isAdjustmentFilter, type AdjustmentFilterType } from '../utils/filterDefinitions';
 import { AnyFilterParams, AnyTonalParams } from '../hooks/useTonalAndFilterActions';
 import { useDocumentStore, useUiStore, uiStoreActions } from '../stores';
+import { useProjectStore } from '../stores/useProjectStore';
 import { useUpdaterStore } from '../stores/useUpdaterStore';
 import type { SettingsTab } from './SettingsModal';
 import type { SimpleToneSettings } from './SimpleToneModal';
@@ -262,6 +263,8 @@ export const ModalHost: React.FC<ModalHostProps> = React.memo(
     const crashedSessions = useUiStore((s) => s.crashedSessions);
     const isNewCanvasModalOpen = useUiStore((s) => s.isNewCanvasModalOpen);
     const isNewProjectModalOpen = useUiStore((s) => s.isNewProjectModalOpen);
+    const isProjectSettingsModalOpen = useUiStore((s) => s.isProjectSettingsModalOpen);
+    const project = useProjectStore((s) => s.project);
     const isCanvasTextureModalOpen = useUiStore((s) => s.isCanvasTextureModalOpen);
     const isClipStudioImportOpen = useUiStore((s) => s.isClipStudioImportOpen);
     const isResizeCanvasModalOpen = useUiStore((s) => s.isResizeCanvasModalOpen);
@@ -331,6 +334,15 @@ export const ModalHost: React.FC<ModalHostProps> = React.memo(
         {isNewProjectModalOpen && (
           <React.Suspense fallback={null}>
             <NewProjectModal onClose={() => uiStoreActions.setNewProjectModalOpen(false)} />
+          </React.Suspense>
+        )}
+
+        {isProjectSettingsModalOpen && project && (
+          <React.Suspense fallback={null}>
+            <NewProjectModal
+              project={project}
+              onClose={() => uiStoreActions.setProjectSettingsModalOpen(false)}
+            />
           </React.Suspense>
         )}
 
