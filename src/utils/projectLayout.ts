@@ -82,3 +82,34 @@ export function movePages(
   const after = ids.slice(targetIndex).filter((id) => !moving.has(id));
   return [...before, ...ids.filter((id) => moving.has(id)), ...after];
 }
+
+/** The index of the page for each page number. A spread has two numbers. */
+function indexesByNumber(pages: readonly Pick<ProjectPage, 'spread'>[]): number[] {
+  return pages.flatMap((p, i) => (p.spread ? [i, i] : [i]));
+}
+
+/** The highest page number. */
+export function lastPageNumber(pages: readonly Pick<ProjectPage, 'spread'>[]): number {
+  return indexesByNumber(pages).length;
+}
+
+/**
+ * Indexes (from 0, in reading order) of the pages in a list of page numbers such as "1-4, 7", or
+ * null when the text is not a valid list. Accepts full-width digits and separators.
+ */
+export function parsePageRange(
+  text: string,
+  pages: readonly Pick<ProjectPage, 'spread'>[]
+): number[] | null {
+  const byNumber = indexesByNumber(pages);
+  const indexes = new Set<number>();
+  for (const part of text.normalize('NFKC').split(/[,\u3001]/)) {
+    const match = /^\s*(\d+)\s*(?:[-\u2013]\s*(\d+)\s*)?$/.exec(part);
+    if (!match) return null;
+    const from = Number(match[1]);
+    const to = Number(match[2] ?? match[1]);
+    if (from < 1 || from > to || to > byNumber.length) return null;
+    for (let page = from; page <= to; page++) indexes.add(byNumber[page - 1]);
+  }
+  return [...indexes].sort((a, b) => a - b);
+}

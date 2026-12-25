@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ProjectLayout, ProjectPage } from '../../types/project';
-import { arrangePages, findFacingPair, movePages, pageNumber } from '../projectLayout';
+import { arrangePages, findFacingPair, lastPageNumber, movePages, pageNumber, parsePageRange } from '../projectLayout';
 import { guidesFitPaper, mmToWholePixels, PROJECT_PRESETS } from '../projectPresets';
 import { findPageIndexOfDocument } from '../../stores/useProjectStore';
 import { MAX_CANVAS_DIM } from '../canvasResizeCrop';
@@ -91,6 +91,36 @@ describe('movePages', () => {
     expect(movePages(ids, new Set(['b', 'c']), 1)).toEqual(ids);
     expect(movePages(ids, new Set(['b', 'c']), 2)).toEqual(ids);
     expect(movePages(ids, new Set(['b', 'c']), 3)).toEqual(ids);
+  });
+});
+
+describe('parsePageRange', () => {
+  const pages = (count: number) => Array.from({ length: count }, () => ({}));
+
+  it('counts a spread as two pages', () => {
+    const list = [{}, { spread: true }, {}];
+    expect(lastPageNumber(list)).toBe(4);
+    expect(parsePageRange('1-4', list)).toEqual([0, 1, 2]);
+    expect(parsePageRange('3', list)).toEqual([1]);
+    expect(parsePageRange('4', list)).toEqual([2]);
+    expect(parsePageRange('5', list)).toBeNull();
+  });
+
+  it('reads single pages and ranges in reading order without repeats', () => {
+    expect(parsePageRange('1', pages(1))).toEqual([0]);
+    expect(parsePageRange(' 7, 1 - 3,2 ', pages(8))).toEqual([0, 1, 2, 6]);
+    expect(parsePageRange('8-8', pages(8))).toEqual([7]);
+  });
+
+  it('accepts full-width input and an en dash', () => {
+    expect(parsePageRange('\uFF11\uFF0D\uFF13\u30015', pages(8))).toEqual([0, 1, 2, 4]);
+    expect(parsePageRange('1\u20132', pages(8))).toEqual([0, 1]);
+  });
+
+  it('rejects everything else', () => {
+    for (const text of ['', ' ', '0', '9', '3-1', '7-9', '1,', '1-', '-3', 'a', '1.5', '1 2']) {
+      expect(parsePageRange(text, pages(8)), text).toBeNull();
+    }
   });
 });
 

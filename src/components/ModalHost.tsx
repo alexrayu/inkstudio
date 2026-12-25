@@ -36,6 +36,9 @@ const CrashRecoveryModal = React.lazy(() =>
 const NewProjectModal = React.lazy(() =>
   import('./NewProjectModal').then((m) => ({ default: m.NewProjectModal }))
 );
+const ExportPagesModal = React.lazy(() =>
+  import('./ExportPagesModal').then((m) => ({ default: m.ExportPagesModal }))
+);
 const NewCanvasModal = React.lazy(() =>
   import('./NewCanvasModal').then((m) => ({ default: m.NewCanvasModal }))
 );
@@ -266,6 +269,7 @@ export const ModalHost: React.FC<ModalHostProps> = React.memo(
     const crashedSessions = useUiStore((s) => s.crashedSessions);
     const isNewCanvasModalOpen = useUiStore((s) => s.isNewCanvasModalOpen);
     const isNewProjectModalOpen = useUiStore((s) => s.isNewProjectModalOpen);
+    const isExportPagesModalOpen = useUiStore((s) => s.isExportPagesModalOpen);
     const isProjectSettingsModalOpen = useUiStore((s) => s.isProjectSettingsModalOpen);
     const project = useProjectStore((s) => s.project);
     const isCanvasTextureModalOpen = useUiStore((s) => s.isCanvasTextureModalOpen);
@@ -338,6 +342,12 @@ export const ModalHost: React.FC<ModalHostProps> = React.memo(
         {isNewProjectModalOpen && (
           <React.Suspense fallback={null}>
             <NewProjectModal onClose={() => uiStoreActions.setNewProjectModalOpen(false)} />
+          </React.Suspense>
+        )}
+
+        {isExportPagesModalOpen && (
+          <React.Suspense fallback={null}>
+            <ExportPagesModal onClose={() => uiStoreActions.setExportPagesModalOpen(false)} />
           </React.Suspense>
         )}
 

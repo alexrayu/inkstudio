@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Combine,
   Copy,
+  Download,
   FileWarning,
   FolderOpen,
   Plus,
@@ -279,6 +280,15 @@ export const PagesPanel: React.FC<PagesPanelProps> = React.memo(({ onOpenFile })
               <Ruler className="w-3 h-3" />
             </button>
           )}
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={() => uiStoreActions.setExportPagesModalOpen(true)}
+            title={t('Export Pages...')}
+            className={ICON_BUTTON}
+          >
+            <Download className="w-3 h-3" />
+          </button>
           <button
             type="button"
             disabled={isBusy}

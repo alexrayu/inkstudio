@@ -1,4 +1,4 @@
-import { t } from '../i18n';
+import { t, td } from '../i18n';
 import {
   uiStoreActions,
   useDocumentStore,
@@ -14,6 +14,8 @@ import type { DocumentTab } from '../types/editor';
 import type {
   ComicProject,
   NewProjectOptions,
+  PageExportOptions,
+  PageExportProgress,
   ProjectLayout,
   ProjectPage,
   ProjectPageSpec,
@@ -38,10 +40,14 @@ interface PickSavePathResult {
 
 export const PROJECT_EXTENSION = '.inkproj';
 const PREVIEW_BATCH = 12;
+const EXPORT_PROGRESS_EVENT = 'project-export-progress';
+/** Time a canceled export gets to finish its page and remove its files when the app closes. */
+const EXPORT_STOP_TIMEOUT_MS = 10_000;
 
 let host: ProjectHost | null = null;
 /** Project operations run one after another, so an older snapshot never replaces a newer one. */
 let queue: Promise<unknown> = Promise.resolve();
+let isExportCanceled = false;
 
 export function isProjectPath(path: string | null | undefined): boolean {
   return Boolean(path?.toLowerCase().endsWith(PROJECT_EXTENSION));
@@ -52,23 +58,27 @@ async function call<T>(command: string, args: Record<string, unknown>): Promise<
   return invoke<T>(command, args);
 }
 
-function reportError(title: string, err: unknown): void {
+function reportError(title: string, message: string, err: unknown): void {
   void uiStoreActions.alertDialog({
     title,
-    message: t('The comic project could not be updated.'),
+    message,
     detail: err instanceof Error ? err.message : String(err),
   });
 }
 
 /** Queues an operation. Errors are shown to the user and reported as `false`. */
-function run(errorTitle: string, op: () => Promise<void>): Promise<boolean> {
+function run(
+  errorTitle: string,
+  op: () => Promise<void>,
+  errorMessage = t('The comic project could not be updated.')
+): Promise<boolean> {
   const next = queue.then(async () => {
     projectStoreActions.setBusy(true);
     try {
       await op();
       return true;
     } catch (err: unknown) {
-      reportError(errorTitle, err);
+      reportError(errorTitle, errorMessage, err);
       return false;
     } finally {
       projectStoreActions.setBusy(false);
@@ -105,6 +115,69 @@ async function loadPreviews(project: ComicProject, ids: string[]): Promise<void>
 function refreshPreviews(project: ComicProject, ids: string[]): void {
   if (ids.length === 0) return;
   loadPreviews(project, ids).catch((err) => console.warn('[Project] Preview failed:', err));
+}
+
+/** Saves the unsaved tabs of these pages. Returns `false` when one stays unsaved. */
+async function savePages(project: ComicProject, ids: string[]): Promise<boolean> {
+  for (const id of ids) {
+    const doc = findPageDocument(project, id);
+    if (doc?.isDirty && (await host?.saveDocument(doc.id)) !== 'saved') return false;
+  }
+  return true;
+}
+
+const EXPORT_FILTERS = {
+  images: { name: 'Images', extensions: { png: 'png', jpeg: 'jpg' } },
+  cbz: { name: 'Comic Archive (CBZ)', extensions: { png: 'cbz', jpeg: 'cbz' } },
+  pdf: { name: 'PDF Document', extensions: { png: 'pdf', jpeg: 'pdf' } },
+} as const;
+
+/** Asks where the export goes. Images get a new folder with the chosen name. */
+async function pickExportTarget(
+  project: ComicProject,
+  { container, image }: PageExportOptions
+): Promise<string | null> {
+  const filter = EXPORT_FILTERS[container];
+  const extension = filter.extensions[image];
+  const name = container === 'images' ? `${project.title}_pages` : project.title;
+  const picked = await call<PickSavePathResult>('native_pick_save_path', {
+    suggestedName: `${name}.${extension}`,
+    filters: [{ name: td(filter.name), extensions: [extension] }],
+    defaultFilterIndex: 0,
+    title: t('Export Pages'),
+    initialDir: getRememberedSaveDir('project-export'),
+  });
+  if (picked.canceled || !picked.path) return null;
+  rememberSaveDir('project-export', picked.directory);
+  return picked.path;
+}
+
+/** Runs the export and keeps the progress in the store. Returns nothing when canceled. */
+async function writeExport(
+  project: ComicProject,
+  ids: string[],
+  target: string,
+  options: PageExportOptions
+): Promise<string | null> {
+  isExportCanceled = false;
+  projectStoreActions.setExportProgress({ done: 0, total: ids.length });
+  let unlisten: (() => void) | undefined;
+  try {
+    const { listen } = await import('@tauri-apps/api/event');
+    unlisten = await listen<PageExportProgress>(EXPORT_PROGRESS_EVENT, ({ payload }) => {
+      projectStoreActions.setExportProgress(payload);
+      // A cancel sent before the export had started was not seen by it.
+      if (isExportCanceled) sendExportCancel();
+    });
+    return await call<string | null>('project_export', { path: project.path, ids, target, options });
+  } finally {
+    unlisten?.();
+    projectStoreActions.setExportProgress(null);
+  }
+}
+
+function sendExportCancel(): void {
+  call('project_export_cancel', {}).catch((err) => console.warn('[Project] Cancel failed:', err));
 }
 
 /** Applies a new snapshot and loads previews of pages that have none yet. */
@@ -311,10 +384,7 @@ export const projectManager = {
     return run(t('Could Not Duplicate Pages'), async () => {
       const project = requireProject();
       // The copy is made from the file on disk, so unsaved changes go there first.
-      for (const id of ids) {
-        const doc = findPageDocument(project, id);
-        if (doc?.isDirty && (await host?.saveDocument(doc.id)) !== 'saved') return;
-      }
+      if (!(await savePages(project, ids))) return;
       applySnapshot(await call<ComicProject>('project_duplicate_pages', { path: project.path, ids }));
     });
   },
@@ -351,6 +421,60 @@ export const projectManager = {
     return run(t('Could Not Move Pages'), async () => {
       const { path } = requireProject();
       applySnapshot(await call<ComicProject>('project_reorder_pages', { path, ids }));
+    });
+  },
+
+  /** Exports pages as image files, CBZ or PDF. Returns whether the export was written. */
+  async exportPages(ids: string[], options: PageExportOptions): Promise<boolean> {
+    let written: string | null = null;
+    const ok = await run(
+      t('Could Not Export Pages'),
+      async () => {
+        const project = requireProject();
+        // Pages are exported from the files on disk.
+        const unsaved = ids.filter((id) => findPageDocument(project, id)?.isDirty);
+        if (unsaved.length > 0) {
+          const confirmed = await uiStoreActions.confirmDialog({
+            title: t('Export Pages'),
+            message: t('{count} page(s) have unsaved changes.', { count: unsaved.length }),
+            detail: t('They are saved before the export.'),
+            confirmLabel: t('Save and Export'),
+          });
+          if (!confirmed || !(await savePages(project, unsaved))) return;
+        }
+        const target = await pickExportTarget(project, options);
+        if (target) written = await writeExport(project, ids, target, options);
+      },
+      t('The pages could not be exported.')
+    );
+    if (!ok || !written) return false;
+    uiStoreActions.showToast(
+      t('Exported {count} page(s) to {path}', { count: ids.length, path: written })
+    );
+    return true;
+  },
+
+  /** Stops the running export before its next page. Nothing is left behind. */
+  cancelExport(): void {
+    isExportCanceled = true;
+    sendExportCancel();
+  },
+
+  /** Cancels a running export and waits until its files are removed, or the time is up. */
+  async stopExport(): Promise<void> {
+    const isRunning = () => useProjectStore.getState().exportProgress !== null;
+    if (!isRunning()) return;
+    projectManager.cancelExport();
+    await new Promise<void>((resolve) => {
+      const finish = () => {
+        clearTimeout(timer);
+        unsubscribe();
+        resolve();
+      };
+      const timer = setTimeout(finish, EXPORT_STOP_TIMEOUT_MS);
+      const unsubscribe = useProjectStore.subscribe(() => {
+        if (!isRunning()) finish();
+      });
     });
   },
 

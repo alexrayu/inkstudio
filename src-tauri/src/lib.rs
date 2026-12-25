@@ -21,6 +21,7 @@ mod os_hotkeys;
 mod page_canvas;
 mod private_fonts;
 mod project;
+mod project_export;
 mod prores;
 mod psd_parser;
 mod raster_journal;
@@ -190,7 +191,7 @@ const ALLOWED_DOCUMENT_EXTS: &[&str] = &[
 ];
 
 const DIRECT_SAVE_ALLOWED_EXTS: &[&str] =
-    &["ink", "inkproj", "psd", "psb", "png", "jpg", "jpeg", "webp"];
+    &["ink", "inkproj", "psd", "psb", "png", "jpg", "jpeg", "webp", "cbz", "pdf"];
 
 const DELETE_ALLOWED_EXTS: &[&str] = &[
     "ink", "psd", "psb", "clip", "csp", "png", "jpg", "jpeg", "webp", "bmp", "gif", "svg",
@@ -898,6 +899,37 @@ async fn project_reorder_pages(
     ids: Vec<String>,
 ) -> Result<project::ProjectSnapshot, String> {
     run_project_op(&app, &path, move |p| project::reorder_pages(p, &ids)).await
+}
+
+/// Exports pages of a comic project. Returns the path written, or nothing when canceled.
+#[tauri::command]
+async fn project_export(
+    app: tauri::AppHandle,
+    path: String,
+    ids: Vec<String>,
+    target: String,
+    options: project_export::ExportOptions,
+) -> Result<Option<String>, String> {
+    if !has_allowed_extension(Path::new(&target), &[options.extension()]) {
+        return Err("The file name does not match the export format".to_string());
+    }
+    let target = validate_write_path(&target, &get_allowed_base_dirs(&app)).await?;
+    native_engine::wait_for_init().await;
+    let events = app.clone();
+    run_project_op(&app, &path, move |p| {
+        project_export::run(p, &ids, &target, &options, |done, total| {
+            let _ = events.emit(
+                project_export::PROGRESS_EVENT,
+                project_export::ExportProgress { done, total },
+            );
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+fn project_export_cancel() {
+    project_export::cancel();
 }
 
 #[tauri::command]
@@ -3748,6 +3780,8 @@ pub fn run() {
             project_remove_pages,
             project_reorder_pages,
             project_page_previews,
+            project_export,
+            project_export_cancel,
             take_pending_open_files,
             take_pending_deep_links,
             can_self_update,

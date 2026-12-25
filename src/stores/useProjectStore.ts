@@ -1,4 +1,4 @@
-import type { ComicProject } from '../types/project';
+import type { ComicProject, PageExportProgress } from '../types/project';
 import type { DocumentTab } from '../types/editor';
 import { normalizePathForComparison } from '../utils/osFileOpen';
 import { createStore } from './createStore';
@@ -10,6 +10,8 @@ export interface ProjectStoreState {
   selectedPageIds: string[];
   isBusy: boolean;
   showPrintGuides: boolean;
+  /** Set while pages are exported. */
+  exportProgress: PageExportProgress | null;
 }
 
 export const useProjectStore = createStore<ProjectStoreState>(() => ({
@@ -18,6 +20,7 @@ export const useProjectStore = createStore<ProjectStoreState>(() => ({
   selectedPageIds: [],
   isBusy: false,
   showPrintGuides: true,
+  exportProgress: null,
 }));
 
 export const projectStoreActions = {
@@ -43,6 +46,10 @@ export const projectStoreActions = {
 
   setBusy(isBusy: boolean): void {
     useProjectStore.setState({ isBusy });
+  },
+
+  setExportProgress(exportProgress: PageExportProgress | null): void {
+    useProjectStore.setState({ exportProgress });
   },
 
   togglePrintGuides(): boolean {

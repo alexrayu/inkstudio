@@ -47,6 +47,23 @@ export interface ComicProject {
   pages: ProjectPage[];
 }
 
+export type ExportContainer = 'images' | 'cbz' | 'pdf';
+export type ExportCrop = 'paper' | 'bleed' | 'trim';
+
+export interface PageExportOptions {
+  container: ExportContainer;
+  /** `png` is lossless in every container. */
+  image: 'png' | 'jpeg';
+  /** JPEG quality from 0 to 1. */
+  quality: number;
+  crop: ExportCrop;
+}
+
+export interface PageExportProgress {
+  done: number;
+  total: number;
+}
+
 export interface NewProjectOptions {
   name: string;
   layout: ProjectLayout;
