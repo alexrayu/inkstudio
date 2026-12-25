@@ -19,14 +19,11 @@ import {
   createNativeDocument,
   deleteNativeLayer,
   ingestNativeDirtyRect,
-  nativeRasterizeVectorLayer,
   removeNativeLayerMask,
   requestNativeThumbnails,
   runSerializedNativeCollabOp,
   syncNativeLayers,
 } from '../../utils/nativeEngineBridge';
-import { toNativeVectorStrokes } from '../drawing/useVectorDrawing';
-import { drawText } from './drawText';
 import { computeBatchDeleteLayers, isBackgroundLayerId } from './layerTreeOps';
 import { LayerManagerContext } from './types';
 import { useLiveLayers } from './useLiveLayers';
@@ -205,13 +202,12 @@ export function useLayerCollabSync(
       onCommitted?.(next);
 
       if (docId) {
-        void runSerializedNativeCollabOp(() => syncPeerLayers(docId, prev, next))
-          .then(async () => {
-            if (!needsRender) return;
-            await drawLiveLayer(docId, layerId);
-            updateLayerThumbnail?.(layerId, true);
-          })
-          .catch(() => {});
+        void runSerializedNativeCollabOp(async () => {
+          await syncPeerLayers(docId, prev, next);
+          if (!needsRender) return;
+          await drawLiveLayer(docId, layerId);
+          updateLayerThumbnail?.(layerId, true);
+        }).catch(() => {});
       }
     },
     [
@@ -267,14 +263,13 @@ export function useLayerCollabSync(
       onCommitted?.(next);
 
       if (docId) {
-        void runSerializedNativeCollabOp(() => syncPeerLayers(docId, prev, next))
-          .then(async () => {
-            for (const { id } of toRender) {
-              await drawLiveLayer(docId, id);
-              updateLayerThumbnail?.(id, true);
-            }
-          })
-          .catch(() => {});
+        void runSerializedNativeCollabOp(async () => {
+          await syncPeerLayers(docId, prev, next);
+          for (const { id } of toRender) {
+            await drawLiveLayer(docId, id);
+            updateLayerThumbnail?.(id, true);
+          }
+        }).catch(() => {});
       }
     },
     [
@@ -420,22 +415,14 @@ export function useLayerCollabSync(
         });
         await syncNativeLayers(docId, hydratedLayers, resolvedActive);
         for (const layer of hydratedLayers) {
-          if (layer.type === 'text' && layer.textData) {
-            drawText(ctx, layer, dims, docId);
-          } else if (layer.type === 'vector' && layer.vectorStrokes?.length) {
-            await nativeRasterizeVectorLayer(
-              layer.id,
-              toNativeVectorStrokes(layer.vectorStrokes),
-              false,
-              docId
-            );
-          }
+          if (layer.textData || layer.vectorStrokes?.length) await drawLiveLayer(docId, layer.id);
         }
       }).catch((err) => console.warn('[Collab] Remote document sync failed:', err));
     },
     [
       activeSessionIdRef,
       dimensionsRef,
+      drawLiveLayer,
       layersRef,
       setActiveLayerId,
       setLayers,
