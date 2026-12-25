@@ -115,6 +115,7 @@ import {
   prepareNativeIncrementalSavePath,
   purgeNativeMemory,
   resizeNativeCanvas,
+  saveNativeClipDocument,
   saveNativeInkDocument,
   saveNativeInkDocumentIncremental,
   saveNativeInkDocumentWithDialog,
@@ -311,6 +312,7 @@ function resolveRecentFallbackMatch(
 
 const DIRECT_SAVE_EXTENSIONS = new Set([
   '.ink',
+  '.clip',
   '.psd',
   '.psb',
   '.png',
@@ -318,6 +320,11 @@ const DIRECT_SAVE_EXTENSIONS = new Set([
   '.jpeg',
   '.webp',
 ]);
+
+/** Extension for new files. `.clip` files are only written into the file they were opened from. */
+function newFileExtension(extension: string | undefined): string {
+  return !extension || ['.sora', '.clip'].includes(extension.toLowerCase()) ? '.ink' : extension;
+}
 
 function isRealNativeDiskPath(p: string | null | undefined): p is string {
   if (!p || typeof p !== 'string') return false;
@@ -458,6 +465,8 @@ export function useDocumentLifecycle({
   const pendingFitDimsRef = useRef<CanvasDimensions | null>(null);
   const openFileQueueRef = useRef<Promise<void>>(Promise.resolve());
   const savingDocIdsRef = useRef<Set<string>>(new Set());
+  /** Per document: the rulers its user agreed to leave out of the `.clip` file. */
+  const clipRulerNoticeRef = useRef<Map<string, string>>(new Map());
   const layersRef = useRef<LayerItem[]>(layers);
   layersRef.current = layers;
   const activeLayerIdRef = useRef<string>(activeLayerId);
@@ -1175,7 +1184,8 @@ export function useDocumentLifecycle({
         }
 
         const initialSavedInfo =
-          (fileHandle || realDiskPath) && DIRECT_SAVE_EXTENSIONS.has(openedExt)
+          (realDiskPath || (fileHandle && openedExt !== '.clip')) &&
+          DIRECT_SAVE_EXTENSIONS.has(openedExt)
             ? {
                 name: file.name,
                 ...(fileHandle ? { handle: fileHandle } : {}),
@@ -1455,6 +1465,7 @@ export function useDocumentLifecycle({
 
   const closeDocumentImmediate = useCallback(
     (id: string) => {
+      clipRulerNoticeRef.current.delete(id);
       const storeState = useDocumentStore.getState();
       const curActiveId = storeState.activeDocumentId;
       if (id === curActiveId && useUiStore.getState().isResizeCanvasModalOpen) {
@@ -1960,10 +1971,7 @@ export function useDocumentLifecycle({
           onProgress,
         };
 
-        const preferredExt =
-          docSavedInfo?.extension && docSavedInfo.extension.toLowerCase() !== '.sora'
-            ? docSavedInfo.extension
-            : '.ink';
+        const preferredExt = newFileExtension(docSavedInfo?.extension);
         const initialDir = getParentDirectory(docSavedInfo?.path ?? targetDoc.sourcePath);
 
         const applySavedMetadata = (
@@ -2021,9 +2029,66 @@ export function useDocumentLifecycle({
           showToast(t('Saved to {name}', { name: info.name }));
         };
 
-        const hasDirectTarget = Boolean(
-          docSavedInfo?.handle || isRealNativeDiskPath(docSavedInfo?.path)
-        );
+        const isClip = docSavedInfo?.extension.toLowerCase() === '.clip';
+        const hasDirectTarget =
+          !isClip && Boolean(docSavedInfo?.handle || isRealNativeDiskPath(docSavedInfo?.path));
+
+        // `.clip`: writes the drawing into the original file. What it cannot store goes to `.ink`.
+        const clipTarget = isClip ? docSavedInfo?.path : undefined;
+        if (clipTarget && isRealNativeDiskPath(clipTarget)) {
+          // Asked before saving: closing a document drops its rulers right after
+          const rulers = [
+            docData.perspectiveRuler && 'perspective',
+            docData.straightRuler && 'straight',
+          ]
+            .filter(Boolean)
+            .join();
+          if (!rulers) clipRulerNoticeRef.current.delete(docId);
+          if (rulers && clipRulerNoticeRef.current.get(docId) !== rulers) {
+            uiStoreActions.setLoading(false, '');
+            const proceed = await uiStoreActions.confirmDialog({
+              title: t('Rulers are not stored in .clip files'),
+              message: t('To keep the rulers, cancel and save a copy as an .ink file.'),
+              confirmLabel: t('Save without rulers'),
+            });
+            if (!proceed) return 'canceled';
+            clipRulerNoticeRef.current.set(docId, rulers);
+          }
+          try {
+            uiStoreActions.setLoading(true, t('Saving {name}...', { name: docSavedInfo!.name }));
+            // A timeline from a collaborator is only known here, not to the engine
+            if (docData.animationTimeline && !isDisabledAnimationTimelineMarker(docData.animationTimeline)) {
+              throw new Error(t('An animation timeline cannot be stored in a .clip file'));
+            }
+            const saved = await saveNativeClipDocument(docId, clipTarget);
+            applySavedMetadata(
+              {
+                name: docSavedInfo!.name,
+                path: clipTarget,
+                extension: '.clip',
+                size: saved.bytesWritten,
+                previewDataUrl: saved.previewDataUrl ?? undefined,
+              },
+              false
+            );
+            void recoveryService.markCleanSaved(docId);
+            return 'saved';
+          } catch (err: unknown) {
+            uiStoreActions.setLoading(false, '');
+            const reason = err instanceof Error ? err.message : String(err);
+            const saveAsInk = await uiStoreActions.confirmDialog({
+              title: t('Save Failed'),
+              message: t('"{name}" was not changed. Save the drawing as an .ink file instead?', {
+                name: docSavedInfo!.name,
+              }),
+              detail: reason,
+              confirmLabel: t('Save As .ink'),
+            });
+            if (!saveAsInk) return 'canceled';
+          } finally {
+            uiStoreActions.setLoading(false, '');
+          }
+        }
 
         // Phase 2 Native Rust Direct `.ink` Save: reads sparse tiles straight from crates/ink-engine
         // with Rayon parallel compression and atomic disk write — ZERO JS pixel transfer!
@@ -2162,10 +2227,7 @@ export function useDocumentLifecycle({
     const docData = buildSaveData(onProgress);
 
     try {
-      const defaultExt =
-        savedFileInfo?.extension && savedFileInfo.extension.toLowerCase() !== '.sora'
-          ? savedFileInfo.extension
-          : '.ink';
+      const defaultExt = newFileExtension(savedFileInfo?.extension);
       const activeDoc = useDocumentStore
         .getState()
         .documents.find((d) => d.id === activeDocumentId);
@@ -2249,10 +2311,7 @@ export function useDocumentLifecycle({
 
     try {
       const docSavedInfo = storeState.savedFileInfo ?? activeDoc?.savedFileInfo ?? null;
-      const preferredExt =
-        docSavedInfo?.extension && docSavedInfo.extension.toLowerCase() !== '.sora'
-          ? docSavedInfo.extension
-          : '.ink';
+      const preferredExt = newFileExtension(docSavedInfo?.extension);
       const sourcePath = isRealNativeDiskPath(docSavedInfo?.path)
         ? docSavedInfo!.path!
         : isRealNativeDiskPath(activeDoc?.sourcePath)
