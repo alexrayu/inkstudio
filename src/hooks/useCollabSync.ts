@@ -1002,13 +1002,18 @@ export function useCollabSync({
         camera = local.camera,
         motions = local.motions,
         symbols = local.symbols,
+        trackId = local.trackId,
       } = normalized;
+      // A sender that knows rows of cels sends `trackId` whenever it has any
+      const otherTracks = normalized.trackId ? normalized.otherTracks : local.otherTracks;
       normalized = {
         ...normalized,
         ...(audioClips ? { audioClips } : {}),
         ...(camera ? { camera } : {}),
         ...(motions ? { motions } : {}),
         ...(symbols ? { symbols } : {}),
+        ...(trackId ? { trackId } : {}),
+        ...(otherTracks ? { otherTracks } : {}),
       };
     }
     if (!normalized && local && localDocId) parkAnimationTimeline(localDocId, local);

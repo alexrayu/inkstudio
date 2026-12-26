@@ -891,11 +891,21 @@ export interface AnimationCamera {
   keys: AnimationCameraKey[];
 }
 
+/** A row of cels of the timeline. `id` is its folder in the Layers panel. */
+export interface AnimationCelTrack {
+  id: string;
+  cels: Record<number, string>;
+}
+
 export interface AnimationTimeline {
   fps: number;
   totalFrames: number;
   currentFrame: number;
   cels: Record<number, string>; // Mapping frame index to layer ID
+  /** With several rows of cels: the folder of the selected row, whose cels are `cels` */
+  trackId?: string;
+  /** The rows of cels that aren't selected */
+  otherTracks?: AnimationCelTrack[];
   audioClips?: AnimationAudioClip[];
   camera?: AnimationCamera;
   /** One per layer at most */
