@@ -303,7 +303,7 @@ export const FigureControls: React.FC<{ poseExtras?: React.ReactNode }> = ({ pos
 
   return (
     <div className="space-y-2">
-      {mannequin && handSides.length > 1 && <ViewControls mannequin={mannequin} />}
+      {mannequin && <ViewControls mannequin={mannequin} />}
       {order.length > 1 && (
         <div role="tablist" className="flex border-b border-ui-subtle">
           {order.map((id) => {

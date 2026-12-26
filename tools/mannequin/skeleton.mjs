@@ -1,4 +1,5 @@
-// Builds skeleton.glb: the bones inside mannequin.glb, fitted to its joints and skin.
+// Builds the bones inside mannequin.glb, the separate hands, and the head, fitted to their joints and skin:
+// skeleton.glb, skeleton-hand-left.glb, skeleton-hand-right.glb, and skeleton-head.glb.
 // Usage: node tools/mannequin/skeleton.mjs <folder with the unpacked BodyParts3D 4.0 IS-A .obj files> [output folder]
 //
 // Source: BodyParts3D, (c) The Database Center for Life Science, CC BY 4.0, https://dbarchive.biosciencedbc.jp/en/bodyparts3d/
@@ -21,37 +22,52 @@ const at = (a, i) => V(a[i * 3], a[i * 3 + 1], a[i * 3 + 2]);
 const meanOf = (list) => list.reduce((s, p) => s.add(p), V()).divideScalar(list.length);
 
 // --- the mannequin ---
-const glb = fs.readFileSync(path.join(modelsDir, 'mannequin.glb'));
-const jsonLength = glb.readUInt32LE(12);
-const gltf = JSON.parse(glb.subarray(20, 20 + jsonLength));
-const accessor = (i) => {
-  const a = gltf.accessors[i];
-  const view = gltf.bufferViews[a.bufferView];
-  const T = { 5121: Uint8Array, 5123: Uint16Array, 5126: Float32Array }[a.componentType];
-  const n = a.count * { SCALAR: 1, VEC3: 3, VEC4: 4 }[a.type];
-  const start = 28 + jsonLength + (view.byteOffset ?? 0) + (a.byteOffset ?? 0);
-  return new T(Uint8Array.from(glb.subarray(start, start + n * T.BYTES_PER_ELEMENT)).buffer);
-};
-const prim = gltf.meshes[0].primitives[0];
-const skin = {
-  pos: accessor(prim.attributes.POSITION),
-  normal: accessor(prim.attributes.NORMAL),
-  joints: accessor(prim.attributes.JOINTS_0),
-  weights: accessor(prim.attributes.WEIGHTS_0),
-  index: accessor(prim.indices),
-};
-const { joints: jointNames, restJoints } = gltf.scenes[0].extras.mannequin;
-const jointId = new Map(jointNames.map((n, i) => [n, i]));
+function readModel(file) {
+  const glb = fs.readFileSync(path.join(modelsDir, file));
+  const jsonLength = glb.readUInt32LE(12);
+  const gltf = JSON.parse(glb.subarray(20, 20 + jsonLength));
+  const accessor = (i) => {
+    const a = gltf.accessors[i];
+    const view = gltf.bufferViews[a.bufferView];
+    const T = { 5121: Uint8Array, 5123: Uint16Array, 5126: Float32Array }[a.componentType];
+    const n = a.count * { SCALAR: 1, VEC3: 3, VEC4: 4 }[a.type];
+    const start = 28 + jsonLength + (view.byteOffset ?? 0) + (a.byteOffset ?? 0);
+    return new T(Uint8Array.from(glb.subarray(start, start + n * T.BYTES_PER_ELEMENT)).buffer);
+  };
+  const prim = gltf.meshes[0].primitives[0];
+  const skin = {
+    pos: accessor(prim.attributes.POSITION),
+    normal: accessor(prim.attributes.NORMAL),
+    joints: accessor(prim.attributes.JOINTS_0),
+    weights: accessor(prim.attributes.WEIGHTS_0),
+    index: accessor(prim.indices),
+  };
+  const { joints: jointNames, restJoints } = gltf.scenes[0].extras.mannequin;
+  const mainJoint = Array.from({ length: skin.pos.length / 3 }, (_, v) => {
+    let best = 0;
+    for (let k = 1; k < 4; k++) if (skin.weights[v * 4 + k] > skin.weights[v * 4 + best]) best = k;
+    return jointNames[skin.joints[v * 4 + best]];
+  });
+  const parentOf = {};
+  gltf.nodes.forEach((n) => (n.children ?? []).forEach((c) => (parentOf[gltf.nodes[c].name] = n.name)));
+  /** How far a stored shape moves one vertex. Face shapes keep only the vertices they move. */
+  const shapeAt = (name) => {
+    const a = gltf.accessors[prim.targets[gltf.meshes[0].extras.targetNames.indexOf(name)].POSITION];
+    const base = 28 + jsonLength;
+    const moved = new Map();
+    for (let i = 0; i < a.sparse.count; i++) {
+      const v = glb.readUInt16LE(base + gltf.bufferViews[a.sparse.indices.bufferView].byteOffset + i * 2);
+      const at = base + gltf.bufferViews[a.sparse.values.bufferView].byteOffset + i * 12;
+      moved.set(v, V(glb.readFloatLE(at), glb.readFloatLE(at + 4), glb.readFloatLE(at + 8)));
+    }
+    return moved;
+  };
+  return { skin, jointNames, restJoints, mainJoint, parentOf, shapeAt };
+}
+const figure = readModel('mannequin.glb');
+const { skin, jointNames, restJoints, mainJoint, parentOf } = figure;
 const manJoint = Object.fromEntries(jointNames.map((n, i) => [n, V(...restJoints[i])]));
 const skinCount = skin.pos.length / 3;
-const mainJoint = Array.from({ length: skinCount }, (_, v) => {
-  let best = 0;
-  for (let k = 1; k < 4; k++) if (skin.weights[v * 4 + k] > skin.weights[v * 4 + best]) best = k;
-  return jointNames[skin.joints[v * 4 + best]];
-});
-const parentOf = {};
-gltf.nodes.forEach((n) => (n.children ?? []).forEach((c) => (parentOf[gltf.nodes[c].name] = n.name)));
-
 // --- BodyParts3D, turned to meters, Y up, facing +Z ---
 const parts = new Map();
 function readObj(id) {
@@ -143,9 +159,16 @@ function boneBudget(name) {
 }
 
 const bones = [];
+const detailed = [];
 for (const [id, name] of parts) {
   const joint = boneJoint(id, name);
-  if (joint) bones.push({ id, name, joint, ...simplify(readObj(id), boneBudget(name), 0.02) });
+  if (!joint) continue;
+  const full = readObj(id);
+  bones.push({ id, name, joint, ...simplify(full, boneBudget(name), 0.02) });
+  // The separate hands and the head are seen up close
+  if (/^(head|neck|column|forearm|hand|thumb|index|middle|ring|pinky)/.test(joint)) {
+    detailed.push({ id, name, joint, ...simplify(full, boneBudget(name) * 2.5, 0.01) });
+  }
 }
 const bpSkin = simplify(readObj('FJ2810'), 60000, 0.01);
 console.log(`${bones.length} bones`);
@@ -260,9 +283,10 @@ function manY(y) {
   const [[a, A], [b, B]] = [Y_KNOTS[k - 1], Y_KNOTS[k]];
   return A + ((y - a) / (b - a)) * (B - A);
 }
-for (const b of bones) {
+for (const b of [...bones, ...detailed]) {
   if (b.joint === 'column') b.joint = columnJoint(new THREE.Box3().setFromArray(b.pos).getCenter(V()).y);
   if (/^(atlas|axis)$/i.test(b.name)) b.joint = 'neck';
+  if (detailed.includes(b)) continue;
   const cloud = boneCloud.get(b.joint) ?? boneCloud.set(b.joint, []).get(b.joint);
   for (let i = 0; i < b.pos.length; i += 6) cloud.push(b.pos[i], b.pos[i + 1], b.pos[i + 2]);
 }
@@ -545,122 +569,244 @@ function keepInside(mesh, neighbors, inset, rounds) {
   });
 }
 
-for (const b of bones) {
+for (const b of [...bones, ...detailed]) {
   for (let i = 0; i < b.pos.length / 3; i++) moveBy(b.joint, at(b.pos, i)).toArray(b.pos, i * 3);
   b.weights = Array.from({ length: b.pos.length / 3 }, () => new Map([[b.joint, 1]]));
 }
-for (const b of bones) keepInside(b, neighborsOf(b), /tooth/i.test(b.name) ? 0 : 0.0025, 12);
+for (const b of [...bones, ...detailed]) keepInside(b, neighborsOf(b), /tooth/i.test(b.name) ? 0 : 0.0025, 12);
 console.log(`bones: ${pulled} vertices pulled under the skin, up to ${(deepest * 1000).toFixed(1)} mm (${worst})`);
+
 // --- ties to the skin ---
-const controls = new Map();
-for (const joint of jointNames) {
-  const own = mainJoint.flatMap((j, v) => (j === joint ? [v] : []));
-  if (!own.length) continue;
-  const size = new THREE.Box3().setFromPoints(own.map((v) => at(skin.pos, v))).getSize(V()).length();
-  const count = Math.min(own.length, clamp(Math.round(size * 260), 14, 110));
-  const picked = [own[0]];
-  const d = own.map(() => Infinity);
-  while (picked.length < count) {
-    const last = at(skin.pos, picked[picked.length - 1]);
-    own.forEach((v, i) => (d[i] = Math.min(d[i], at(skin.pos, v).distanceToSquared(last))));
-    picked.push(own[d.indexOf(Math.max(...d))]);
+/** Triangles of the largest connected piece: eyes, teeth, and the cap of a cut don't move like skin does */
+function mainPiece({ pos, index }) {
+  const root = Int32Array.from({ length: pos.length / 3 }, (_, i) => i);
+  const find = (a) => {
+    while (root[a] !== a) a = root[a] = root[root[a]];
+    return a;
+  };
+  for (let t = 0; t < index.length; t += 3) {
+    root[find(index[t])] = find(index[t + 1]);
+    root[find(index[t + 1])] = find(index[t + 2]);
   }
-  controls.set(joint, picked);
+  const size = new Map();
+  for (let v = 0; v < root.length; v++) size.set(find(v), (size.get(find(v)) ?? 0) + 1);
+  const largest = [...size].sort((a, b) => b[1] - a[1])[0][0];
+  return (v) => find(v) === largest;
 }
-/** Eight skin vertices around a point. Weights fade to zero at the ninth, so neighbors move alike. */
-function bind(p, joint) {
-  const near = [];
-  for (const [j, list] of controls) if (kin(j, joint)) for (const v of list) near.push([v, at(skin.pos, v).distanceTo(p)]);
-  near.sort((a, b) => a[1] - b[1]);
-  const top = near.slice(0, 8);
-  const R = near[8][1] * 1.001;
-  const raw = top.map(([v, d]) => [v, ((R - d) / (R * Math.max(d, 0.004))) ** 2]);
-  const sum = raw.reduce((a, e) => a + e[1], 0);
-  return raw.map(([v, w]) => [v, w / sum]);
+/** Returns a function that ties a point to eight skin vertices of a model. */
+function skinTies({ skin, jointNames, mainJoint, parentOf }, density, most, even) {
+  const isSkin = mainPiece(skin);
+  const related = (a, b) =>
+    a === b || parentOf[a] === b || parentOf[b] === a || (parentOf[a] && parentOf[a] === parentOf[b] && !/_0[123]_|thigh/.test(a));
+  const controls = new Map();
+  for (const joint of jointNames) {
+    const own = mainJoint.flatMap((j, v) => (j === joint && isSkin(v) ? [v] : []));
+    if (!own.length) continue;
+    const size = new THREE.Box3().setFromPoints(own.map((v) => at(skin.pos, v))).getSize(V()).length();
+    const count = Math.min(own.length, clamp(Math.round(size * density), 14, most));
+    const picked = [own[0]];
+    const d = own.map(() => Infinity);
+    while (picked.length < count) {
+      const last = at(skin.pos, picked[picked.length - 1]);
+      own.forEach((v, i) => (d[i] = Math.min(d[i], at(skin.pos, v).distanceToSquared(last))));
+      picked.push(own[d.indexOf(Math.max(...d))]);
+    }
+    controls.set(joint, picked);
+  }
+  // Weights fade to zero at the ninth vertex, so neighbors move alike
+  return (p, joint) => {
+    const near = [];
+    for (const [j, list] of controls) if (related(j, joint)) for (const v of list) near.push([v, at(skin.pos, v).distanceTo(p)]);
+    near.sort((a, b) => a[1] - b[1]);
+    const R = near[8][1] * 1.001;
+    const raw = near.slice(0, 8).map(([v, d]) => [v, even ? (1 - (d / R) ** 2) ** 2 : ((R - d) / (R * Math.max(d, 0.004))) ** 2]);
+    const sum = raw.reduce((a, e) => a + e[1], 0);
+    return raw.map(([v, w]) => [v, w / sum]);
+  };
 }
 
-// --- file ---
-const chunks = [];
-let size = 0;
-const bufferViews = [];
-const accessors = [];
-const push = (arr, type, componentType, extra = {}) => {
-  const buf = Buffer.from(arr.buffer, arr.byteOffset, arr.byteLength);
-  const pad = Buffer.alloc((4 - (buf.length % 4)) % 4);
-  bufferViews.push({ buffer: 0, byteOffset: size, byteLength: buf.length });
-  chunks.push(buf, pad);
-  size += buf.length + pad.length;
-  accessors.push({ bufferView: bufferViews.length - 1, componentType, count: arr.length / { SCALAR: 1, VEC3: 3, VEC4: 4 }[type], type, ...extra });
-  return accessors.length - 1;
-};
+// --- files ---
 /** Weights as bytes that sum to exactly 255 */
 const toBytes = (list) => {
   const out = list.map((w) => Math.round(w * 255));
   out[out.indexOf(Math.max(...out))] += 255 - out.reduce((a, b) => a + b, 0);
   return out;
 };
-function meshOf(name, list, material) {
+/** `offset` is where the model's origin is on the mannequin */
+function writeSkeleton(file, model, list, { offset = V(), density = 260, most = 110, even = false, extras = {} } = {}) {
+  const jointId = new Map(model.jointNames.map((n, i) => [n, i]));
+  const tie = skinTies(model, density, most, even);
   const pos = [];
   const index = [];
   const [joints, weights, b0, b1, w0, w1] = [[], [], [], [], [], []];
-  for (const m of list) {
+  for (const b of list) {
+    if (!jointId.has(b.joint)) throw new Error(`${file}: no joint ${b.joint} for ${b.name}`);
     const start = pos.length / 3;
-    for (const x of m.pos) pos.push(x);
-    for (const i of m.index) index.push(start + i);
-    m.weights.forEach((w, i) => {
-      const e = [...w, ...Array(4).fill([jointNames[0], 0])].slice(0, 4);
-      joints.push(...e.map(([j]) => jointId.get(j)));
-      weights.push(...toBytes(e.map((x) => x[1])));
-      const ties = bind(at(m.pos, i), firstJoint(w));
+    for (const i of b.index) index.push(start + i);
+    for (const point of pointsOf(b)) {
+      const p = point.sub(offset);
+      pos.push(...p.toArray());
+      joints.push(jointId.get(b.joint), 0, 0, 0);
+      weights.push(255, 0, 0, 0);
+      const ties = tie(p, b.joint);
       const bytes = toBytes(ties.map((x) => x[1]));
       b0.push(...ties.slice(0, 4).map((x) => x[0]));
       b1.push(...ties.slice(4).map((x) => x[0]));
       w0.push(...bytes.slice(0, 4));
       w1.push(...bytes.slice(4));
-    });
+    }
   }
-  if (pos.some((x) => !Number.isFinite(x))) throw new Error(`${name}: broken position`);
-  const box = new THREE.Box3().setFromArray(pos);
-  console.log(`${name}: ${pos.length / 3} vertices, ${index.length / 3} triangles`);
-  return {
-    name,
-    primitives: [
-      {
-        attributes: {
-          POSITION: push(Float32Array.from(pos), 'VEC3', 5126, { min: box.min.toArray(), max: box.max.toArray() }),
-          JOINTS_0: push(Uint8Array.from(joints), 'VEC4', 5121),
-          WEIGHTS_0: push(Uint8Array.from(weights), 'VEC4', 5121, { normalized: true }),
-          _BIND0: push(Uint16Array.from(b0), 'VEC4', 5123),
-          _BIND1: push(Uint16Array.from(b1), 'VEC4', 5123),
-          _BINDW0: push(Uint8Array.from(w0), 'VEC4', 5121, { normalized: true }),
-          _BINDW1: push(Uint8Array.from(w1), 'VEC4', 5121, { normalized: true }),
-        },
-        indices: push(Uint32Array.from(index), 'SCALAR', 5125),
-        material,
-      },
-    ],
+  if (pos.some((x) => !Number.isFinite(x))) throw new Error(`${file}: broken position`);
+
+  const chunks = [];
+  let size = 0;
+  const bufferViews = [];
+  const accessors = [];
+  const push = (arr, type, componentType, more = {}) => {
+    const buf = Buffer.from(arr.buffer, arr.byteOffset, arr.byteLength);
+    const pad = Buffer.alloc((4 - (buf.length % 4)) % 4);
+    bufferViews.push({ buffer: 0, byteOffset: size, byteLength: buf.length });
+    chunks.push(buf, pad);
+    size += buf.length + pad.length;
+    accessors.push({ bufferView: bufferViews.length - 1, componentType, count: arr.length / { SCALAR: 1, VEC3: 3, VEC4: 4 }[type], type, ...more });
+    return accessors.length - 1;
   };
-}
-const mesh = meshOf('Bones', bones, 0);
-let json = Buffer.from(
-  JSON.stringify({
-    asset: {
-      version: '2.0',
-      generator: 'Ink Studio skeleton builder',
-      copyright: 'BodyParts3D, (c) The Database Center for Life Science, licensed under CC Attribution 4.0 International. Changed: simplified, fitted to a mannequin.',
+  const box = new THREE.Box3().setFromArray(pos);
+  const primitive = {
+    attributes: {
+      POSITION: push(Float32Array.from(pos), 'VEC3', 5126, { min: box.min.toArray(), max: box.max.toArray() }),
+      JOINTS_0: push(Uint8Array.from(joints), 'VEC4', 5121),
+      WEIGHTS_0: push(Uint8Array.from(weights), 'VEC4', 5121, { normalized: true }),
+      _BIND0: push(Uint16Array.from(b0), 'VEC4', 5123),
+      _BIND1: push(Uint16Array.from(b1), 'VEC4', 5123),
+      _BINDW0: push(Uint8Array.from(w0), 'VEC4', 5121, { normalized: true }),
+      _BINDW1: push(Uint8Array.from(w1), 'VEC4', 5121, { normalized: true }),
     },
-    scene: 0,
-    scenes: [{ nodes: [0], extras: { skeleton: { skinVertices: skinCount } } }],
-    nodes: [{ name: mesh.name, mesh: 0 }],
-    meshes: [mesh],
-    materials: [{ name: 'Bone', pbrMetallicRoughness: { baseColorFactor: [0.8, 0.74, 0.6, 1], metallicFactor: 0, roughnessFactor: 0.6 } }],
-    buffers: [{ byteLength: size }],
-    bufferViews,
-    accessors,
-  })
-);
-json = Buffer.concat([json, Buffer.alloc((4 - (json.length % 4)) % 4, 0x20)]);
-const u32 = (...n) => Buffer.from(Uint32Array.from(n).buffer);
-const out = Buffer.concat([u32(0x46546c67, 2, 28 + json.length + size, json.length, 0x4e4f534a), json, u32(size, 0x004e4942), ...chunks]);
-fs.writeFileSync(path.join(outDir, 'skeleton.glb'), out);
-console.log(`skeleton.glb: ${(out.length / 1e6).toFixed(1)} MB`);
+    indices: push(Uint32Array.from(index), 'SCALAR', 5125),
+    material: 0,
+  };
+  let json = Buffer.from(
+    JSON.stringify({
+      asset: {
+        version: '2.0',
+        generator: 'Ink Studio skeleton builder',
+        copyright: 'BodyParts3D, (c) The Database Center for Life Science, licensed under CC Attribution 4.0 International. Changed: simplified, fitted to a mannequin.',
+      },
+      scene: 0,
+      scenes: [{ nodes: [0], extras: { skeleton: { skinVertices: model.skin.pos.length / 3, ...extras } } }],
+      nodes: [{ name: 'Bones', mesh: 0 }],
+      meshes: [{ name: 'Bones', primitives: [primitive] }],
+      materials: [{ name: 'Bone', pbrMetallicRoughness: { baseColorFactor: [0.8, 0.74, 0.6, 1], metallicFactor: 0, roughnessFactor: 0.6 } }],
+      buffers: [{ byteLength: size }],
+      bufferViews,
+      accessors,
+    })
+  );
+  json = Buffer.concat([json, Buffer.alloc((4 - (json.length % 4)) % 4, 0x20)]);
+  const u32 = (...n) => Buffer.from(Uint32Array.from(n).buffer);
+  const out = Buffer.concat([u32(0x46546c67, 2, 28 + json.length + size, json.length, 0x4e4f534a), json, u32(size, 0x004e4942), ...chunks]);
+  fs.writeFileSync(path.join(outDir, file), out);
+  console.log(`${file}: ${pos.length / 3} vertices, ${index.length / 3} triangles, ${(out.length / 1e6).toFixed(1)} MB`);
+}
+writeSkeleton('skeleton.glb', figure, bones);
+
+/** Keeps the part of a bone below a plane and closes the cut. */
+function clipBone(mesh, normal, limit) {
+  const above = pointsOf(mesh).map((p) => p.dot(normal) - limit);
+  const pos = [...mesh.pos];
+  const index = [];
+  const rim = [];
+  const cuts = new Map();
+  const cutAt = (a, b) => {
+    const key = a < b ? `${a}-${b}` : `${b}-${a}`;
+    if (!cuts.has(key)) {
+      cuts.set(key, pos.length / 3);
+      pos.push(...at(mesh.pos, a).lerp(at(mesh.pos, b), above[a] / (above[a] - above[b])).toArray());
+    }
+    return cuts.get(key);
+  };
+  for (let t = 0; t < mesh.index.length; t += 3) {
+    const poly = [];
+    const cut = [];
+    for (let e = 0; e < 3; e++) {
+      const [a, b] = [mesh.index[t + e], mesh.index[t + ((e + 1) % 3)]];
+      if (above[a] <= 0) poly.push(a);
+      if (above[a] <= 0 !== above[b] <= 0) {
+        cut.push(cutAt(a, b));
+        poly.push(cut[cut.length - 1]);
+      }
+    }
+    for (let i = 2; i < poly.length; i++) index.push(poly[0], poly[i - 1], poly[i]);
+    if (cut.length === 2) rim.push(above[mesh.index[t]] <= 0 ? cut : [cut[1], cut[0]]);
+  }
+  if (rim.length) {
+    const center = pos.length / 3;
+    pos.push(...meanOf(rim.map(([v]) => at(pos, v))).toArray());
+    for (const [p, q] of rim) {
+      // Own vertices, so the flat end keeps a hard edge
+      const n = pos.length / 3;
+      pos.push(...at(pos, q).toArray(), ...at(pos, p).toArray());
+      index.push(n, n + 1, center);
+    }
+  }
+  return { ...mesh, ...compact({ pos: Float32Array.from(pos), index: Uint32Array.from(index) }) };
+}
+for (const [file, s] of [['hand-left', '_l'], ['hand-right', '_r']]) {
+  const model = readModel(`${file}.glb`);
+  const wrist = man[`hand${s}`];
+  const up = man[`forearm${s}`].clone().sub(wrist).normalize();
+  const list = detailed
+    .filter((b) => b.joint.endsWith(s))
+    // The skin ends 7 cm above the wrist
+    .map((b) => (b.joint === `forearm${s}` ? clipBone(b, up, wrist.dot(up) + 0.066) : b));
+  writeSkeleton(`skeleton-${file}.glb`, model, list, { offset: wrist, density: 400 });
+}
+{
+  const model = readModel('head.glb');
+  const offset = man.head.clone().sub(V(...model.restJoints[model.jointNames.indexOf('head')]));
+  const isJaw = (b) => /mandible|\blower\b.*tooth/i.test(b.name);
+  const all = detailed.filter((b) => b.joint === 'head' || (b.joint === 'neck' && new THREE.Box3().setFromArray(b.pos).min.y > offset.y));
+  // The jaw comes last, so the app knows it by where it starts
+  const list = [...all.filter((b) => !isJaw(b)), ...all.filter(isJaw)];
+  // The inside of the braincase can't be seen, and shows through the thin bone when the head is reshaped
+  const vault = list.filter((b) => /frontal bone|parietal|occipital|temporal bone/i.test(b.name));
+  const inside = new THREE.Box3().setFromPoints(vault.flatMap(pointsOf)).getCenter(V());
+  let hidden = 0;
+  for (const b of vault) {
+    const index = [];
+    for (let t = 0; t < b.index.length; t += 3) {
+      const [p, q, o] = [0, 1, 2].map((k) => at(b.pos, b.index[t + k]));
+      const normal = q.clone().sub(p).cross(o.clone().sub(p)).normalize();
+      const middle = meanOf([p, q, o]);
+      const inward = normal.dot(inside.clone().sub(middle).normalize());
+      if (middle.y > dstEye.y + 0.025 && inward > 0.2) hidden++;
+      else index.push(b.index[t], b.index[t + 1], b.index[t + 2]);
+    }
+    Object.assign(b, compact({ pos: b.pos, index: Uint32Array.from(index) }));
+  }
+  console.log(`head: ${hidden} hidden triangles removed from ${vault.map((b) => b.name).join(', ')}`);
+  const jawStart = all.filter((b) => !isJaw(b)).reduce((n, b) => n + b.pos.length / 3, 0);
+  const points = list.flatMap(pointsOf).map((p) => p.sub(offset));
+
+  // It turns around its two highest points at the back, by as much as the open mouth lowers the chin
+  const mandible = list.find((b) => /mandible/i.test(b.name));
+  const first = list.slice(0, list.indexOf(mandible)).reduce((n, b) => n + b.pos.length / 3, 0);
+  const ids = Array.from({ length: mandible.pos.length / 3 }, (_, i) => first + i);
+  const backZ = new THREE.Box3().setFromArray(mandible.pos).min.z - offset.z;
+  const hinge = [1, -1].flatMap((X) =>
+    ids.filter((v) => points[v].x * X > 0 && points[v].z < backZ + 0.02).sort((a, b) => points[b].y - points[a].y).slice(0, 12)
+  );
+  const pivot = meanOf(hinge.map((v) => points[v].clone()));
+  const chin = ids.filter((v) => Math.abs(points[v].x) < 0.01).reduce((a, v) => (points[v].z - points[v].y > points[a].z - points[a].y ? v : a), ids[0]);
+  const isSkin = mainPiece(model.skin);
+  const open = model.shapeAt('face:exprMouthOpen+');
+  const near = Array.from({ length: model.skin.pos.length / 3 }, (_, v) => v)
+    .filter(isSkin)
+    .sort((a, b) => at(model.skin.pos, a).distanceToSquared(points[chin]) - at(model.skin.pos, b).distanceToSquared(points[chin]))
+    .slice(0, 12);
+  const drop = meanOf(near.map((v) => open.get(v)?.clone() ?? V()));
+  const angle = drop.length() / points[chin].distanceTo(pivot);
+  console.log('jaw opens by', ((angle * 180) / Math.PI).toFixed(1), 'degrees, chin moves', drop.toArray().map((x) => (x * 1000).toFixed(1)).join(' '), 'mm');
+  if (!(angle > 0.02 && angle < 0.7)) throw new Error('The jaw would open by a wrong angle');
+  writeSkeleton('skeleton-head.glb', model, list, { offset, density: 400, most: 130, even: true, extras: { jaw: { start: jawStart, hinge, angle } } });
+}

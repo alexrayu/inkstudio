@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { createSkeleton, shapeSkeleton, showSkinOrBones, type FigureShift, type FigureSkeleton } from './figureSkeleton';
-import { faceShapeWeights, type FaceValues } from './faceShape';
+import { boneFace, faceShapeWeights, type FaceValues } from './faceShape';
 import { resetJoint } from './jointHandles3D';
 
 /** Body sliders, each 0..1. 0.5 everywhere is the model's rest shape. */
@@ -15,7 +15,7 @@ export interface BodyShape {
 export type HandCurls = [number, number, number, number, number];
 export type HandSide = 'left' | 'right';
 
-/** What the full figure shows: its body or only the skeleton */
+/** What a figure, hand, or head shows: its skin or only the bones */
 export type FigureView = 'skin' | 'bones';
 
 export interface MannequinState {
@@ -184,9 +184,9 @@ export function applyBodyShape(body: MannequinBody, shape: BodyShape, face: Face
 }
 
 /** How far the skin and joints are from the rest shape */
-function figureShift(body: MannequinBody, shape: BodyShape): FigureShift {
+function figureShift(body: MannequinBody, shape: BodyShape, face: FaceValues): FigureShift {
   const { extras, restPositions, shapeDeltas } = body;
-  const weights = shapeWeights(shape, extras.axes);
+  const weights = new Map([...shapeWeights(shape, extras.axes), ...faceShapeWeights(face)]);
   const skin = new Float32Array(restPositions.length);
   for (const { name, deltas } of shapeDeltas) {
     const w = weights.get(name);
@@ -207,10 +207,14 @@ function figureShift(body: MannequinBody, shape: BodyShape): FigureShift {
 }
 
 /** Shows the skin or the bones, and fits the bones to the body sliders. Hidden ones wait until they are shown. */
-export function applyFigureView(body: MannequinBody, { view, shape }: Pick<MannequinState, 'view' | 'shape'>): void {
+export function applyFigureView(
+  body: MannequinBody,
+  { view, shape, face }: Pick<MannequinState, 'view' | 'shape' | 'face'>
+): void {
   showSkinOrBones(body, view);
   if (!body.skeleton || view === 'skin') return;
-  shapeSkeleton(body.skeleton, figureShift(body, { ...shape, muscle: 0.5, weight: 0.5 }), figureShift(body, shape));
+  const follow = figureShift(body, { ...shape, muscle: 0.5, weight: 0.5 }, boneFace(face));
+  shapeSkeleton(body.skeleton, follow, figureShift(body, shape, face), face.exprMouthOpen ?? 0);
 }
 
 export function addSkeleton(body: MannequinBody, model: Parameters<typeof createSkeleton>[1]): void {

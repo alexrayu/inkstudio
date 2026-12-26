@@ -2,13 +2,23 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { FigureView, MannequinBody } from './mannequinBody';
 
-/** Bones of the full figure, tied to skin vertices of the mannequin by tools/mannequin/skeleton.mjs */
+/** Bones of a figure, hand, or head, tied to skin vertices of its model by tools/mannequin/skeleton.mjs */
 export interface FigureSkeleton {
   mesh: THREE.SkinnedMesh;
   rest: Float32Array;
   /** Eight skin vertices per vertex and how much it follows each */
   ties: Uint16Array;
   tieWeights: Float32Array;
+  jaw: Jaw | null;
+}
+
+/** The lower jaw of the head: all vertices from `start` on */
+interface Jaw {
+  start: number;
+  /** Vertices around the two joints it turns on */
+  hinge: number[];
+  /** Turn of a fully open mouth, in radians */
+  angle: number;
 }
 
 /** Positions of the skin and joints for some body sliders, both as shifts from the rest shape */
@@ -20,6 +30,7 @@ export interface FigureShift {
 interface SkeletonModel {
   skinVertices: number;
   bones: THREE.Mesh;
+  jaw: Jaw | null;
 }
 
 export async function parseSkeleton(data: ArrayBuffer): Promise<SkeletonModel> {
@@ -27,29 +38,38 @@ export async function parseSkeleton(data: ArrayBuffer): Promise<SkeletonModel> {
   return {
     skinVertices: scene.userData.skeleton.skinVertices,
     bones: scene.getObjectByName('Bones') as THREE.Mesh,
+    jaw: scene.userData.skeleton.jaw ?? null,
   };
 }
 
-let loading: Promise<SkeletonModel> | null = null;
+const loading = new Map<string, Promise<SkeletonModel>>();
 
-/** The file is only read when a figure first needs it, and then kept for the others. */
+export function skeletonFile(body: MannequinBody): string {
+  if (body.isFullFigure) return 'skeleton.glb';
+  return body.hasFace ? 'skeleton-head.glb' : `skeleton-hand-${body.hands[0]}.glb`;
+}
+
+/** A file is only read when a model first needs it, and then kept for the others. */
 export function loadSkeleton(url: string): Promise<SkeletonModel> {
-  loading ??= fetch(url)
+  const started = loading.get(url);
+  if (started) return started;
+  const next = fetch(url)
     .then((res) => {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return res.arrayBuffer();
     })
     .then(parseSkeleton)
     .catch((err) => {
-      loading = null;
+      loading.delete(url);
       throw err;
     });
-  return loading;
+  loading.set(url, next);
+  return next;
 }
 
 export function createSkeleton(body: MannequinBody, model: SkeletonModel): FigureSkeleton {
   if (model.skinVertices !== body.restPositions.length / 3) {
-    throw new Error('skeleton.glb was built for another mannequin.glb');
+    throw new Error(`${skeletonFile(body)} was built for another model`);
   }
   const source = model.bones;
   const from = source.geometry.attributes;
@@ -73,7 +93,9 @@ export function createSkeleton(body: MannequinBody, model: SkeletonModel): Figur
   geometry.setAttribute('skinWeight', from.skinWeight.clone());
   geometry.setIndex(source.geometry.index!.clone());
 
-  const material = (source.material as THREE.Material).clone();
+  const material = (source.material as THREE.MeshStandardMaterial).clone();
+  // The loader turns this on for files without normals, which are computed here
+  material.flatShading = false;
   material.side = THREE.DoubleSide;
   const mesh = new THREE.SkinnedMesh(geometry, material);
   mesh.name = source.name;
@@ -91,14 +113,14 @@ export function createSkeleton(body: MannequinBody, model: SkeletonModel): Figur
   mesh.scale.copy(body.mesh.scale);
   mesh.updateMatrixWorld(true);
   mesh.bind(body.mesh.skeleton, body.mesh.bindMatrix);
-  return { mesh, rest, ties, tieWeights };
+  return { mesh, rest, ties, tieWeights, jaw: model.jaw };
 }
 
 /**
  * Moves the bones with the body. `follow` is the shape it takes, and `target` the one the joints are in:
- * a heavy body shifts the joints but doesn't make the bones thicker.
+ * a heavy body shifts the joints but doesn't make the bones thicker. `mouthOpen` is 0..1.
  */
-export function shapeSkeleton(skeleton: FigureSkeleton, follow: FigureShift, target: FigureShift): void {
+export function shapeSkeleton(skeleton: FigureSkeleton, follow: FigureShift, target: FigureShift, mouthOpen = 0): void {
   const { rest, ties, tieWeights } = skeleton;
   const { position, skinIndex, skinWeight } = skeleton.mesh.geometry.attributes;
   const out = position.array as Float32Array;
@@ -123,6 +145,17 @@ export function shapeSkeleton(skeleton: FigureSkeleton, follow: FigureShift, tar
     out[v * 3] = x;
     out[v * 3 + 1] = y;
     out[v * 3 + 2] = z;
+  }
+  if (skeleton.jaw && mouthOpen) {
+    const { start, hinge, angle } = skeleton.jaw;
+    const mean = (k: number) => hinge.reduce((sum, v) => sum + out[v * 3 + k], 0) / hinge.length;
+    const [py, pz] = [mean(1), mean(2)];
+    const [sin, cos] = [Math.sin(angle * mouthOpen), Math.cos(angle * mouthOpen)];
+    for (let i = start * 3; i < out.length; i += 3) {
+      const [y, z] = [out[i + 1] - py, out[i + 2] - pz];
+      out[i + 1] = py + y * cos - z * sin;
+      out[i + 2] = pz + y * sin + z * cos;
+    }
   }
   position.needsUpdate = true;
   skeleton.mesh.geometry.computeVertexNormals();

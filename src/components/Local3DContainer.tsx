@@ -39,7 +39,7 @@ import {
   resetMannequinPose,
   setupMannequinBody,
 } from '../utils/mannequinBody';
-import { loadSkeleton } from '../utils/figureSkeleton';
+import { loadSkeleton, skeletonFile } from '../utils/figureSkeleton';
 import { modelAssetUrl } from '../utils/materials3D';
 import {
   createJointHandles,
@@ -543,14 +543,15 @@ export const Local3DContainer: React.FC<Local3DContainerProps> = ({
     );
   }, []);
 
-  // Shows the skin or bones each figure is set to. The skeleton file is loaded on first use.
+  // Shows the skin or bones each model is set to. A skeleton file is loaded on first use.
   const syncFigureViews = useCallback(() => {
     for (const obj of objectsRef.current) {
       const { body, mannequin } = obj;
-      if (!body?.isFullFigure || !mannequin) continue;
+      if (!body || !mannequin) continue;
       applyFigureView(body, mannequin);
       if (mannequin.view === 'skin' || body.skeleton) continue;
-      loadSkeleton(modelAssetUrl('skeleton.glb'))
+      const file = skeletonFile(body);
+      loadSkeleton(modelAssetUrl(file))
         .then((model) => {
           // It may have been removed for good, or loaded by an earlier call
           if (body.skeleton || objectPoolRef.current.get(obj.id) !== obj) return;
@@ -561,7 +562,7 @@ export const Local3DContainer: React.FC<Local3DContainerProps> = ({
         })
         .catch((err) => {
           console.error('[3D] Skeleton load error:', err);
-          uiStoreActions.showToast(t('Failed to load 3D model "{name}".', { name: 'skeleton.glb' }));
+          uiStoreActions.showToast(t('Failed to load 3D model "{name}".', { name: file }));
         });
     }
   }, [t]);
@@ -2030,7 +2031,8 @@ export const Local3DContainer: React.FC<Local3DContainerProps> = ({
       applyHandCurls(body, 'left', next.hands.left, prev.hands.left);
       applyHandCurls(body, 'right', next.hands.right, prev.hands.right);
       setActiveMannequin(next);
-      if (prev.view !== next.view || JSON.stringify(prev.shape) !== JSON.stringify(next.shape)) syncFigureViews();
+      const look = ({ view, shape, face }: MannequinState) => JSON.stringify([view, shape, face]);
+      if (look(prev) !== look(next)) syncFigureViews();
       syncIKHandlesToBones(mannequinBonesRef.current, ikHandlesRef.current);
       requestRender();
     },
