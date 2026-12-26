@@ -1352,9 +1352,9 @@ export function useDocumentLifecycle({
         );
         if (doc.skippedCorrectionLayers) {
           void uiStoreActions.alertDialogInTurn({
-            title: t('Correction Layers Left Out'),
+            title: t('Correction Layers Look Different'),
             message: t(
-              '{count} correction layer(s) of "{name}" were not imported. Colors can differ from Clip Studio Paint.',
+              '{count} correction layer(s) of "{name}" were left out or act on fewer layers than before. Colors can differ from Clip Studio Paint.',
               { count: doc.skippedCorrectionLayers, name: file.name }
             ),
           });

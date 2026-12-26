@@ -427,6 +427,34 @@ mod tests {
         assert!(crate::file_open::OPENABLE_LAUNCH_EXTS.contains(&CLIP_WORK_EXT));
     }
 
+    #[test]
+    fn pages_keep_their_correction_layers() {
+        let tmp = TempDir::new();
+        let work = work_file("DefaultPageColorType = 0", &[(2, 0, 0, ".:a.clip")]);
+        let source = write_work(&tmp, work, &[("a.clip", 200)]);
+        // From bottom to top: Colors, Threshold, and one of an unknown kind
+        let page = "CREATE TABLE Canvas(CanvasUnit, CanvasWidth, CanvasHeight, CanvasResolution, CanvasRootFolder);
+             INSERT INTO Canvas VALUES(0, 200, 300, 100, 1);
+             CREATE TABLE Layer(MainId, LayerName, LayerFolder, LayerFirstChildIndex, LayerNextIndex, LayerType,
+                LayerVisibility, FilterLayerInfo);
+             INSERT INTO Layer VALUES
+                (1, '', 1, 2, 0, 256, 1, NULL),
+                (2, 'Colors', 0, 0, 3, 1, 1, NULL),
+                (3, 'Threshold', 0, 0, 4, 4098, 1, x'000000080000000400000040'),
+                (4, 'Unknown', 0, 0, 0, 4098, 1, x'000000FF00000000');";
+        std::fs::write(tmp.0.join("clip/a.clip"), database(page)).unwrap();
+        let (_, imported) = run(&source, &tmp.0.join("Book.inkproj"), |_, _| {}).unwrap().unwrap();
+        assert_eq!(imported.skipped_correction_layers, 1);
+        let doc = read_doc(&imported.project.pages[0].path);
+        let layer = |name: &str| &doc.layers.iter().find(|l| l.meta.name == name).unwrap().meta;
+        assert_eq!(layer("Threshold").layer_type, ink_engine::LayerType::Adjustment);
+        assert_eq!(
+            layer("Threshold").adjustment_data,
+            Some(serde_json::json!({ "type": "binarization", "threshold": 64.0 }))
+        );
+        assert!(doc.layers.iter().all(|l| l.meta.name != "Unknown"));
+    }
+
     /// Imports a real work: `INK_TEST_CMC=<file> cargo test ... -- --ignored --nocapture`.
     #[test]
     #[ignore]

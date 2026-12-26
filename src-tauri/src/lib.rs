@@ -1,4 +1,5 @@
 mod clip_writer;
+mod clip_correction;
 pub mod clip_parser;
 mod csp_fonts;
 mod csp_import;
