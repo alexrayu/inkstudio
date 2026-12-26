@@ -83,7 +83,7 @@ export interface ComicProject {
 /** A project made from a Clip Studio Paint multi-page work. */
 export interface ClipImportResult {
   project: ComicProject;
-  /** Correction layers of all pages that were left out. */
+  /** Correction layers of all pages that were left out or act on fewer layers. */
   skippedCorrectionLayers: number;
 }
 

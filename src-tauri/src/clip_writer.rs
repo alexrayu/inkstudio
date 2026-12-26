@@ -1521,6 +1521,39 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn correction_layers_stay_in_the_file_and_cannot_be_changed() {
+        // Above everything: an inversion, and one of an unknown kind that the app leaves out
+        let sql = "ALTER TABLE Layer ADD COLUMN FilterLayerInfo BLOB;
+            UPDATE Layer SET LayerNextIndex = 20 WHERE MainId = 9;
+            INSERT INTO Layer VALUES (20, 'Invert', 0, 0, 21, 4098, 0, 0, 0, 0, x'0000000600000000');
+            INSERT INTO Layer VALUES (21, 'Unknown', 0, 0, 0, 4098, 0, 0, 0, 0, x'000000FF00000000');";
+        let file = build(&[raster(2, COLOR, (0, 0))], sql);
+        let settings = |file: &[u8]| {
+            let chunks = read_chunks(file).unwrap();
+            let db = open_database(&chunks[chunks.len() - 2].data).unwrap();
+            let rows = query_table(&db, &get_table_names(&db), "Layer");
+            rows.iter()
+                .filter_map(|r| Some((get_i64(r, &["LayerNextIndex"], -1), get_bytes(r, &["FilterLayerInfo"])?.to_vec())))
+                .collect::<Vec<_>>()
+        };
+        let mut document = open_original(&file).unwrap();
+        assert_eq!(document.layers[0].meta.name, "Invert");
+        assert_eq!(document.layers[0].meta.layer_type, LayerType::Adjustment);
+        paint(&mut document, "L2", RectI32::new(300, 300, 8, 8), RED);
+        let saved = save(&file, &document, None).unwrap();
+        assert_ne!(saved, file);
+        assert_eq!(settings(&saved), settings(&file));
+        assert_eq!(settings(&saved).len(), 2);
+        let reopened = open_original(&saved).unwrap();
+        assert_eq!(at(&reopened, "L2", 303, 303), RED);
+        assert_eq!(reopened.layers[0].meta.adjustment_data, document.layers[0].meta.adjustment_data);
+
+        let brightness = serde_json::json!({ "type": "brightness-contrast", "brightness": 10, "contrast": 0 });
+        document.layers[0].meta.adjustment_data = Some(brightness);
+        assert!(save(&file, &document, None).unwrap_err().contains("adjustmentData"));
+    }
+
+    #[test]
     fn the_schema_of_a_file_cannot_change_the_result() {
         let trigger = "CREATE TRIGGER t AFTER UPDATE ON Offscreen BEGIN UPDATE Layer SET LayerName = 'x'; END;";
         let file = build(&[raster(2, COLOR, (0, 0))], trigger);

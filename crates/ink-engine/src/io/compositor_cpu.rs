@@ -10,6 +10,7 @@ use crate::compositor::lut::{
     build_adjustment_lut_rgba8, evaluate_color_balance_pixel, parse_adjustment_data,
     ParsedAdjustment,
 };
+use crate::compositor::shaders::clip_color_cpu;
 use crate::document::{
     BlendMode, CanvasTextureConfig, Document, LayerNode, LayerNodeMeta,
 };
@@ -263,6 +264,28 @@ pub(crate) fn blend_channel(mode: BlendMode, cb: f32, cs: f32) -> f32 {
             }
         }
         BlendMode::Hue | BlendMode::Saturation | BlendMode::Color | BlendMode::Luminosity => cs,
+    }
+}
+
+/// Blends whole colors like `evaluate_blend_mode` of the GPU: `blend_channel` cannot do the modes
+/// that mix hue, saturation and luminosity.
+fn blend_color(mode: BlendMode, cb: [f32; 3], cs: [f32; 3]) -> [f32; 3] {
+    let lum = |c: [f32; 3]| 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2];
+    let min = |c: [f32; 3]| c[0].min(c[1]).min(c[2]);
+    let sat = |c: [f32; 3]| c[0].max(c[1]).max(c[2]) - min(c);
+    let with_lum = |c: [f32; 3], of: [f32; 3]| clip_color_cpu(c.map(|v| v + lum(of) - lum(c)));
+    let with_sat = |c: [f32; 3], of: [f32; 3]| {
+        let range = sat(c);
+        if range <= 0.0001 { [0.0; 3] } else { c.map(|v| (v - min(c)) * sat(of) / range) }
+    };
+    match mode {
+        BlendMode::DarkerColor => if lum(cs) < lum(cb) { cs } else { cb },
+        BlendMode::LighterColor => if lum(cs) > lum(cb) { cs } else { cb },
+        BlendMode::Hue => with_lum(with_sat(cs, cb), cb),
+        BlendMode::Saturation => with_lum(with_sat(cb, cs), cb),
+        BlendMode::Color => with_lum(cs, cb),
+        BlendMode::Luminosity => with_lum(cb, cs),
+        _ => std::array::from_fn(|c| blend_channel(mode, cb[c], cs[c])),
     }
 }
 
@@ -1103,7 +1126,7 @@ impl CompiledAdjustment {
             ParsedAdjustment::Binarization { threshold } => Some(Self::Binarization { threshold }),
             other => {
                 let (mode, lut) = build_adjustment_lut_rgba8(&other);
-                if mode == 1 {
+                if matches!(mode, 1 | 6) {
                     Some(Self::GradientMapLut(lut))
                 } else {
                     Some(Self::PerChannelLut(lut))
@@ -1174,14 +1197,11 @@ impl CompiledAdjustment {
                 Self::Binarization { threshold } => binarize_pixel([r, g, b], *threshold),
             };
 
-            let (tr, tg, tb) = if is_normal {
-                (ar as f32 / 255.0, ag as f32 / 255.0, ab as f32 / 255.0)
+            let target = [ar, ag, ab].map(|v| v as f32 / 255.0);
+            let [tr, tg, tb] = if is_normal {
+                target
             } else {
-                (
-                    blend_channel(blend_mode, r as f32 / 255.0, ar as f32 / 255.0),
-                    blend_channel(blend_mode, g as f32 / 255.0, ag as f32 / 255.0),
-                    blend_channel(blend_mode, b as f32 / 255.0, ab as f32 / 255.0),
-                )
+                blend_color(blend_mode, [r, g, b].map(|v| v as f32 / 255.0), target)
             };
 
             let inv = 1.0 - strength;

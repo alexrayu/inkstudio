@@ -412,7 +412,8 @@ pub fn evaluate_color_balance_pixel(
 /// - `1`: luminance LUT (`gradient-map`)
 /// - `2`: analytic color-balance (also populates a neutral LUT fallback)
 /// - `3`: analytic hue/saturation, `4`: threshold (both leave the LUT unused)
-/// - `5`: per-channel LUT with hard steps (`posterization`)
+/// - `5`: per-channel LUT with hard steps (`posterization`, and curves or levels that jump)
+/// - `6`: luminance LUT with hard steps (`gradient-map` that jumps)
 pub fn build_adjustment_lut_rgba8(adj: &ParsedAdjustment) -> (u32, [u8; 1024]) {
     let mut out = [255u8; 1024];
     match adj {
@@ -428,7 +429,7 @@ pub fn build_adjustment_lut_rgba8(adj: &ParsedAdjustment) -> (u32, [u8; 1024]) {
                 out[o + 2] = master[bl[i] as usize];
                 out[o + 3] = 255;
             }
-            (0, out)
+            (per_channel_mode(&out), out)
         }
         ParsedAdjustment::Levels {
             black_point,
@@ -456,10 +457,11 @@ pub fn build_adjustment_lut_rgba8(adj: &ParsedAdjustment) -> (u32, [u8; 1024]) {
                 };
                 out[o + 3] = 255;
             }
-            (0, out)
+            (per_channel_mode(&out), out)
         }
         ParsedAdjustment::GradientMap { stops, smooth } => {
-            (1, build_gradient_map_lut(stops, *smooth))
+            let lut = build_gradient_map_lut(stops, *smooth);
+            (if has_hard_step(&lut) { 6 } else { 1 }, lut)
         }
         ParsedAdjustment::ColorBalance {
             shadows,
@@ -488,11 +490,31 @@ pub fn build_adjustment_lut_rgba8(adj: &ParsedAdjustment) -> (u32, [u8; 1024]) {
         ParsedAdjustment::Uniform(spec) => {
             let ramp: Vec<u8> = (0..=255u8).flat_map(|v| [v, v, v, 255]).collect();
             out.copy_from_slice(&apply_tonal_rgba8(&ramp, 256, 1, spec));
-            (if matches!(spec, TonalSpec::Posterization { .. }) { 5 } else { 0 }, out)
+            let stepped = matches!(spec, TonalSpec::Posterization { .. });
+            (if stepped { 5 } else { per_channel_mode(&out) }, out)
         }
         ParsedAdjustment::HueSaturation { .. } => (3, out),
         ParsedAdjustment::Binarization { .. } => (4, out),
     }
+}
+
+/// A jump between two flat parts is a hard step. Filtering would show colors there that the 8-bit
+/// export never has.
+const HARD_STEP: u8 = 8;
+
+fn has_hard_step(lut: &[u8; 1024]) -> bool {
+    let change = |i: usize| match (lut.get(i), lut.get(i + 4)) {
+        (Some(v), Some(next)) => next.abs_diff(*v),
+        _ => 0,
+    };
+    (0..lut.len()).any(|i| {
+        let slope = change(i + 4).max(i.checked_sub(4).map_or(0, change));
+        change(i) >= HARD_STEP && slope <= change(i) / 8
+    })
+}
+
+fn per_channel_mode(lut: &[u8; 1024]) -> u32 {
+    if has_hard_step(lut) { 5 } else { 0 }
 }
 
 static NEXT_LUT_VIEW_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -591,6 +613,10 @@ impl AdjustmentLutCache {
 
     pub fn get_view_with_id(&self, layer_id: &str) -> Option<(&wgpu::TextureView, u64)> {
         self.entries.get(layer_id).map(|e| (&e.view, e.view_id))
+    }
+
+    pub fn adj_mode(&self, layer_id: &str) -> u32 {
+        self.entries.get(layer_id).map_or(0, |e| e.adj_mode)
     }
 
     pub fn retain_layers_tracked(

@@ -422,9 +422,9 @@ export const projectManager = {
     await projectManager.openPage(project.pages[0].id);
     if (skippedCorrectionLayers > 0) {
       void uiStoreActions.alertDialogInTurn({
-        title: t('Correction Layers Left Out'),
+        title: t('Correction Layers Look Different'),
         message: t(
-          '{count} correction layer(s) of "{name}" were not imported. Colors can differ from Clip Studio Paint.',
+          '{count} correction layer(s) of "{name}" were left out or act on fewer layers than before. Colors can differ from Clip Studio Paint.',
           { count: skippedCorrectionLayers, name: project.title }
         ),
       });

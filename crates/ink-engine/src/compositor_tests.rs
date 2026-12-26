@@ -521,6 +521,17 @@ fn test_adjustment_luts_and_color_balance_accuracy() {
     assert_eq!(mode, 0);
     assert_eq!(bytes.len(), 256 * 4);
     assert_eq!(bytes[0], 255);
+    // Many small steps are steps too, a steep gamma curve is not
+    let steps: Vec<[u32; 2]> =
+        (0..20).flat_map(|i| [[i * 13, i * 13], [(i * 13 + 12).min(255), i * 13]]).collect();
+    for (data, mode) in [
+        (serde_json::json!({ "type": "curves", "curves": { "rgb": steps } }), 5),
+        (serde_json::json!({ "type": "levels", "gamma": 2.2 }), 0),
+        (serde_json::json!({ "type": "levels", "blackPoint": 40, "gamma": 2.2 }), 0),
+    ] {
+        let parsed = parse_adjustment_data(&data).unwrap();
+        assert_eq!(build_adjustment_lut_rgba8(&parsed).0, mode, "{data}");
+    }
 }
 
 #[test]
@@ -1640,6 +1651,65 @@ fn test_correction_layers_match_the_tonal_commands() {
     }
 }
 
+/// The blend modes that mix hue, saturation and luminosity work on correction layers on the CPU too.
+#[test]
+fn test_correction_layers_blend_whole_colors_like_the_gpu() {
+    use crate::io::compositor_cpu::CompiledAdjustment;
+
+    let mut meta = LayerNodeMeta::new_raster("adj", "Adj");
+    meta.layer_type = LayerType::Adjustment;
+    meta.adjustment_data = Some(serde_json::json!({ "type": "gradient-map", "interpolation": "linear",
+        "stops": [{ "position": 0, "color": "#402010" }, { "position": 1, "color": "#ffa060" }] }));
+    let compiled = CompiledAdjustment::from_meta(&meta).unwrap();
+    let blend = |mode, mut px: [u8; 4]| {
+        compiled.apply_to_tile(&mut px, 1.0, mode, None, None);
+        px
+    };
+    // Color keeps the luminosity below: brown on mid gray has the 0.3 / 0.59 / 0.11 mean of the gray
+    let [r, g, b, _] = blend(BlendMode::Color, [128, 128, 128, 255]).map(f32::from);
+    assert!((0.3 * r + 0.59 * g + 0.11 * b - 128.0).abs() < 1.5 && r > g && g > b, "{r} {g} {b}");
+
+    let _dx12_guard = crate::lock_dx12_test();
+    let Some(mut renderer) = try_headless_renderer(64, 64) else {
+        return;
+    };
+    let colors: [[u8; 4]; 6] = [
+        [0, 0, 0, 255],
+        [255, 255, 255, 255],
+        [128, 128, 128, 255],
+        [200, 120, 40, 255],
+        [40, 90, 210, 255],
+        [20, 230, 60, 255],
+    ];
+    for mode in [
+        BlendMode::Hue,
+        BlendMode::Saturation,
+        BlendMode::Color,
+        BlendMode::Luminosity,
+        BlendMode::DarkerColor,
+        BlendMode::LighterColor,
+    ] {
+        meta.blend_mode = mode;
+        let mut doc = make_empty_doc("doc-correction-blend", 48, 8);
+        for meta in [meta.clone(), LayerNodeMeta::new_raster("base", "Base")] {
+            let grid = SparseLayerGrid::new(TileFormat::Color32Bit);
+            doc.layers.push(LayerNode { meta, grid });
+        }
+        for (x, color) in colors.iter().enumerate() {
+            fill_layer_rect(&mut doc, "base", RectI32::new(x as i32 * 8, 0, 8, 8), *color);
+        }
+        let (w, _, rgba) =
+            renderer.render_document_flattened(&doc, None, &FlattenOptions::default()).unwrap();
+        for (x, color) in colors.iter().enumerate() {
+            let (got, want) = (pixel_at(&rgba, w, x as u32 * 8 + 4, 4), blend(mode, *color));
+            assert!(
+                got.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 3),
+                "{mode:?} on {color:?}: GPU {got:?}, CPU {want:?}"
+            );
+        }
+    }
+}
+
 /// Corrections with hard steps give only their own colors, also on values between two 8-bit steps.
 #[test]
 fn test_stepped_corrections_have_no_colors_in_between() {
@@ -1657,6 +1727,14 @@ fn test_stepped_corrections_have_no_colors_in_between() {
         serde_json::json!({ "type": "posterization", "levels": 2 }),
         serde_json::json!({ "type": "binarization", "threshold": 128 }),
         serde_json::json!({ "type": "binarization", "threshold": 74 }),
+        serde_json::json!({ "type": "curves",
+            "curves": { "rgb": [[0, 0], [127, 0], [128, 255], [255, 255]] } }),
+        serde_json::json!({ "type": "levels", "blackPoint": 127, "whitePoint": 128, "gamma": 1 }),
+        serde_json::json!({ "type": "curves",
+            "curves": { "rgb": [[0, 0], [1, 255], [255, 255]] } }),
+        serde_json::json!({ "type": "gradient-map", "interpolation": "linear", "stops": [
+            { "position": 0, "color": "#000000" }, { "position": 0.5, "color": "#000000" },
+            { "position": 0.5, "color": "#ffffff" }, { "position": 1, "color": "#ffffff" }] }),
     ] {
         let mut adjustment = LayerNodeMeta::new_raster("adj", "Adj");
         adjustment.layer_type = LayerType::Adjustment;

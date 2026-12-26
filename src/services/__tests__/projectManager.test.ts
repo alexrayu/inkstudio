@@ -180,7 +180,7 @@ describe('projectManager', () => {
     answers.project_import_clip = { project: project('a'), skippedCorrectionLayers: 2 };
     await projectManager.open('/clip/Book.cmc');
     expect(alertInTurn).toHaveBeenLastCalledWith(
-      expect.objectContaining({ title: 'Correction Layers Left Out', message: expect.stringContaining('2 correction') })
+      expect.objectContaining({ title: 'Correction Layers Look Different', message: expect.stringContaining('2 correction') })
     );
     alertInTurn.mockRestore();
     alert.mockRestore();

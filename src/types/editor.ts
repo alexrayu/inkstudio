@@ -1898,7 +1898,7 @@ export interface LoadedDocument {
   previewDataUrl?: string;
   /** Persisted active work time in milliseconds (restored from .ink, .sora, .psd/.psb). */
   workTimeMs?: number;
-  /** Visible Clip Studio correction layers that the import left out. */
+  /** Visible Clip Studio correction layers that the import left out or that act on fewer layers. */
   skippedCorrectionLayers?: number;
 }
 
