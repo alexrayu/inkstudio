@@ -325,19 +325,22 @@ it('lists added fonts before the installed ones and marks missing fonts', async 
   }
 });
 
-it('loads the bundled font from the app, also without the desktop app', async () => {
+it.each([
+  ['Walrus Manga', 'WalrusManga'],
+  ['Walrus Manga Compact', 'WalrusMangaCompact'],
+])('loads the bundled font %s from the app, also without the desktop app', async (label, file) => {
   vi.stubGlobal('window', {});
   const { ensureTextFont, getPrivateFonts, isTextFontReady, privateFontFamilies } = await load();
   const { TEXT_FONT_PRESETS } = await import('../textSettings');
-  const preset = TEXT_FONT_PRESETS.find((p) => p.label === 'Walrus Manga')!.value;
+  const preset = TEXT_FONT_PRESETS.find((p) => p.label === label)!.value;
   expect(isTextFontReady(preset)).toBe(false);
   await ensureTextFont(preset);
   expect(isTextFontReady(preset)).toBe(true);
   expect([...added].map(({ data, descriptors }) => [data, descriptors.weight, descriptors.style])).toEqual([
-    ['url("/fonts/WalrusManga-Regular.woff2")', '400', 'normal'],
-    ['url("/fonts/WalrusManga-Italic.woff2")', '400', 'italic'],
-    ['url("/fonts/WalrusManga-Bold.woff2")', '700', 'normal'],
-    ['url("/fonts/WalrusManga-BoldItalic.woff2")', '700', 'italic'],
+    [`url("/fonts/${file}-Regular.woff2")`, '400', 'normal'],
+    [`url("/fonts/${file}-Italic.woff2")`, '400', 'italic'],
+    [`url("/fonts/${file}-Bold.woff2")`, '700', 'normal'],
+    [`url("/fonts/${file}-BoldItalic.woff2")`, '700', 'italic'],
   ]);
   for (const { data } of added) {
     const path = `public${String(data).slice('url("'.length, -2)}`;

@@ -44,17 +44,19 @@ interface PrivateFontsState {
 }
 
 /** The fonts that come with the app in `public/fonts`, by the name of their file. */
-const BUNDLED_FONTS: ReadonlyArray<PrivateFont> = [
-  { id: 'WalrusManga-Regular', style: 'Regular', weight: '400', italic: false },
-  { id: 'WalrusManga-Italic', style: 'Italic', weight: '400', italic: true },
-  { id: 'WalrusManga-Bold', style: 'Bold', weight: '700', italic: false },
-  { id: 'WalrusManga-BoldItalic', style: 'Bold Italic', weight: '700', italic: true },
-].map(({ id, style, weight, italic }) => {
-  const family = 'Walrus Manga';
-  const names = [family, `${family} ${style}`];
-  const face = { index: 0, family, names, weight, italic, stretch: '100%', installed: false };
-  return { id, size: 0, faces: [face] };
-});
+const BUNDLED_FONTS: ReadonlyArray<PrivateFont> = ['Walrus Manga', 'Walrus Manga Compact'].flatMap((family) =>
+  [
+    { style: 'Regular', weight: '400', italic: false },
+    { style: 'Italic', weight: '400', italic: true },
+    { style: 'Bold', weight: '700', italic: false },
+    { style: 'Bold Italic', weight: '700', italic: true },
+  ].map(({ style, weight, italic }) => {
+    const id = `${family}-${style}`.replace(/ /g, '');
+    const names = [family, `${family} ${style}`];
+    const face = { index: 0, family, names, weight, italic, stretch: '100%', installed: false };
+    return { id, size: 0, faces: [face] };
+  })
+);
 
 let state: PrivateFontsState = { fonts: [], version: 0 };
 let listRequest: Promise<void> | null = null;
