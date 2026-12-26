@@ -1080,6 +1080,11 @@ export interface TextSettings {
   tateChuYoko?: TateChuYokoMax;
   opacity?: number; // 0.05..1, default 1
   maxWidth?: number | null; // optional word-wrap box width in canvas px
+  // Shape of this one text, around its top-left corner (see utils/textTransform)
+  rotation?: number; // degrees, clockwise
+  scaleX?: number; // stretch of the width, default 1
+  scaleY?: number; // stretch of the height, default 1
+  skewX?: number; // slant in degrees
 }
 
 export interface TextLayerData extends TextSettings {

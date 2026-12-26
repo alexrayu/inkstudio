@@ -1,4 +1,5 @@
 import { TateChuYokoMax, TextLayerData, TextSettings } from '../types/editor';
+import { cleanTextTransform } from './textTransform';
 import { hasTateChuYokoRun } from './mangaTextEngine';
 import { isPrivateFontName } from './privateFonts';
 import { safeLocalStorageGetItem, safeLocalStorageSetItem } from './safeStorage';
@@ -215,6 +216,7 @@ export function normalizeTextSettings(raw?: Partial<TextSettings> | null): TextS
     ...safeStyle,
     text: typeof raw?.text === 'string' ? raw.text : '',
     maxWidth,
+    ...cleanTextTransform(raw ?? {}),
   };
 }
 
