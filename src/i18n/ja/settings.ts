@@ -68,6 +68,8 @@ export const JA_SETTINGS: TranslationDictionary = {
   'Cursor Coordinates': 'カーソル座標',
   'Stylus Pressure Readout': '筆圧インジケーター',
   'Application': 'アプリケーション',
+  'Confirm before deleting brushes': 'ブラシを削除する前に確認する',
+  'Deleting a whole group of brushes always asks': 'グループごと削除するときは常に確認します',
   'Confirm before closing Ink Studio': 'Ink Studio を閉じる前に確認する',
   'Ask for confirmation when closing the application with no unsaved canvases':
     '未保存のキャンバスがない状態でアプリを終了するときに確認メッセージを表示します',

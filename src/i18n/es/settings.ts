@@ -68,6 +68,9 @@ export const ES_SETTINGS: TranslationDictionary = {
   'Cursor Coordinates': 'Coordenadas del cursor',
   'Stylus Pressure Readout': 'Indicador de presión del lápiz',
   'Application': 'Aplicación',
+  'Confirm before deleting brushes': 'Confirmar antes de eliminar pinceles',
+  'Deleting a whole group of brushes always asks':
+    'Al eliminar un grupo entero de pinceles siempre se pregunta',
   'Confirm before closing Ink Studio': 'Confirmar antes de cerrar Ink Studio',
   'Ask for confirmation when closing the application with no unsaved canvases':
     'Pedir confirmación al cerrar la aplicación si no hay lienzos sin guardar',
