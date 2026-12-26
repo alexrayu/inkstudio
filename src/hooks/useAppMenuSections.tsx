@@ -1015,7 +1015,6 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
             disabled:
               !hasOpenDocument ||
               !activeLayer ||
-              isFolderLikeLayer(activeLayer) ||
               activeLayer.type === 'adjustment',
             onClick: () => handleOpenLayerStylesModal(activeLayerId),
           },

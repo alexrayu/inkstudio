@@ -1050,6 +1050,7 @@ pub fn parse_psd_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocume
                     color_label: None,
                     is_reference: false,
                     adjustment_data: None,
+                    styles: None,
                 });
             }
 
@@ -1098,6 +1099,7 @@ pub fn parse_psd_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocume
                 color_label: None,
                 is_reference: false,
                 adjustment_data: None,
+                styles: None,
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -1149,6 +1151,7 @@ pub fn parse_psd_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocume
                 color_label: None,
                 is_reference: false,
                 adjustment_data: None,
+                styles: None,
             });
         }
     }

@@ -374,6 +374,17 @@ describe('Document tab layer isolation across CLIP/PSD open, switch, and close',
     expect(useUiStore.getState().appView).toBe('home');
   });
 
+  it('marks the document as unsaved when the styles of a layer change', () => {
+    mountAppHarness();
+    createDefaultCanvas();
+    expect(Boolean(useDocumentStore.getState().documents[0].isDirty)).toBe(false);
+    const stroke = { enabled: true, size: 4, color: '#ffffff', position: 'outside' as const, opacity: 1 };
+    act(() => {
+      layerMgrApi!.updateLayerStyles(layerMgrApi!.layers[0].id, { stroke });
+    });
+    expect(useDocumentStore.getState().documents[0].isDirty).toBe(true);
+  });
+
   it('preserves default document layers when opening a CLIP/PSD alongside it, when selecting it, and after closing the CLIP/PSD', async () => {
     vi.spyOn(globalTimelapseManager, 'attachOrRestoreSession').mockImplementation(async () => {
       await new Promise((r) => setTimeout(r, 15));

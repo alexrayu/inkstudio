@@ -269,6 +269,7 @@ describe('IPC contracts and bug-audit regression suite', () => {
           hasMask: true,
           maskEnabled: true,
           maskLinked: true,
+          styles: { stroke: { enabled: true, size: 4, color: '#ffffff', position: 'outside', opacity: 1 } },
         },
         {
           id: 'child-1',
@@ -288,6 +289,7 @@ describe('IPC contracts and bug-audit regression suite', () => {
       const mergedLayer = merged!.nextLayers.find((l) => l.id === 'merged-1');
       expect(mergedLayer?.hasMask).toBe(true);
       expect(mergedLayer?.blendMode).toBe('normal');
+      expect(mergedLayer?.styles).toEqual(layers[0].styles);
     });
 
     it('reparents preserved raster child to null when its parent folder is deleted in batch delete', () => {

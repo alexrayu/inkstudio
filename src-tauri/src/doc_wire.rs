@@ -150,6 +150,8 @@ pub struct AssembledLayer {
     pub is_reference: bool,
     /// Settings of an `adjustment` layer.
     pub adjustment_data: Option<serde_json::Value>,
+    /// `LayerStyles` of the layer.
+    pub styles: Option<serde_json::Value>,
 }
 
 /// Complete parsed document ready for direct zero-copy hydration into `ink-engine`

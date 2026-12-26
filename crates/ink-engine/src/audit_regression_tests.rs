@@ -377,6 +377,8 @@ fn test_merge_folder_normalizes_passthrough_and_respects_nested_visibility() {
 
     let mut folder = LayerNodeMeta::new_folder("f-root", "Group");
     folder.blend_mode = BlendMode::PassThrough;
+    let styles = Some(serde_json::json!({ "stroke": { "enabled": true, "size": 4, "color": "#ffffff" } }));
+    folder.styles = styles.clone();
     doc.add_layer(folder, Some(0), false, false);
 
     let mut hidden_sub = LayerNodeMeta::new_folder("f-hidden", "Hidden Sub");
@@ -399,6 +401,7 @@ fn test_merge_folder_normalizes_passthrough_and_respects_nested_visibility() {
     let merged = doc.layer("merged-out").expect("merged layer created");
     assert_eq!(merged.meta.layer_type, LayerType::Raster);
     assert_eq!(merged.meta.blend_mode, BlendMode::Normal);
+    assert_eq!(merged.meta.styles, styles);
     // Child inside hidden subfolder must NOT bleed into merged pixels
     let px = pick_color_document_for_layer(&doc, 4, 4, false, Some("merged-out"), None);
     assert_eq!(px.a, 0);

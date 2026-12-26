@@ -603,7 +603,7 @@ export function useLayerPropertiesAndMasks(
     (id: string, styles: LayerStyles) => {
       const prev = layersRef.current;
       const target = prev.find((l) => l.id === id);
-      if (!target || isFolderLikeLayer(target)) return;
+      if (!target || target.type === 'adjustment') return;
       const next = prev.map((l) => (l.id === id ? { ...l, styles } : l));
       layersRef.current = next;
       setLayers(next);

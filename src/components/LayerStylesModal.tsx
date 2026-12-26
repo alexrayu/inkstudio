@@ -16,6 +16,9 @@ export interface LayerStylesModalProps {
   onApply: (styles: LayerStyles) => void;
 }
 
+/** Widest stroke of the panels, in pixels. The engine draws it without gaps up to 128. */
+export const MAX_STROKE_SIZE = 100;
+
 export const DEFAULT_STROKE: LayerStyleStroke = {
   enabled: false,
   size: 4,
@@ -440,8 +443,9 @@ export const LayerStylesModal: React.FC<LayerStylesModalProps> = ({
                   </div>
                   <input
                     type="range"
-                    min="1"
-                    max="100"
+                    min="0.5"
+                    max={MAX_STROKE_SIZE}
+                    step="0.1"
                     value={stroke.size}
                     onChange={(e) => setStroke((s) => ({ ...s, size: Number(e.target.value) }))}
                     className="w-full"

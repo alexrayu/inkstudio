@@ -8,6 +8,7 @@ import {
   FilterType,
   LayerColorLabel,
   LayerItem,
+  LayerStyles,
   LayerTreeDelta,
   isFolderLikeLayer,
 } from './types/editor';
@@ -2035,6 +2036,14 @@ export function App() {
     [checkCollabLayerEdit, layerMgr.toggleLayerColor]
   );
 
+  const handleGuardedUpdateLayerStyles = useCallback(
+    (id: string, styles: LayerStyles) => {
+      if (!checkCollabLayerEdit(id)) return;
+      layerMgr.updateLayerStyles(id, styles);
+    },
+    [checkCollabLayerEdit, layerMgr.updateLayerStyles]
+  );
+
   const handleGuardedSetLayerColorLabel = useCallback(
     (id: string, colorLabel: LayerColorLabel) => {
       if (!checkCollabLayerEdit(id)) return;
@@ -3067,6 +3076,7 @@ export function App() {
       toggleTone={handleToggleTone}
       setToneSettings={layerMgr.setToneSettings}
       toggleLayerColor={handleGuardedToggleLayerColor}
+      updateLayerStyles={handleGuardedUpdateLayerStyles}
       setLayerColor={layerMgr.setLayerColor}
       setLayerSubColor={layerMgr.setLayerSubColor}
       setLayerExpressionColor={handleRecordedSetExpressionColor}

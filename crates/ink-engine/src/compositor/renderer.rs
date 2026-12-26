@@ -4004,8 +4004,8 @@ impl WgpuCompositor {
                         gpu_stroke_overlay.as_ref().filter(|ov| ov.brush_engine.is_active())
                     {
                         let scale = view.camera.zoom * view.dpr;
-                        let styles = parse_layer_styles(active_layer.meta.styles.as_ref());
-                        let style_pad = (styles.max_margin_doc_px() * scale).ceil() as i32;
+                        let style_margin = style_margin_through_folders(doc, active_layer, |_| 1.0);
+                        let style_pad = (style_margin * scale).ceil() as i32;
                         let has_live_impasto = overlay
                             .live_impasto
                             .as_ref()
@@ -4067,7 +4067,7 @@ impl WgpuCompositor {
                             && !eval.above_dirty
                             && !remote_drafts_active
                             && !has_live_impasto
-                            && !styles.has_active()
+                            && style_pad == 0
                             && self.live_fused_override.unwrap_or_else(live_fused_enabled)
                             && self.last_final_scene_sig.is_some()
                             && self.last_final_scene_sig
@@ -4813,8 +4813,8 @@ impl WgpuCompositor {
                     } else {
                         // Legacy Phase 3 radial dab preview path (retained for compositor unit tests)
                         let dab_scissor = if !needs_init && !eval.below_dirty && !eval.above_dirty && !pending_dabs.is_empty() {
-                            let styles = parse_layer_styles(active_layer.meta.styles.as_ref());
-                            let style_pad = (styles.max_margin_doc_px() * view.camera.zoom * view.dpr).ceil() as i32;
+                            let style_margin = style_margin_through_folders(doc, active_layer, |_| 1.0);
+                            let style_pad = (style_margin * view.camera.zoom * view.dpr).ceil() as i32;
                             dabs_dirty_scissor(pending_dabs, &view, 6 + style_pad)
                         } else {
                             Some(full_scissor)
@@ -4908,8 +4908,8 @@ impl WgpuCompositor {
                             })
                     {
                         let scale = view.camera.zoom * view.dpr;
-                        let styles = parse_layer_styles(active_layer.meta.styles.as_ref());
-                        let style_pad = (styles.max_margin_doc_px() * scale).ceil() as i32;
+                        let style_margin = style_margin_through_folders(doc, active_layer, |_| 1.0);
+                        let style_pad = (style_margin * scale).ceil() as i32;
                         let imp_pad = if active_layer.grid.has_impasto() {
                             (13.0 * scale).ceil() as i32 + 4
                         } else {
@@ -5358,11 +5358,9 @@ impl WgpuCompositor {
         let max_style_doc_margin = doc
             .layers
             .iter()
-            .enumerate()
-            .filter(|(_, l)| is_node_visible(l, &options.cel_visibility_overrides))
-            .map(|(i, l)| {
-                let layer_scale = placements.get(i).map_or(1.0, Placement::scale);
-                parse_layer_styles(l.meta.styles.as_ref()).max_margin_doc_px() * layer_scale
+            .filter(|l| is_node_visible(l, &options.cel_visibility_overrides))
+            .map(|l| {
+                style_margin_through_folders(doc, l, |i| placements.get(i).map_or(1.0, Placement::scale))
             })
             .fold(0.0f32, f32::max);
         let has_visible_impasto = doc.layers.iter().any(|l| {
@@ -5376,7 +5374,7 @@ impl WgpuCompositor {
         // Cover full 13 doc-px impasto directional raymarch + Sobel + bilinear margin across chunk boundaries
         let impasto_doc_margin = if has_visible_impasto { 16.0f32 } else { 0.0f32 };
         let max_doc_margin = max_style_doc_margin.max(impasto_doc_margin);
-        let pad_px = (((max_doc_margin * scale).ceil().min(256.0) as u32) + 3) & !3;
+        let pad_px = (((max_doc_margin * scale).ceil().min(512.0) as u32) + 3) & !3;
 
         let max_chunk_core = (2048u32.saturating_sub(pad_px * 2) & !3).max(256);
         let mut out_rgba = vec![0u8; (out_w as usize) * (out_h as usize) * 4];
@@ -6681,6 +6679,18 @@ struct PassCtx<'a> {
     suppress_layer_mask: bool,
 }
 
+impl PassCtx<'_> {
+    /// Area of the content that styles read to draw `scissor`.
+    fn styled_content_scissor(&self, styles: &ParsedLayerStyles, scissor: ScissorRect) -> ScissorRect {
+        if !styles.has_active() {
+            return scissor;
+        }
+        let margin = styles.max_margin_doc_px() * self.view.camera.zoom * self.view.dpr;
+        let pad = (margin.ceil() as u32).saturating_add(4);
+        scissor.expand(pad, self.view.viewport_w, self.view.viewport_h)
+    }
+}
+
 fn clear_surface(
     pipelines: &CompositorPipelines,
     targets: &CompositorTargets,
@@ -7164,6 +7174,23 @@ fn render_tree_node(
     ctx.view = outer_view;
 }
 
+/// Margin in document pixels that the styles of `layer` and of its folders add around new paint.
+/// `scale` is the scale at which the layer with this index is placed.
+fn style_margin_through_folders(doc: &Document, layer: &LayerNode, scale: impl Fn(usize) -> f32) -> f32 {
+    let mut margin = 0.0;
+    let mut next = Some(layer.meta.id.as_str());
+    // A damaged file can have folders inside each other in a circle
+    for _ in 0..64 {
+        let Some(i) = next.and_then(|id| doc.layer_index(id)) else {
+            break;
+        };
+        let meta = &doc.layers[i].meta;
+        margin += parse_layer_styles(meta.styles.as_ref()).max_margin_doc_px() * scale(i);
+        next = meta.parent_id.as_deref();
+    }
+    margin
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_folder_node(
     ctx: &mut PassCtx<'_>,
@@ -7213,7 +7240,8 @@ fn render_folder_node(
     // Isolated Folder: render children onto `Folder(folder_depth)`, then composite onto `dst`
     ctx.targets.ensure_folder_depth(ctx.device, folder_depth);
     let folder_surf = SurfaceId::Folder(folder_depth);
-    clear_surface(ctx.pipelines, ctx.targets, encoder, folder_surf, scissor);
+    let content_scissor = ctx.styled_content_scissor(&styles, scissor);
+    clear_surface(ctx.pipelines, ctx.targets, encoder, folder_surf, content_scissor);
 
     for grp in &child_groups {
         render_group(
@@ -7228,7 +7256,7 @@ fn render_folder_node(
             clip_depth,
             frame_depth,
             false,
-            scissor,
+            content_scissor,
         );
     }
 
@@ -7244,34 +7272,19 @@ fn render_folder_node(
         None
     };
 
-    if styles.has_active() {
-        apply_styles_to_surface_and_blit(
-            ctx,
-            encoder,
-            folder_surf,
-            &styles,
-            eff_opacity,
-            folder_blend,
-            dst,
-            mask_id,
-            outer_clip,
-            source_atop,
-            scissor,
-        );
-    } else {
-        blit_surface_onto(
-            ctx,
-            encoder,
-            folder_surf,
-            dst,
-            folder_blend,
-            eff_opacity,
-            mask_id,
-            outer_clip,
-            source_atop,
-            scissor,
-        );
-    }
+    blit_folder_onto(
+        ctx,
+        encoder,
+        folder_depth,
+        &styles,
+        eff_opacity,
+        folder_blend,
+        dst,
+        mask_id,
+        outer_clip,
+        source_atop,
+        scissor,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -7304,10 +7317,12 @@ fn render_frame_folder_node(
         || outer_clip.is_some()
         || source_atop;
 
+    let content_scissor = ctx.styled_content_scissor(&styles, scissor);
+
     let render_target = if is_isolated {
         ctx.targets.ensure_folder_depth(ctx.device, folder_depth);
         let f_surf = SurfaceId::Folder(folder_depth);
-        clear_surface(ctx.pipelines, ctx.targets, encoder, f_surf, scissor);
+        clear_surface(ctx.pipelines, ctx.targets, encoder, f_surf, content_scissor);
         f_surf
     } else {
         dst
@@ -7326,14 +7341,14 @@ fn render_frame_folder_node(
     let child_clip = if !clip_verts.is_empty() {
         ctx.targets.ensure_frame_depth(ctx.device, frame_depth);
         let mask_surf = SurfaceId::FrameMask(frame_depth);
-        clear_surface(ctx.pipelines, ctx.targets, encoder, mask_surf, scissor);
+        clear_surface(ctx.pipelines, ctx.targets, encoder, mask_surf, content_scissor);
         draw_frame_polygons(
             ctx,
             encoder,
             mask_surf,
             &clip_verts,
             [1.0, 1.0, 1.0, 1.0],
-            scissor,
+            content_scissor,
         );
         Some(mask_surf)
     } else {
@@ -7359,7 +7374,7 @@ fn render_frame_folder_node(
                     render_target,
                     &verts,
                     [fill_rgb[0], fill_rgb[1], fill_rgb[2], 1.0],
-                    scissor,
+                    content_scissor,
                 );
             }
         }
@@ -7381,7 +7396,7 @@ fn render_frame_folder_node(
             clip_depth,
             frame_depth + 1,
             false,
-            scissor,
+            content_scissor,
         );
     }
 
@@ -7410,7 +7425,7 @@ fn render_frame_folder_node(
                     render_target,
                     &verts,
                     [stroke_rgb[0], stroke_rgb[1], stroke_rgb[2], coverage],
-                    scissor,
+                    content_scissor,
                 );
             }
         }
@@ -7428,35 +7443,88 @@ fn render_frame_folder_node(
         } else {
             None
         };
-        if styles.has_active() {
-            apply_styles_to_surface_and_blit(
-                ctx,
-                encoder,
-                render_target,
-                &styles,
-                eff_opacity,
-                blend,
-                dst,
-                mask_id,
-                outer_clip,
-                source_atop,
-                scissor,
-            );
-        } else {
-            blit_surface_onto(
-                ctx,
-                encoder,
-                render_target,
-                dst,
-                blend,
-                eff_opacity,
-                mask_id,
-                outer_clip,
-                source_atop,
-                scissor,
-            );
-        }
+        blit_folder_onto(
+            ctx,
+            encoder,
+            folder_depth,
+            &styles,
+            eff_opacity,
+            blend,
+            dst,
+            mask_id,
+            outer_clip,
+            source_atop,
+            scissor,
+        );
     }
+}
+
+/// Composites the finished `Folder(folder_depth)` surface. The mask cuts the content before the
+/// styles are drawn, as it does for a layer, so a stroke follows the edge of the mask.
+#[allow(clippy::too_many_arguments)]
+fn blit_folder_onto(
+    ctx: &mut PassCtx<'_>,
+    encoder: &mut wgpu::CommandEncoder,
+    folder_depth: usize,
+    styles: &ParsedLayerStyles,
+    eff_opacity: f32,
+    blend: BlendMode,
+    dst: SurfaceId,
+    mask_id: Option<&str>,
+    outer_clip: Option<SurfaceId>,
+    source_atop: bool,
+    scissor: ScissorRect,
+) {
+    let folder_surf = SurfaceId::Folder(folder_depth);
+    if !styles.has_active() {
+        blit_surface_onto(
+            ctx,
+            encoder,
+            folder_surf,
+            dst,
+            blend,
+            eff_opacity,
+            mask_id,
+            outer_clip,
+            source_atop,
+            scissor,
+        );
+        return;
+    }
+    let src = if mask_id.is_some() {
+        // The surface of the next depth is free again: the children are drawn
+        ctx.targets.ensure_folder_depth(ctx.device, folder_depth + 1);
+        let masked = SurfaceId::Folder(folder_depth + 1);
+        let content_scissor = ctx.styled_content_scissor(styles, scissor);
+        clear_surface(ctx.pipelines, ctx.targets, encoder, masked, content_scissor);
+        blit_surface_onto(
+            ctx,
+            encoder,
+            folder_surf,
+            masked,
+            BlendMode::Normal,
+            1.0,
+            mask_id,
+            None,
+            false,
+            content_scissor,
+        );
+        masked
+    } else {
+        folder_surf
+    };
+    apply_styles_to_surface_and_blit(
+        ctx,
+        encoder,
+        src,
+        styles,
+        eff_opacity,
+        blend,
+        dst,
+        outer_clip,
+        source_atop,
+        scissor,
+    );
 }
 
 fn draw_frame_polygons(
@@ -7853,10 +7921,7 @@ fn render_styled_layer(
     let src_id = if is_live {
         SurfaceId::ActiveUnit
     } else {
-        let style_src_pad = ((styles.max_margin_doc_px() * ctx.view.camera.zoom * ctx.view.dpr)
-            .ceil() as u32)
-            .saturating_add(4);
-        let src_scissor = scissor.expand(style_src_pad, ctx.view.viewport_w, ctx.view.viewport_h);
+        let src_scissor = ctx.styled_content_scissor(styles, scissor);
         ctx.targets.ensure_style_src(ctx.device);
         clear_surface(ctx.pipelines, ctx.targets, encoder, SurfaceId::StyleSrc, src_scissor);
         render_raster_layer_tiles(
@@ -7881,7 +7946,6 @@ fn render_styled_layer(
         eff_opacity,
         blend,
         dst,
-        None,
         outer_clip,
         source_atop,
         scissor,
@@ -7897,7 +7961,6 @@ fn apply_styles_to_surface_and_blit(
     eff_opacity: f32,
     blend: BlendMode,
     dst: SurfaceId,
-    mask_layer_id: Option<&str>,
     outer_clip: Option<SurfaceId>,
     source_atop: bool,
     scissor: ScissorRect,
@@ -7927,7 +7990,7 @@ fn apply_styles_to_surface_and_blit(
         dst,
         blend,
         eff_opacity,
-        mask_layer_id,
+        None,
         outer_clip,
         source_atop,
         scissor,
