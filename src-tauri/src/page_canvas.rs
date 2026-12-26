@@ -7,12 +7,13 @@ use ink_engine::{
     tiles::{parse_hex_rgba8, RectI32, SparseLayerGrid, TileCoord, TileFormat, TILE_SIZE_I32},
     BlendMode, CanvasDimensions, Document, LayerNode, LayerNodeMeta, LayerType,
 };
+use ink_engine::document::doc::{
+    keep_rulers_on_page, SPREAD_LEFT_FOLDER as LEFT_FOLDER, SPREAD_RIGHT_FOLDER as RIGHT_FOLDER,
+};
 use rayon::prelude::*;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
-const LEFT_FOLDER: &str = "spread-left-";
-const RIGHT_FOLDER: &str = "spread-right-";
 /// The empty layer above both pages, for drawing across the fold.
 const SPREAD_LAYER: &str = "spread-layer-";
 
@@ -86,7 +87,7 @@ fn items<'a>(value: &'a mut Value, key: &str) -> impl Iterator<Item = &'a mut Va
     value.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten()
 }
 
-/// Text, strokes and frames, which are stored apart from the pixels.
+/// Text, strokes, frames and rulers, which are stored apart from the pixels.
 fn move_content(meta: &mut LayerNodeMeta, dx: i32, dy: i32) {
     if let Some(text) = &mut meta.text_data {
         move_point(text, dx, dy);
@@ -96,6 +97,10 @@ fn move_content(meta: &mut LayerNodeMeta, dx: i32, dy: i32) {
             point.x += dx as f64;
             point.y += dy as f64;
         }
+    }
+    for ruler in meta.rulers.iter_mut().flatten() {
+        ruler.x += dx as f64;
+        ruler.y += dy as f64;
     }
     for stroke in meta.vector_strokes.as_mut().and_then(Value::as_array_mut).into_iter().flatten() {
         for knot in items(stroke, "knots") {
@@ -211,6 +216,10 @@ fn make_ids_unique(doc: &mut Document, taken: &HashSet<String>) {
     }
 }
 
+fn has_rulers(node: &LayerNode) -> bool {
+    node.meta.rulers.as_ref().is_some_and(|r| !r.is_empty())
+}
+
 /// The color of a background that nothing was painted on.
 fn clean_background(doc: &Document) -> Option<[u8; 4]> {
     let node = doc.layers.last()?;
@@ -249,6 +258,12 @@ fn page_folder(
     canvas: (u32, u32),
     shared_background: Option<[u8; 4]>,
 ) -> Result<Vec<LayerNode>, String> {
+    // What is left of the spread that this page was in before is an ordinary folder
+    let is_left_over = |id: &str| id.starts_with(LEFT_FOLDER) || id.starts_with(RIGHT_FOLDER);
+    let ids = doc.layers.iter().map(|l| l.meta.id.clone());
+    for id in ids.filter(|id| is_left_over(id)).collect::<Vec<_>>() {
+        rename_page_folder(&mut doc, &id);
+    }
     let (w, h) = (doc.dimensions.width, doc.dimensions.height);
     let crosses_fold = |p: &Point2D| if x == 0 { p.x > w as f64 } else { p.x < 0.0 };
     // These would reach over to the other page. A folder with a mask and its own paper keeps the
@@ -258,7 +273,8 @@ fn page_folder(
             || l.meta.comic_frames.iter().flatten().any(|f| f.polygon.iter().any(crosses_fold))
     });
     let color = clean_background(&doc);
-    if color.is_some() && (color.is_some_and(|c| c[3] == 0) || (color == shared_background && !is_isolated)) {
+    let is_covered = color.is_some_and(|c| c[3] == 0) || (color == shared_background && !is_isolated);
+    if color.is_some() && is_covered && !doc.layers.last().is_some_and(has_rulers) {
         doc.layers.pop();
     }
     // What is left of a background becomes an ordinary layer: the app fills the whole canvas when
@@ -348,7 +364,12 @@ pub fn combine(
     let to_right = size.width as i32;
     doc.work_time_ms = left.work_time_ms.saturating_add(right.work_time_ms);
     doc.canvas_texture = left.canvas_texture.clone().or_else(|| right.canvas_texture.clone());
-    doc.perspective_ruler = left.perspective_ruler.clone().or_else(|| {
+    // Imported rulers that are not in use are switched off
+    let is_on = |d: &Document| {
+        d.perspective_ruler.as_ref().is_some_and(|r| r.get("enabled") == Some(&Value::Bool(true)))
+    };
+    let left_ruler = left.perspective_ruler.clone().filter(|_| is_on(&left) || !is_on(&right));
+    doc.perspective_ruler = left_ruler.or_else(|| {
         let mut ruler = right.perspective_ruler.clone()?;
         items(&mut ruler, "vps").for_each(|vp| move_point(vp, to_right, 0));
         Some(ruler)
@@ -415,6 +436,33 @@ fn is_folder_visible(doc: &Document, folder: &LayerNode, inside: &HashSet<String
     })
 }
 
+/// Makes the folder of a page an ordinary one: only the pages of a spread keep their rulers to
+/// themselves. The animation finds its layers by id too.
+fn rename_page_folder(doc: &mut Document, old: &str) {
+    fn rename_in(value: &mut Value, old: &str, new: &str) {
+        match value {
+            Value::String(s) if s == old => *s = new.to_string(),
+            Value::Array(list) => list.iter_mut().for_each(|v| rename_in(v, old, new)),
+            Value::Object(map) => {
+                if let Some(v) = map.remove(old) {
+                    map.insert(new.to_string(), v);
+                }
+                map.values_mut().for_each(|v| rename_in(v, old, new));
+            }
+            _ => {}
+        }
+    }
+    let new = format!("folder-{old}");
+    let metas = doc.layers.iter_mut().map(|l| &mut l.meta);
+    let ids = metas.flat_map(|m| [Some(&mut m.id), m.parent_id.as_mut()]).flatten();
+    for id in ids.chain(doc.active_layer_id.as_mut()).filter(|id| *id == old) {
+        id.clone_from(&new);
+    }
+    if let Some(timeline) = &mut doc.animation_timeline {
+        rename_in(timeline, old, &new);
+    }
+}
+
 /// Cuts one page out of a spread. Folders made by [`combine`] are taken apart again when they
 /// have not been changed.
 pub fn cut_page(doc: &mut Document, is_left: bool) -> Result<(), String> {
@@ -437,6 +485,12 @@ pub fn cut_page(doc: &mut Document, is_left: bool) -> Result<(), String> {
         let inside = descendants(doc, &doc.layers[at].meta.id);
         if !is_folder_visible(doc, &doc.layers[at], &inside) {
             doc.layers.retain(|l| !inside.contains(&l.meta.id));
+        } else {
+            let id = doc.layers[at].meta.id.clone();
+            // Rulers of the other page do not reach this one
+            let layers = doc.layers.iter_mut().map(|l| &mut l.meta);
+            layers.filter(|m| inside.contains(&m.id)).for_each(keep_rulers_on_page);
+            rename_page_folder(doc, &id);
         }
     }
     if let Some(at) = find(doc, own) {
@@ -448,6 +502,7 @@ pub fn cut_page(doc: &mut Document, is_left: bool) -> Result<(), String> {
             && meta.blend_mode == BlendMode::PassThrough
             && meta.clipped != Some(true)
             && meta.styles.is_none()
+            && !has_rulers(folder)
             && (!folder.grid.has_mask || is_mask_uniform(folder, doc.dimensions, 255));
         if is_untouched {
             let folder = doc.layers.remove(at).meta;
@@ -456,6 +511,9 @@ pub fn cut_page(doc: &mut Document, is_left: bool) -> Result<(), String> {
                     node.meta.parent_id = folder.parent_id.clone();
                 }
             }
+        } else {
+            let id = folder.meta.id.clone();
+            rename_page_folder(doc, &id);
         }
     }
     let drawable = |l: &LayerNode| {
@@ -463,7 +521,7 @@ pub fn cut_page(doc: &mut Document, is_left: bool) -> Result<(), String> {
     };
     if doc.layers.iter().filter(|l| drawable(l)).count() > 1 {
         doc.layers.retain(|l| {
-            !(l.meta.id.starts_with(SPREAD_LAYER) && drawable(l) && l.grid.tiles.is_empty())
+            !(l.meta.id.starts_with(SPREAD_LAYER) && drawable(l) && l.grid.tiles.is_empty() && !has_rulers(l))
         });
     }
     if !doc.layers.iter().any(|l| Some(&l.meta.id) == doc.active_layer_id.as_ref()) {

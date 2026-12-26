@@ -1335,6 +1335,62 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn rulers_stay_on_their_page_of_a_spread() {
+        for is_nested in [false, true] {
+            let tmp = TempDir::new();
+            let (path, snap) = make(&tmp, 2);
+            let mut doc = load_page(&snap.pages[0]);
+            let ruler = serde_json::json!([{ "id": "r", "kind": "radial", "scope": "all", "x": 50, "y": 60 }]);
+            let rulers: Option<Vec<ink_engine::stroke::LayerRuler>> = serde_json::from_value(ruler).unwrap();
+            if is_nested {
+                let mut folder = LayerNodeMeta::new_folder("outer", "outer");
+                folder.parent_id = None;
+                doc.add_layer(folder, Some(0), false, false);
+                let mut inner = LayerNodeMeta::new_raster("inner", "inner");
+                inner.parent_id = Some("outer".to_string());
+                inner.rulers = rulers;
+                doc.add_layer(inner, Some(1), false, false);
+            } else {
+                // On the background, which is only dropped when nothing is on it
+                doc.layers.last_mut().unwrap().meta.rulers = rulers;
+            }
+            write_ink_document_to_file(&doc, Path::new(&snap.pages[0].path), 1, None).unwrap();
+            let place = |doc: &Document| {
+                let mut layers = doc.layers.iter().filter(|l| l.meta.rulers.is_some());
+                let ruler = &layers.next().unwrap().meta.rulers.as_ref().unwrap()[0];
+                assert!(layers.next().is_none());
+                (ruler.x, ruler.y)
+            };
+
+            let combined = combine_pages(&path, &snap.pages[0].id).unwrap();
+            let spread = load_page(&combined.pages[0]);
+            assert_eq!(place(&spread), (450.0, 60.0));
+            // Only the layers in the folder of that page snap to it
+            let page_of = |layer: &LayerNode| {
+                let mut top = layer;
+                while let Some(parent) = &top.meta.parent_id {
+                    top = spread.layer(parent).unwrap();
+                }
+                top.meta.id.clone()
+            };
+            let page = page_of(spread.layers.iter().find(|l| l.meta.rulers.is_some()).unwrap());
+            let mut counts = [0, 0];
+            for layer in spread.layers.iter().filter(|l| l.meta.parent_id.is_some()) {
+                let is_same_page = page_of(layer) == page;
+                let rulers = spread.rulers_for_layer(&layer.meta.id, &Default::default());
+                assert_eq!(!rulers.is_empty(), is_same_page, "{}", layer.meta.name);
+                counts[usize::from(is_same_page)] += 1;
+            }
+            assert!(counts.iter().all(|&n| n > 0));
+            let split = split_spread(&path, &combined.pages[0].id).unwrap();
+            let after = load_page(&split.pages[0]);
+            assert_eq!(place(&after), (50.0, 60.0));
+            let snaps = |l: &LayerNode| !after.rulers_for_layer(&l.meta.id, &Default::default()).is_empty();
+            assert!(after.layers.iter().all(snaps));
+        }
+    }
+
+    #[test]
     fn combines_copies_of_a_page_with_the_same_layer_ids() {
         let tmp = TempDir::new();
         let (path, snap) = make(&tmp, 1);
@@ -1383,6 +1439,92 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_changed_page_folder_is_an_ordinary_folder_after_a_split() {
+        let tmp = TempDir::new();
+        let (path, snap) = make(&tmp, 2);
+        let perspective = |enabled: bool| serde_json::json!({ "enabled": enabled, "vps": [{ "x": 10, "y": 20 }] });
+        for (page, enabled) in snap.pages.iter().zip([true, false]) {
+            let mut doc = load_page(page);
+            doc.perspective_ruler = Some(perspective(enabled));
+            write_ink_document_to_file(&doc, Path::new(&page.path), 1, None).unwrap();
+        }
+        // Page 1 is on the right
+        let combined = combine_pages(&path, &snap.pages[0].id).unwrap();
+        let mut spread = load_page(&combined.pages[0]);
+        let ruler = spread.perspective_ruler.clone().unwrap();
+        assert_eq!((&ruler["enabled"], ruler["vps"][0]["x"].as_f64()), (&true.into(), Some(410.0)));
+
+        let folder = spread.layers.iter_mut().find(|l| l.meta.id.starts_with("spread-right-")).unwrap();
+        folder.meta.opacity = 0.9;
+        let id = folder.meta.id.clone();
+        let ruler = serde_json::json!([{ "id": "r", "kind": "radial", "scope": "all", "x": 500, "y": 6 }]);
+        let inside = spread.layers.iter_mut().find(|l| l.meta.parent_id.as_ref() == Some(&id)).unwrap();
+        inside.meta.rulers = serde_json::from_value(ruler).unwrap();
+        // Paint of the right page over the fold keeps its folder on the left page too
+        let over_fold = ink_engine::tiles::RectI32::new(380, 100, 60, 40);
+        let is_paint = |l: &&mut LayerNode| {
+            l.meta.layer_type == LayerType::Raster && !l.meta.id.contains("background")
+        };
+        let paint: Vec<_> = spread.layers.iter_mut().skip_while(|l| l.meta.id != id).filter(is_paint).collect();
+        for layer in paint {
+            layer.grid.write_rgba8_rect(&[255; 60 * 40 * 4], over_fold, 128, None).unwrap();
+        }
+        spread.animation_timeline = Some(serde_json::json!({ "motions": [{ "layerId": id, "keys": [] }] }));
+        write_ink_document_to_file(&spread, Path::new(&combined.pages[0].path), 1, None).unwrap();
+
+        let split = split_spread(&path, &combined.pages[0].id).unwrap();
+        let mut page = load_page(&split.pages[0]);
+        assert!(page.layers.iter().any(|l| l.meta.opacity == 0.9));
+        for layer in &page.layers {
+            assert!(layer.meta.parent_id.as_ref().is_none_or(|p| page.layer(p).is_some()));
+        }
+        page.add_layer(LayerNodeMeta::new_raster("new", "new"), Some(0), false, false);
+        page.layers[0].meta.parent_id = None;
+        assert_eq!(page.rulers_for_layer("new", &Default::default()).len(), 1);
+        // The animation still finds the folder
+        let moved = page.animation_timeline.as_ref().unwrap()["motions"][0]["layerId"].as_str().unwrap();
+        assert_eq!(page.layer(moved).unwrap().meta.opacity, 0.9);
+
+        let mut other = load_page(&split.pages[1]);
+        assert!(other.layers.iter().any(|l| l.meta.opacity == 0.9));
+        other.add_layer(LayerNodeMeta::new_raster("new", "new"), Some(0), false, false);
+        other.layers[0].meta.parent_id = None;
+        assert!(other.rulers_for_layer("new", &Default::default()).is_empty());
+        let near = other.layers.iter().find(|l| l.meta.rulers.is_some()).unwrap().meta.id.clone();
+        assert_eq!(other.rulers_for_layer(&near, &Default::default()).len(), 1);
+
+        // Older versions left the folder of a page as it was. In a new spread it is no page.
+        page.add_layer(LayerNodeMeta::new_folder("spread-right-old", "old"), Some(0), false, false);
+        page.layers[1].meta.parent_id = Some("spread-right-old".into());
+        for (doc, at) in [(&mut page, 0), (&mut other, 1)] {
+            doc.animation_timeline = None;
+            write_ink_document_to_file(doc, Path::new(&split.pages[at].path), 1, None).unwrap();
+        }
+        let again = load_page(&combine_pages(&path, &split.pages[0].id).unwrap().pages[0]);
+        let is_page = |l: &&LayerNode| l.meta.id.starts_with("spread-left-") || l.meta.id.starts_with("spread-right-");
+        assert_eq!(again.layers.iter().filter(is_page).count(), 2);
+        assert!(again.layers.iter().any(|l| l.meta.name == "old"));
+        assert!(again.layers.iter().all(|l| l.meta.parent_id.as_ref().is_none_or(|p| again.layer(p).is_some())));
+    }
+
+    #[test]
+    fn a_ruler_does_not_give_transparent_pages_a_paper() {
+        let tmp = TempDir::new();
+        let (path, snap) = make(&tmp, 2);
+        let clear = PageSpec { background_color: "transparent".to_string(), ..spec() };
+        for (i, page) in snap.pages.iter().enumerate() {
+            let mut doc = blank_page(&format!("clear{i}"), &clear);
+            let ruler = serde_json::json!([{ "id": "r", "kind": "radial", "x": 5, "y": 6 }]);
+            doc.layers.last_mut().unwrap().meta.rulers = serde_json::from_value(ruler).unwrap();
+            write_ink_document_to_file(&doc, Path::new(&page.path), 1, None).unwrap();
+        }
+        let spread = load_page(&combine_pages(&path, &snap.pages[0].id).unwrap().pages[0]);
+        let paper = &spread.layers.last().unwrap().meta;
+        assert_eq!(paper.background_color.as_deref(), Some("transparent"));
+        assert_eq!(spread.layers.iter().filter(|l| l.meta.rulers.is_some()).count(), 2);
+    }
+
+    #[test]
     fn text_and_strokes_move_with_their_page() {
         let mut doc = blank_page("p", &spec());
         doc.layers[1].meta.text_data = Some(serde_json::json!({ "x": 10, "y": 20.5, "text": "a" }));
@@ -1390,9 +1532,13 @@ pub(crate) mod tests {
             "layerId": "l", "knots": [{ "x": 1, "y": 2, "handleIn": { "x": 0, "y": 1 }, "handleOut": null }],
             "bounds": { "minX": 1, "minY": 2, "maxX": 3, "maxY": 4 }
         }]));
+        let ruler = serde_json::json!([{ "id": "r", "kind": "radial", "x": 7.5, "y": 30 }]);
+        doc.layers[1].meta.rulers = serde_json::from_value(ruler).unwrap();
         assert_eq!(page_canvas::resize_centered(&mut doc, 500, 580).unwrap(), (50, -10));
         let meta = &doc.layers[1].meta;
         assert_eq!(meta.text_data, Some(serde_json::json!({ "x": 60.0, "y": 10.5, "text": "a" })));
+        let ruler = &meta.rulers.as_ref().unwrap()[0];
+        assert_eq!((ruler.x, ruler.y), (57.5, 20.0));
         assert_eq!(
             meta.vector_strokes,
             Some(serde_json::json!([{

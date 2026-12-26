@@ -1,4 +1,5 @@
 import { useCallback } from 'react';
+import { copiedRulers } from '../../utils/layerRulers';
 import { LayerItem, LayerType, isFolderLikeLayer } from '../../types/editor';
 import {
   addNativeLayer,
@@ -192,6 +193,7 @@ export function useLayerCrud(ctx: LayerManagerContext) {
           id: folderNewId,
           name: isRootFolder ? t('{name} Copy', { name: folder.name }) : folder.name,
           parentId: targetParentId,
+          rulers: copiedRulers(prev, folder, source.id),
           comicFrames: folder.comicFrames
             ? JSON.parse(JSON.stringify(folder.comicFrames))
             : undefined,
@@ -209,6 +211,7 @@ export function useLayerCrud(ctx: LayerManagerContext) {
               id: childNewId,
               name: t('{name} Copy', { name: child.name }),
               parentId: folderCopy.id,
+              rulers: copiedRulers(prev, child, source.id),
               vectorStrokes: child.vectorStrokes
                 ? JSON.parse(JSON.stringify(child.vectorStrokes))
                 : undefined,

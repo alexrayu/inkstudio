@@ -10,9 +10,11 @@
 //!   carry-over resampler.
 //! - `taper.rs`: G-Pen S-curve, ballistic flick taper, and full `CspTaperSettings` evaluator.
 //! - `rulers.rs`: Straight ruler & 1/2/3-point perspective ruler snapping.
+//! - `layer_rulers.rs`: Radial, parallel and concentric rulers and guides of layers.
 //! - `prediction.rs`: Ephemeral speculative stroke head prediction rendered natively in `wgpu`.
 
 pub mod curves;
+mod layer_rulers;
 mod pen_trace;
 pub mod prediction;
 pub mod rulers;
@@ -24,6 +26,8 @@ pub use curves::{
     apply_pen_pressure_input_calibration, calculate_stroke_width, evaluate_fast_spline,
     CompiledCurveLut, GlobalPressureCurve,
 };
+use layer_rulers::LayerRulerChoice;
+pub use layer_rulers::{LayerRuler, LayerRulerKind, LayerRulerScope, LayerRulerStart};
 pub use prediction::{build_predicted_segments, build_predicted_segments_at, PredictionConfig};
 pub use rulers::{
     ActiveRulerSession, LockedPerspectiveAxis, PerspectiveMode, PerspectiveRulerConfig,
@@ -162,6 +166,8 @@ pub struct StrokePipelineConfig {
     pub zoom: f64,
     pub straight_ruler: Option<StraightRulerConfig>,
     pub perspective_ruler: Option<PerspectiveRulerConfig>,
+    /// Rulers of layers that apply to the layer of the stroke.
+    pub layer_rulers: Vec<LayerRuler>,
 }
 
 impl Default for StrokePipelineConfig {
@@ -187,6 +193,7 @@ impl Default for StrokePipelineConfig {
             zoom: 1.0,
             straight_ruler: None,
             perspective_ruler: None,
+            layer_rulers: Vec::new(),
         }
     }
 }
@@ -202,6 +209,38 @@ pub struct PipelineStepOutput {
     pub finalized_points: Option<Vec<StrokePoint>>,
 }
 
+impl PipelineStepOutput {
+    fn append(&mut self, step: Self) {
+        // The first dot grows while the pen presses down on it. Later points are in the segments
+        if let (Some(first), Some(point)) = (&mut self.initial_point, step.initial_point) {
+            if (first.x, first.y) == (point.x, point.y) {
+                *first = point;
+            }
+        }
+        self.sealed_segments.extend(step.sealed_segments);
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PenSample {
+    x: f64,
+    y: f64,
+    pressure: f32,
+    tilt_x: f32,
+    tilt_y: f32,
+    twist: f32,
+    timestamp_ms: f64,
+    alt_override: bool,
+}
+
+/// Start of a stroke that nothing is drawn of before its direction picks a ruler.
+#[derive(Debug, Clone)]
+struct HeldStart {
+    choice: LayerRulerChoice,
+    start: PenSample,
+    moves: Vec<PenSample>,
+}
+
 /// Stateful per-stroke geometry pipeline orchestrating:
 /// raw sample -> ruler snap -> global pressure curve -> stabilizer -> width calc ->
 /// spline sealing -> ephemeral prediction -> catch-up / flick-taper / post-correction on lift.
@@ -213,7 +252,8 @@ pub struct NativeStrokePipeline {
     pull_string_radius: f32,
     stabilizer: InputStabilizer,
     spline: SplineGenerator,
-    ruler: ActiveRulerSession,
+    pub(crate) ruler: ActiveRulerSession,
+    held_start: Option<HeldStart>,
     committed_points: Vec<StrokePoint>,
     last_timestamp_ms: f64,
     tips: TipShaping,
@@ -236,6 +276,7 @@ impl NativeStrokePipeline {
             stabilizer: InputStabilizer::new(StabilizerConfig::default()),
             spline: SplineGenerator::new(0.0),
             ruler: ActiveRulerSession::None,
+            held_start: None,
             committed_points: Vec::with_capacity(256),
             last_timestamp_ms: 0.0,
             pen_trace: None,
@@ -282,6 +323,7 @@ impl NativeStrokePipeline {
         self.stabilizer.reset();
         self.spline.reset();
         self.ruler = ActiveRulerSession::None;
+        self.held_start = None;
         self.committed_points.clear();
         self.last_timestamp_ms = 0.0;
         self.tips = TipShaping::default();
@@ -410,8 +452,62 @@ impl NativeStrokePipeline {
             self.config.zoom,
             alt_override,
         );
+        let start = PenSample {
+            x: doc_x,
+            y: doc_y,
+            pressure: raw_pressure,
+            tilt_x,
+            tilt_y,
+            twist,
+            timestamp_ms,
+            alt_override,
+        };
+        self.held_start = None;
+        // A Shift+click line already has its direction
+        if !self.ruler.is_active() && !alt_override && shift_anchor.is_none() {
+            let rulers = &self.config.layer_rulers;
+            match LayerRulerStart::new(rulers, doc_x, doc_y, self.config.zoom) {
+                None => {}
+                Some(LayerRulerStart::Path(path)) => self.ruler = ActiveRulerSession::Layer(path),
+                Some(LayerRulerStart::Open(choice)) => {
+                    self.held_start = Some(HeldStart { choice, start, moves: Vec::new() });
+                    return PipelineStepOutput::default();
+                }
+            }
+        }
+        self.start_at(start, shift_anchor)
+    }
 
-        let (sx, sy) = self.ruler.snap(doc_x, doc_y, alt_override);
+    /// Nothing is drawn yet, because the ruler is not known.
+    pub fn is_start_held(&self) -> bool {
+        self.held_start.is_some()
+    }
+
+    /// Draws what was held back, for a stroke that ends before it picked a ruler.
+    pub fn release_held_start(&mut self) -> PipelineStepOutput {
+        self.held_start.take().map_or_else(PipelineStepOutput::default, |held| self.replay(held))
+    }
+
+    fn replay(&mut self, held: HeldStart) -> PipelineStepOutput {
+        let mut out = self.start_at(held.start, None);
+        for m in held.moves {
+            let step = self.push_move(
+                m.x, m.y, m.pressure, m.tilt_x, m.tilt_y, m.twist, m.timestamp_ms, m.alt_override,
+            );
+            out.append(step);
+        }
+        out
+    }
+
+    /// The first point, after the ruler is known.
+    fn start_at(
+        &mut self,
+        start: PenSample,
+        shift_anchor: Option<StrokePoint>,
+    ) -> PipelineStepOutput {
+        let PenSample { x: doc_x, y: doc_y, pressure: raw_pressure, .. } = start;
+        let PenSample { tilt_x, tilt_y, twist, timestamp_ms, .. } = start;
+        let (sx, sy) = self.ruler.snap(doc_x, doc_y, false);
 
         // When snapping to a straight/perspective ruler, bypass heavy stabilization lag
         // so the line tracks the ruler cleanly without fighting the constraint.
@@ -511,6 +607,29 @@ impl NativeStrokePipeline {
     ) -> PipelineStepOutput {
         if !self.active {
             return PipelineStepOutput::default();
+        }
+        if let Some(mut held) = self.held_start.take() {
+            let Some(path) = held.choice.decide(doc_x, doc_y) else {
+                held.moves.push(PenSample {
+                    x: doc_x,
+                    y: doc_y,
+                    pressure: raw_pressure,
+                    tilt_x,
+                    tilt_y,
+                    twist,
+                    timestamp_ms,
+                    alt_override,
+                });
+                self.held_start = Some(held);
+                return PipelineStepOutput::default();
+            };
+            self.ruler = path.map_or(ActiveRulerSession::None, ActiveRulerSession::Layer);
+            let mut out = self.replay(held);
+            let step = self.push_move(
+                doc_x, doc_y, raw_pressure, tilt_x, tilt_y, twist, timestamp_ms, alt_override,
+            );
+            out.append(step);
+            return out;
         }
         let (sx, sy) = self.ruler.snap(doc_x, doc_y, alt_override);
         let gp = self.eval_global_pressure(raw_pressure);
@@ -658,7 +777,7 @@ impl NativeStrokePipeline {
         if !self.active {
             return PipelineStepOutput::default();
         }
-        let mut sealed_segments = Vec::new();
+        let mut sealed_segments = self.release_held_start().sealed_segments;
 
         // Snapshot true pre-catch-up raw stylus motion & dwell BEFORE flush_catch_up mutates state
         let raw_exit_motion = self.stabilizer.raw_exit_motion(lift_timestamp_ms);

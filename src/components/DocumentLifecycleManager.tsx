@@ -1,4 +1,5 @@
 import React, { useRef, useEffect, useCallback } from 'react';
+import { rulersMissingInClip } from '../utils/layerRulers';
 import {
   AnimationTimeline,
   CanvasColorMode,
@@ -180,6 +181,7 @@ function hasMeaningfulLayerEdit(prev: LayerItem[], next: LayerItem[]): boolean {
       a.styles !== b.styles ||
       a.vectorStrokes !== b.vectorStrokes ||
       a.textData !== b.textData ||
+      a.rulers !== b.rulers ||
       a.comicFrames !== b.comicFrames
     ) {
       return true;
@@ -468,6 +470,8 @@ export function useDocumentLifecycle({
   const savingDocIdsRef = useRef<Set<string>>(new Set());
   /** Per document: the rulers its user agreed to leave out of the `.clip` file. */
   const clipRulerNoticeRef = useRef<Map<string, string>>(new Map());
+  /** Points of the perspective ruler that a file was opened with */
+  const importedPointsRef = useRef<Map<string, string>>(new Map());
   const layersRef = useRef<LayerItem[]>(layers);
   layersRef.current = layers;
   const activeLayerIdRef = useRef<string>(activeLayerId);
@@ -1176,6 +1180,9 @@ export function useDocumentLifecycle({
             workTimeMs: nativeRes.doc.workTimeMs,
             skippedCorrectionLayers: nativeRes.skippedCorrectionLayers,
           };
+          if (doc.perspectiveRuler) {
+            importedPointsRef.current.set(newDocId, JSON.stringify(doc.perspectiveRuler.vps));
+          }
         } else {
           doc = await openFile(file, newDocId);
           openedDirectlyInRust = isNativeCanvasActive();
@@ -1467,6 +1474,7 @@ export function useDocumentLifecycle({
   const closeDocumentImmediate = useCallback(
     (id: string) => {
       clipRulerNoticeRef.current.delete(id);
+      importedPointsRef.current.delete(id);
       const storeState = useDocumentStore.getState();
       const curActiveId = storeState.activeDocumentId;
       if (id === curActiveId && useUiStore.getState().isResizeCanvasModalOpen) {
@@ -2042,19 +2050,14 @@ export function useDocumentLifecycle({
         const clipTarget = isClip ? docSavedInfo?.path : undefined;
         if (clipTarget && isRealNativeDiskPath(clipTarget)) {
           // Asked before saving: closing a document drops its rulers right after
-          const rulers = [
-            docData.perspectiveRuler && 'perspective',
-            docData.straightRuler && 'straight',
-          ]
-            .filter(Boolean)
-            .join();
+          const rulers = rulersMissingInClip(docData, importedPointsRef.current.get(docId));
           if (!rulers) clipRulerNoticeRef.current.delete(docId);
           if (rulers && clipRulerNoticeRef.current.get(docId) !== rulers) {
             uiStoreActions.setLoading(false, '');
             const proceed = await uiStoreActions.confirmDialog({
-              title: t('Rulers are not stored in .clip files'),
-              message: t('To keep the rulers, cancel and save a copy as an .ink file.'),
-              confirmLabel: t('Save without rulers'),
+              title: t('Changes to rulers are not stored in .clip files'),
+              message: t('To keep them, cancel and save a copy as an .ink file.'),
+              confirmLabel: t('Save without these changes'),
             });
             if (!proceed) return 'canceled';
             clipRulerNoticeRef.current.set(docId, rulers);

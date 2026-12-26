@@ -7,6 +7,7 @@ import {
   TileDelta,
   isFolderLikeLayer,
 } from '../../types/editor';
+import { copiedRulers } from '../../utils/layerRulers';
 import { LayerInsertTarget, sanitizeImportedLayerName } from '../../utils/fileDropImport';
 import { HalftoneDotShape } from '../../utils/screentoneEngine';
 import type { ToneLayerSettings } from '../../types/editor';
@@ -421,11 +422,13 @@ export function useLayerClipboard(ctx: LayerManagerContext) {
         const pasted = await tryNativeSelectionPaste(clip.name);
         if (pasted) return pasted;
       } else {
-        const sourceExistsInDoc = layersRef.current.some((l) => l.id === clip.sourceLayerId);
-        if (sourceExistsInDoc) {
+        const source = layersRef.current.find((l) => l.id === clip.sourceLayerId);
+        if (source) {
           const newId = `raster-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
           const newName = t('{name} Copy', { name: clip.name });
-          insertNewLayerItem(newId, newName, clip.blendMode, clip.opacity, '');
+          insertNewLayerItem(newId, newName, clip.blendMode, clip.opacity, '', {
+            rulers: copiedRulers(layersRef.current, source, source.id),
+          });
           setActiveLayerId(newId);
           await duplicateNativeLayer(docId, clip.sourceLayerId, newId, true);
           void requestNativeThumbnails(docId, [newId]);

@@ -163,6 +163,7 @@ pub struct ParsedDocumentAssembled {
     pub color_mode: String,
     pub preview: Option<(Vec<u8>, String)>,
     pub layers: Vec<AssembledLayer>,
+    pub rulers: crate::clip_rulers::ImportedRulers,
 }
 
 /// Slices a clipped RGBA sub-rectangle into sparse 256x256 RGBA tiles,

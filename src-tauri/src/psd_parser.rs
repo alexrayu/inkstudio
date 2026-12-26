@@ -1163,6 +1163,7 @@ pub fn parse_psd_assembled(bytes: &[u8]) -> Result<crate::doc_wire::ParsedDocume
         color_mode: ink_color_mode.to_string(),
         preview: None,
         layers: assembled,
+        rulers: Default::default(),
     })
 }
 

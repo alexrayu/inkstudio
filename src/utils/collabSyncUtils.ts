@@ -13,6 +13,7 @@ import {
   VectorStroke,
   hasTileBackedLayer,
 } from '../types/editor';
+import { sanitizeLayerRulers } from './layerRulers';
 import { isAdjustmentType } from './adjustmentTypes';
 import {
   LayerClearableField,
@@ -104,6 +105,7 @@ const CLEARABLE_FIELDS_SET = new Set<LayerClearableField>([
   'vectorStrokes',
   'comicFrames',
   'textData',
+  'rulers',
   'ownerPeerId',
   'ownerPeerName',
   'reservedByPeerId',
@@ -156,6 +158,7 @@ const SYNCED_LAYER_KEYS: ReadonlyArray<keyof WireLayerItem> = [
   'vectorStrokes',
   'comicFrames',
   'textData',
+  'rulers',
   'ownerPeerId',
   'ownerPeerName',
   'reservedByPeerId',
@@ -406,6 +409,7 @@ export function sanitizeWireLayerPatch(raw: unknown): Partial<WireLayerItem> {
     const safeText = cloneSafeJson<TextLayerData>(src.textData);
     if (safeText && typeof safeText.text === 'string') out.textData = safeText;
   }
+  if (Array.isArray(src.rulers)) out.rulers = sanitizeLayerRulers(src.rulers);
   if (typeof src.ownerPeerId === 'string' || typeof src.ownerPeerId === 'number') {
     out.ownerPeerId =
       typeof src.ownerPeerId === 'string' ? safeString(src.ownerPeerId, 128) : src.ownerPeerId;

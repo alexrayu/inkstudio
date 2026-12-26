@@ -8,7 +8,7 @@ import {
   TileDelta,
   VectorStroke,
 } from '../../types/editor';
-import { PerspectiveRuler, StraightRuler } from '../../types/perspective';
+import { LayerRuler, PerspectiveRuler, StraightRuler } from '../../types/perspective';
 import { ResizeCanvasOptions } from '../../types/settings';
 import { recoveryService } from '../../services/recoveryService';
 import { flushLayerTreeDiffNow } from '../../utils/collabLayerTreeFlush';
@@ -17,6 +17,7 @@ import {
   resizeNativeCanvas,
 } from '../../utils/nativeEngineBridge';
 import { ensureTextFont, isTextFontReady } from '../../utils/privateFonts';
+import { scaleEllipse } from '../../utils/layerRulers';
 import { isFontFamilyMissing } from '../../utils/textSettings';
 import { createLayerTreeSnapshotDelta } from './layerTreeOps';
 import { LayerManagerContext } from './types';
@@ -99,6 +100,20 @@ export function transformStraightRulerForResize(
     y: p.y,
     angle: transformAngleForResize(ruler.angle, scaleContent, scaleX, scaleY),
   };
+}
+
+export function transformLayerRulerForResize(
+  ruler: LayerRuler,
+  scaleContent: boolean,
+  offsetX: number,
+  offsetY: number,
+  scaleX: number,
+  scaleY: number
+): LayerRuler {
+  const p = transformPoint(ruler.x, ruler.y, scaleContent, offsetX, offsetY, scaleX, scaleY);
+  if (!scaleContent) return { ...ruler, ...p };
+  if (ruler.kind === 'concentric') return { ...ruler, ...p, ...scaleEllipse(ruler, scaleX, scaleY) };
+  return { ...ruler, ...p, angle: transformAngleForResize(ruler.angle, true, scaleX, scaleY) };
 }
 
 function transformComicFramesForResize(
@@ -219,7 +234,7 @@ export interface CanvasResizeGeometry {
   scaleY: number;
 }
 
-/** Moves and scales text, strokes and frames like the pixels. Other layers stay the same object. */
+/** Moves and scales text, strokes, frames and rulers like the pixels. Other layers stay the same object. */
 function resizeLayerContents(layers: LayerItem[], geometry: CanvasResizeGeometry): LayerItem[] {
   const { scaleContent, offsetX, offsetY, scaleX, scaleY } = geometry;
   const geometryChanged = scaleContent
@@ -228,7 +243,9 @@ function resizeLayerContents(layers: LayerItem[], geometry: CanvasResizeGeometry
   if (!geometryChanged) return layers;
   const place = [scaleContent, offsetX, offsetY, scaleX, scaleY] as const;
   return layers.map((l) => {
-    if (!l.comicFrames?.length && !l.vectorStrokes?.length && !l.textData) return l;
+    if (!l.comicFrames?.length && !l.vectorStrokes?.length && !l.textData && !l.rulers?.length) {
+      return l;
+    }
     const moved = { ...l };
     if (l.comicFrames?.length) {
       moved.comicFrames = transformComicFramesForResize(l.comicFrames, ...place);
@@ -237,6 +254,9 @@ function resizeLayerContents(layers: LayerItem[], geometry: CanvasResizeGeometry
       moved.vectorStrokes = transformVectorStrokesForResize(l.vectorStrokes, ...place);
     }
     if (l.textData) moved.textData = transformTextDataForResize(l.textData, ...place);
+    if (l.rulers?.length) {
+      moved.rulers = l.rulers.map((r) => transformLayerRulerForResize(r, ...place));
+    }
     return moved;
   });
 }

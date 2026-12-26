@@ -22,6 +22,7 @@ import type { CloneSourceIndicator } from '../hooks/drawing/useRetouchTool';
 import type { QuickShapePreviewState } from '../utils/quickShapeEngine';
 import { CollabPeer } from '../types/multiplayer';
 import { RecentDocument } from '../utils/recentDocumentsManager';
+import { LayerRuler } from '../types/perspective';
 import { ModifierAction, ResizeCanvasOptions } from '../types/settings';
 import { applyAppearanceTokens } from '../utils/themeEngine';
 import { CanvasNavigationHandle } from '../hooks/useCanvasNavigation';
@@ -173,6 +174,7 @@ interface CanvasAreaContainerProps {
   onPointerLeave: () => void;
   layers: LayerItem[];
   activeLayerId: string;
+  onChangeLayerRulers: (layerId: string, change: (rulers: LayerRuler[]) => LayerRuler[]) => void;
   getEffectiveOpacity: (layer: LayerItem) => number;
   isLayerEffectivelyVisible: (layer: LayerItem) => boolean;
   interactionRef: React.RefObject<HTMLDivElement | null>;
@@ -412,6 +414,7 @@ const CanvasAreaContainer: React.FC<CanvasAreaContainerProps> = React.memo((prop
       textDragPreview={props.textDragPreview}
       perspectiveRuler={hasOpenDocument ? perspectiveRuler : null}
       onUpdatePerspectiveRuler={documentStoreActions.setPerspectiveRuler}
+      onChangeLayerRulers={hasOpenDocument ? props.onChangeLayerRulers : undefined}
       straightRuler={hasOpenDocument ? straightRuler : null}
       onUpdateStraightRuler={documentStoreActions.setStraightRuler}
       activeLockedAxis={activeLockedAxis}

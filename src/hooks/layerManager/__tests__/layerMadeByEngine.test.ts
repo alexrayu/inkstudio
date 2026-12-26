@@ -187,6 +187,15 @@ it('adds the layer to its own document after a change of tab', async () => {
   expect(doc).toMatchObject({ activeLayerId: id, isDirty: true });
 });
 
+it('shows the rulers of a copied layer on the pasted one', async () => {
+  const { api, layersRef } = mount();
+  const rulers = [{ id: 'r', kind: 'radial' }] as unknown as LayerItem['rulers'];
+  layersRef.current = layersRef.current.map((l) => (l.id === 'art' ? { ...l, rulers } : l));
+  api.copyLayer('art');
+  const { layerId } = await api.pasteLayer();
+  expect(layersRef.current.find((l) => l.id === layerId)?.rulers).toEqual(rulers);
+});
+
 it('changes nothing when there is nothing to paste', async () => {
   native.isClipboardEmpty = true;
   const { api, layersRef } = mount();
