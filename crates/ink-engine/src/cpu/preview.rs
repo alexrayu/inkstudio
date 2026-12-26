@@ -197,6 +197,7 @@ pub fn render_scratchpad_preview_rgba8(
             zoom: 1.0,
             straight_ruler: None,
             perspective_ruler: None,
+            layer_rulers: Vec::new(),
         };
         let mut pipeline = NativeStrokePipeline::new();
         let first = s.points[0];

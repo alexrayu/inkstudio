@@ -353,6 +353,69 @@ fn test_wave2b_bare_alt_suppresses_stylus_and_remapped_modifiers_work() {
 }
 
 #[test]
+fn test_strokes_in_the_running_engine_snap_to_the_rulers_of_their_layer() {
+    let _guard = crate::lock_dx12_test();
+    let Some((handle, mut producers)) = spawn_test_engine(512, 512) else {
+        return;
+    };
+    let mut stroke = |x: f32, y: f32, step: (f32, f32), count: u8| {
+        let start = clock::now_ms();
+        for i in 0..=count {
+            let is_last = i == count;
+            assert!(producers.wintab.push(NativeInputSample {
+                phys_x: x + i as f32 * step.0,
+                phys_y: y + i as f32 * step.1,
+                pressure: if is_last { 0.0 } else { 0.9 },
+                tilt_x: 0.0,
+                tilt_y: 0.0,
+                twist: 0.0,
+                timestamp_ms: start + i as f64 * 4.0,
+                buttons: if is_last { 0 } else { 1 },
+                phase: if i == 0 { 1 } else if is_last { 3 } else { 2 },
+                backend: 1,
+            }));
+        }
+        assert!(wait_for_stroke_commit(&handle, Duration::from_secs(3)));
+    };
+    let set_visible = |visible: bool| {
+        let docs = handle.documents();
+        let mut mgr = docs.write();
+        let doc = mgr.active_document_mut().unwrap();
+        let id = doc.active_layer_id.clone().unwrap();
+        let ruler = serde_json::json!([{
+            "id": "r", "kind": "parallel", "visible": visible, "x": 0.0, "y": 0.0, "angle": 0.0
+        }]);
+        doc.layer_mut(&id).unwrap().meta.rulers = serde_json::from_value(ruler).unwrap();
+    };
+
+    set_visible(true);
+    stroke(100.0, 150.0, (25.0, 10.0), 8);
+    assert!(read_active_layer_pixel(&handle, 225, 150)[3] > 200, "on the ruler");
+    assert_eq!(read_active_layer_pixel(&handle, 225, 200)[3], 0, "under the pen");
+
+    // Dots near a guide are held back until the pen lifts
+    {
+        let docs = handle.documents();
+        let mut mgr = docs.write();
+        let doc = mgr.active_document_mut().unwrap();
+        let id = doc.active_layer_id.clone().unwrap();
+        let rulers = doc.layer_mut(&id).unwrap().meta.rulers.as_mut().unwrap();
+        rulers[0].kind = crate::stroke::LayerRulerKind::Guide;
+        rulers[0].y = 60.0;
+    }
+    stroke(400.0, 64.0, (0.0, 0.0), 2);
+    let held = read_active_layer_pixel(&handle, 400, 64);
+
+    set_visible(false);
+    stroke(400.0, 164.0, (0.0, 0.0), 2);
+    assert_eq!(read_active_layer_pixel(&handle, 400, 164), held);
+    assert!(held[3] > 50, "the dot is drawn: {held:?}");
+    stroke(100.0, 350.0, (25.0, 10.0), 8);
+    assert!(read_active_layer_pixel(&handle, 225, 400)[3] > 200, "a hidden ruler is off");
+    handle.shutdown();
+}
+
+#[test]
 fn test_wave2b_stroke_barrier_flushes_active_stroke_before_undo_and_delete() {
     let _guard = crate::lock_dx12_test();
     let Some((handle, mut producers)) = spawn_test_engine(512, 512) else {

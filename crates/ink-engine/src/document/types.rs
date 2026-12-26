@@ -4,6 +4,7 @@
 //! without ever sending full-resolution raster or mask buffers over IPC.
 
 use crate::history::HistoryStateSnapshot;
+use crate::stroke::LayerRuler;
 use crate::tiles::TileFormat;
 use serde::{Deserialize, Serialize};
 
@@ -473,6 +474,8 @@ pub struct LayerNodeMeta {
     pub comic_frames: Option<Vec<ComicFrame>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_data: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rulers: Option<Vec<LayerRuler>>,
 
     // Persistent 3D impasto relief lighting parameters (when layer has R16F impasto height tiles)
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -542,6 +545,7 @@ impl LayerNodeMeta {
             vector_strokes: None,
             comic_frames: None,
             text_data: None,
+            rulers: None,
             impasto_light: None,
             owner_peer_id: None,
             owner_peer_name: None,
@@ -668,6 +672,7 @@ pub struct LayerPropsPatch {
     pub comic_frames: Option<Vec<ComicFrame>>,
     pub text_data: Option<serde_json::Value>,
     pub vector_strokes: Option<serde_json::Value>,
+    pub rulers: Option<Vec<LayerRuler>>,
     pub impasto_light: Option<ImpastoLayerLight>,
     /// Optional coalesce key for slider drags (`opacity:layer-1`, `tone-freq:layer-1`, etc.).
     pub coalesce_key: Option<String>,

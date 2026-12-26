@@ -889,6 +889,7 @@ impl EngineThreadState {
             return;
         };
 
+        self.draw_held_stroke_start(&mut active);
         let step = self.stroke_pipeline.end(lift_timestamp_ms);
         self.capture_collab_live_points(None, &step.sealed_segments);
         self.flush_collab_live_stroke();

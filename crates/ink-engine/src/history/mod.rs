@@ -8,6 +8,7 @@ pub mod merge;
 
 use crate::document::types::{CanvasDimensions, ComicFrame, LayerId, LayerNodeMeta, LayerType};
 use crate::selection::SparseSelectionMask;
+use crate::stroke::LayerRuler;
 use crate::tiles::{CowTileDelta, SparseLayerGrid, TileCoord, TileKind};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -98,6 +99,8 @@ pub struct ResizedContent {
     pub text_data: Option<serde_json::Value>,
     pub vector_strokes: Option<Vec<serde_json::Value>>,
     pub comic_frames: Option<Vec<ComicFrame>>,
+    #[serde(default)]
+    pub rulers: Option<Vec<LayerRuler>>,
 }
 
 /// Content that a canvas resize moved, as (before, after).
@@ -107,6 +110,7 @@ pub struct ResizedContentDelta {
     pub text: Option<(serde_json::Value, serde_json::Value)>,
     pub frames: Option<(Vec<ComicFrame>, Vec<ComicFrame>)>,
     pub strokes: Option<StrokeListDelta>,
+    pub rulers: Option<(Vec<LayerRuler>, Vec<LayerRuler>)>,
 }
 
 /// Selection mask before and after a step that moves it together with its pixels.

@@ -13,6 +13,7 @@ use crate::clip_parser::{
     get_table_names, parse_clip_assembled, parse_offscreen_attribute, query_table, SqlRow,
 };
 use crate::native_docs::hydrate_assembled_document;
+use ink_engine::document::doc::same_json;
 use ink_engine::io::{compositor_cpu::composite_document_downscaled_rgba, decode_png_rgba8};
 use flate2::{write::ZlibEncoder, Compression};
 use ink_engine::memory::ScratchBackend;
@@ -401,6 +402,15 @@ fn layer_settings(meta: &LayerNodeMeta) -> Result<serde_json::Map<String, serde_
             map.retain(|key, value| {
                 !VIEW_KEYS.contains(&key.as_str()) && !value.is_null() && *value != false
             });
+            // How rulers are shown is a working setting, their place is not
+            if let Some(serde_json::Value::Array(rulers)) = map.get_mut("rulers") {
+                for ruler in rulers.iter_mut().filter_map(|r| r.as_object_mut()) {
+                    ruler.retain(|key, _| !matches!(key.as_str(), "visible" | "snapEnabled" | "locked"));
+                }
+                if rulers.is_empty() {
+                    map.remove("rulers");
+                }
+            }
             // An effect that was tried and turned off again leaves its values behind
             if map.get("colorLabel").is_some_and(|label| label == "none") {
                 map.remove("colorLabel");
@@ -488,7 +498,10 @@ fn check_supported(
         let name = &layer.meta.name;
         let (now, old) = (layer_settings(&layer.meta)?, layer_settings(&before.meta)?);
         let keys: BTreeSet<_> = now.keys().chain(old.keys()).collect();
-        if let Some(key) = keys.into_iter().find(|k| now.get(*k) != old.get(*k)) {
+        if let Some(key) = keys.into_iter().find(|k| match (now.get(*k), old.get(*k)) {
+            (Some(a), Some(b)) => !same_json(a, b),
+            _ => true,
+        }) {
             return unsupported(&format!("the changed setting \"{key}\" of layer \"{name}\""));
         }
         if layer.grid.has_impasto() {
@@ -1495,8 +1508,33 @@ pub(crate) mod tests {
             layer.meta.thumbnail_url = None;
             layer.meta.is_reference = Some(true);
             layer.meta.mask_version = Some(7);
+            layer.meta.rulers = Some(Vec::new());
         }
         assert!(save(&file, &doc, None).unwrap() == file);
+
+        // Numbers can come back from the app with another last bit
+        let mut original = open_original(&file).unwrap();
+        original.layers[0].meta.rulers = serde_json::from_value(
+            serde_json::json!([{ "id": "r", "kind": "radial", "x": 1234.567, "y": 2 }]),
+        )
+        .unwrap();
+        doc.layers[0].meta.rulers = original.layers[0].meta.rulers.clone();
+        let x = &mut doc.layers[0].meta.rulers.as_mut().unwrap()[0].x;
+        *x = x.next_up();
+        check_supported(&doc, &original, None).unwrap();
+        doc.layers[0].meta.rulers.as_mut().unwrap()[0].x += 0.01;
+        assert!(check_supported(&doc, &original, None).is_err());
+        doc.layers[0].meta.rulers = None;
+
+        let mut with_rulers = doc.layers[0].meta.clone();
+        let ruler = serde_json::json!([{ "id": "r", "kind": "radial", "x": 1, "y": 2 }]);
+        with_rulers.rulers = serde_json::from_value(ruler).unwrap();
+        let before = layer_settings(&with_rulers).unwrap();
+        let ruler = &mut with_rulers.rulers.as_mut().unwrap()[0];
+        (ruler.visible, ruler.snap_enabled, ruler.locked) = (false, false, true);
+        assert_eq!(layer_settings(&with_rulers).unwrap(), before);
+        with_rulers.rulers.as_mut().unwrap()[0].x = 3.0;
+        assert_ne!(layer_settings(&with_rulers).unwrap(), before);
 
         let mut meta = doc.layers[0].meta.clone();
         meta.thumbnail_url = Some("t".into());

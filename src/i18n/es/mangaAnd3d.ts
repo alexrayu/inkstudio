@@ -300,6 +300,23 @@ export const ES_MANGA_AND_3D: TranslationDictionary = {
   'Center Ruler in Viewport': 'Centrar la regla en la vista',
   'Hide Ruler (R)': 'Ocultar la regla (R)',
 
+  // Rulers of layers
+  'Drag to move ruler, right-click to remove it': 'Arrastra para mover la regla, clic derecho para quitarla',
+  'Drag to change the radius (hold Shift for a circle)': 'Arrastra para cambiar el radio (mantén Shift para un círculo)',
+  'Layer Rulers': 'Reglas de la capa',
+  'Add Radial Ruler': 'Añadir regla radial',
+  'Add Parallel Ruler': 'Añadir regla paralela',
+  'Add Concentric Ruler': 'Añadir regla concéntrica',
+  'Add Horizontal Guide': 'Añadir guía horizontal',
+  'Add Vertical Guide': 'Añadir guía vertical',
+  'Show Rulers of Layer': 'Mostrar las reglas de la capa',
+  'Snap to Rulers of Layer': 'Ajustar a las reglas de la capa',
+  'Lock Rulers of Layer': 'Bloquear las reglas de la capa',
+  'Use on This Layer': 'Usar en esta capa',
+  'Use in the Same Folder': 'Usar en la misma carpeta',
+  'Use on All Layers': 'Usar en todas las capas',
+  'Remove Rulers of Layer': 'Quitar las reglas de la capa',
+
   // Symmetry Ruler
   'Drag to move symmetry center (hold Shift for 5% snap · double-click to recenter)':
     'Arrastra para mover el centro de simetría (mantén Shift para ajustar a 5% · doble clic para recentrar)',

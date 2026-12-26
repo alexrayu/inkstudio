@@ -18,6 +18,7 @@ import {
   syncNativeLayers,
 } from '../../utils/nativeEngineBridge';
 import { documentStoreActions } from '../../stores';
+import { mergedRulers } from '../../utils/layerRulers';
 import { computeMergeFolderLayers, isBackgroundLayerId } from './layerTreeOps';
 import { LayerCanvasRegistryApi, LayerManagerContext } from './types';
 
@@ -148,7 +149,11 @@ export function useLayerDocumentOps(
       const dstLayer = currentLayers[dstIdx];
       if (dstLayer.locked) return null;
 
-      const nextLayers = currentLayers.filter((l) => l.id !== srcLayer.id);
+      const mergedIds = new Set([srcLayer.id, dstLayer.id]);
+      const rulers = mergedRulers(currentLayers, mergedIds, dstLayer.parentId, dstLayer.id);
+      const nextLayers = currentLayers
+        .filter((l) => l.id !== srcLayer.id)
+        .map((l) => (l.id === dstLayer.id && rulers ? { ...l, rulers } : l));
       layersRef.current = nextLayers;
       setLayers(nextLayers);
       setActiveLayerId(dstLayer.id);

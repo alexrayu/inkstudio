@@ -1,3 +1,5 @@
+import { LayerRulersOverlay } from '../components/LayerRulersOverlay';
+import { createLayerRuler } from '../utils/layerRulers';
 import { Profiler, act } from 'react';
 import { createRoot, Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -95,6 +97,10 @@ class MiniEl extends EventTarget {
   attrs = new Map<string, string>();
   capturedPointers = new Set<number>();
   private _value = '';
+
+  getContext() {
+    return null;
+  }
 
   constructor(
     tag: string,
@@ -506,6 +512,81 @@ describe('Wave 3 Studio UI Pro Controls', () => {
     dom.cleanup();
   });
 
+  it('drags a layer ruler in one step and removes it with a right-click', () => {
+    let rulers = [
+      { ...createLayerRuler('radial', { width: 1000, height: 800 }), id: 'a' },
+      { ...createLayerRuler('guide', { width: 1000, height: 800 }), id: 'b', visible: false },
+    ];
+    const changeRulers = vi.fn((_id: string, change: (prev: typeof rulers) => typeof rulers) => {
+      rulers = change(rulers);
+    });
+    const rect = { left: 0, top: 0, right: 1000, bottom: 800, width: 1000, height: 800 };
+    const viewport = { getBoundingClientRect: () => rect } as unknown as HTMLDivElement;
+    root = createRoot(dom.container as unknown as Element);
+    const show = () => act(() => {
+      root!.render(
+        <LayerRulersOverlay
+          layers={[{ ...SAMPLE_LAYERS[0], visible: true, locked: false, parentId: null, rulers }]}
+          activeLayerId={SAMPLE_LAYERS[0].id}
+          onChangeRulers={changeRulers}
+          dimensions={{ width: 1000, height: 800 }}
+          pan={{ x: 500, y: 400 }}
+          zoom={1}
+          rotation={0}
+          viewportRef={{ current: viewport }}
+        />
+      );
+    });
+    show();
+    const handle = dom.container.findByAttr('data-testid', 'layer-ruler-move')!;
+    expect(handle.getAttribute('data-native-occluder')).toBe('true');
+    const pointer = (type: string, clientX: number, clientY: number, pointerId = 1) => ({
+      type, clientX, clientY, pointerId, button: 0, shiftKey: false, currentTarget: handle,
+      preventDefault: vi.fn(), stopPropagation: vi.fn(),
+    });
+
+    act(() => invokeReactProp(handle, 'onPointerDown', pointer('pointerdown', 500, 400)));
+    act(() => invokeReactProp(handle, 'onPointerMove', pointer('pointermove', 550, 380)));
+    act(() => invokeReactProp(handle, 'onPointerMove', pointer('pointermove', 0, 0, 2)));
+    act(() => invokeReactProp(handle, 'onPointerMove', pointer('pointermove', 600, 350)));
+    expect(changeRulers).not.toHaveBeenCalled();
+    act(() => invokeReactProp(handle, 'onPointerUp', pointer('pointerup', 600, 350)));
+    expect(changeRulers).toHaveBeenCalledTimes(1);
+    expect([rulers[0].x, rulers[0].y, rulers[1].x]).toEqual([600, 350, 500]);
+
+    // The long press of a pen opens a context menu after a left press
+    act(() => invokeReactProp(handle, 'onContextMenu', pointer('contextmenu', 600, 350)));
+    expect(rulers.map((r) => r.id)).toEqual(['a', 'b']);
+    // Nor does a right press that starts on the canvas
+    const press = (el: MiniEl) =>
+      act(() => invokeReactProp(el, 'onPointerDown', { ...pointer('pointerdown', 600, 350), button: 2 }));
+    press(handle);
+    window.dispatchEvent(new Event('pointerdown'));
+    act(() => invokeReactProp(handle, 'onContextMenu', pointer('contextmenu', 600, 350)));
+    expect(rulers.map((r) => r.id)).toEqual(['a', 'b']);
+    press(handle);
+    act(() => invokeReactProp(handle, 'onContextMenu', pointer('contextmenu', 600, 350)));
+    expect(rulers.map((r) => r.id)).toEqual(['b']);
+
+    // A ruler that goes away during its drag does not block the next drag
+    rulers = [{ ...rulers[0], visible: true }];
+    show();
+    const other = dom.container.findByAttr('data-testid', 'layer-ruler-move')!;
+    act(() => invokeReactProp(other, 'onPointerDown', pointer('pointerdown', 500, 400, 7)));
+    const kept = rulers;
+    rulers = [];
+    show();
+    rulers = kept;
+    show();
+    const calls = changeRulers.mock.calls.length;
+    const again = dom.container.findByAttr('data-testid', 'layer-ruler-move')!;
+    act(() => invokeReactProp(again, 'onPointerDown', pointer('pointerdown', 500, 400, 8)));
+    act(() => invokeReactProp(again, 'onPointerMove', pointer('pointermove', 540, 400, 8)));
+    act(() => invokeReactProp(again, 'onPointerUp', pointer('pointerup', 540, 400, 8)));
+    expect(changeRulers).toHaveBeenCalledTimes(calls + 1);
+    expect(rulers[0].x).toBe(540);
+  });
+
   it('Symmetry Ruler lives in the Ruler menu (not Header), syncs with FocusQuickActionDock, and SymmetryRulerOverlay supports moving center by dragging handle and via X/Y sliders', () => {
     const symmetryEvents: unknown[] = [];
     let occludersDirtyCount = 0;
@@ -558,6 +639,7 @@ describe('Wave 3 Studio UI Pro Controls', () => {
         flipY: false,
         perspectiveRuler: null,
         straightRuler: null,
+        changeLayerRulers: vi.fn(),
         softProofSettings: {
           enabled: false,
           standard: 'us-web-coated-swop',

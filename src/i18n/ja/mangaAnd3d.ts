@@ -300,6 +300,23 @@ export const JA_MANGA_AND_3D: TranslationDictionary = {
   'Center Ruler in Viewport': '定規を画面中央に配置',
   'Hide Ruler (R)': '定規を非表示 (R)',
 
+  // Rulers of layers
+  'Drag to move ruler, right-click to remove it': 'ドラッグして定規を移動、右クリックで削除',
+  'Drag to change the radius (hold Shift for a circle)': 'ドラッグして半径を変更（Shiftで正円）',
+  'Layer Rulers': 'レイヤーの定規',
+  'Add Radial Ruler': '放射線定規を追加',
+  'Add Parallel Ruler': '平行線定規を追加',
+  'Add Concentric Ruler': '同心円定規を追加',
+  'Add Horizontal Guide': '水平ガイドを追加',
+  'Add Vertical Guide': '垂直ガイドを追加',
+  'Show Rulers of Layer': 'レイヤーの定規を表示',
+  'Snap to Rulers of Layer': 'レイヤーの定規にスナップ',
+  'Lock Rulers of Layer': 'レイヤーの定規をロック',
+  'Use on This Layer': 'このレイヤーで使用',
+  'Use in the Same Folder': '同じフォルダー内で使用',
+  'Use on All Layers': 'すべてのレイヤーで使用',
+  'Remove Rulers of Layer': 'レイヤーの定規を削除',
+
   // Symmetry Ruler
   'Drag to move symmetry center (hold Shift for 5% snap · double-click to recenter)':
     'ドラッグして対称軸の中心を移動（Shiftで5%スナップ・ダブルクリックで中央に戻す）',

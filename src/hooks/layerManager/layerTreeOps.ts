@@ -1,3 +1,4 @@
+import { mergedRulers } from '../../utils/layerRulers';
 import {
   ComicFrame,
   LayerItem,
@@ -351,6 +352,7 @@ export function computeMergeFolderLayers(
     locked: false,
     clipped: folder.clipped,
     parentId: folder.parentId,
+    rulers: mergedRulers(layers, new Set([folder.id, ...descendantIds]), folder.parentId, folder.id),
     thumbnailUrl: '',
     isReference: folder.isReference,
     expressionColor: folder.expressionColor ?? 'color',

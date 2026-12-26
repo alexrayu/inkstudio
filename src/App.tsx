@@ -11,6 +11,7 @@ import {
   LayerTreeDelta,
   isFolderLikeLayer,
 } from './types/editor';
+import { LayerRuler } from './types/perspective';
 import {
   AnimationCelInsertMode,
   MAX_ANIMATION_FRAMES,
@@ -1736,6 +1737,13 @@ export function App() {
     [checkCollabLayerEdit, layerMgr.toggleClipping]
   );
 
+  const handleChangeLayerRulers = useCallback(
+    (id: string, change: (rulers: LayerRuler[]) => LayerRuler[]) => {
+      if (checkCollabLayerEdit(id)) layerMgr.changeLayerRulers(id, change);
+    },
+    [checkCollabLayerEdit, layerMgr.changeLayerRulers]
+  );
+
   const handleGuardedToggleAlphaLock = useCallback(
     (id: string) => {
       if (!checkCollabLayerEdit(id)) return;
@@ -2662,6 +2670,7 @@ export function App() {
     flipY: nav.flipY,
     perspectiveRuler,
     straightRuler,
+    changeLayerRulers: handleChangeLayerRulers,
     softProofSettings,
     activeAnimationTimeline,
     clearCanvas: drawing.clearCanvas,
@@ -2830,6 +2839,7 @@ export function App() {
       onPointerLeave: drawing.handlePointerLeave,
       layers: layerMgr.layers,
       activeLayerId: layerMgr.activeLayerId,
+      onChangeLayerRulers: handleChangeLayerRulers,
       getEffectiveOpacity: layerMgr.getEffectiveOpacity,
       isLayerEffectivelyVisible: layerMgr.isLayerEffectivelyVisible,
       interactionRef: drawing.interactionRef,
@@ -2902,6 +2912,7 @@ export function App() {
       drawing.handlePointerLeave,
       drawing.interactionRef,
       drawing.quickShapePreview,
+      handleChangeLayerRulers,
       handlePointerDown,
       handlePointerMove,
       handlePointerUp,

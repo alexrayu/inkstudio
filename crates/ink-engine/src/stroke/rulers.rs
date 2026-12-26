@@ -4,6 +4,7 @@
 //! - `src/utils/straightRulerMath.ts` (`StraightRulerSnapSession`)
 //! - `src/utils/perspectiveSnapping.ts` & `src/utils/perspectiveMath.ts` (`PerspectiveSnapSession`)
 
+use super::layer_rulers::LayerRulerPath;
 use serde::{Deserialize, Serialize};
 
 /// Straight ruler configuration synced from React (`StraightRulerConfig`).
@@ -320,12 +321,13 @@ impl PerspectiveSnapSession {
 }
 
 /// Combined per-stroke ruler snapping session (Straight Ruler takes priority over Perspective
-/// Ruler when both are active, matching `pointerDownHandler.ts`).
+/// Ruler when both are active, matching `pointerDownHandler.ts`). Layer rulers come last.
 #[derive(Debug, Clone)]
 pub enum ActiveRulerSession {
     None,
     Straight(StraightRulerSnapSession),
     Perspective(PerspectiveSnapSession),
+    Layer(LayerRulerPath),
 }
 
 impl ActiveRulerSession {
@@ -358,6 +360,8 @@ impl ActiveRulerSession {
             Self::None => (x, y),
             Self::Straight(s) => s.snap(x, y, alt_override),
             Self::Perspective(p) => p.snap(x, y, alt_override),
+            Self::Layer(_) if alt_override => (x, y),
+            Self::Layer(l) => l.snap(x, y),
         }
     }
 

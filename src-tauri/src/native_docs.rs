@@ -341,7 +341,7 @@ pub(crate) fn render_mask_thumb_url(
 /// `ink-engine` [`Document`] in parallel using Rayon — zero `INKD` serialization and zero
 /// JS pixel copies!
 pub fn hydrate_assembled_document(
-    parsed: ParsedDocumentAssembled,
+    mut parsed: ParsedDocumentAssembled,
     doc_id: impl Into<String>,
     name: impl Into<String>,
     max_history_steps: usize,
@@ -360,6 +360,8 @@ pub fn hydrate_assembled_document(
         .preview
         .as_ref()
         .map(|(bytes, mime)| format!("data:{};base64,{}", mime, ink_engine::io::to_base64(bytes)));
+
+    let mut rulers = std::mem::take(&mut parsed.rulers);
 
     // Parallel hydrate each layer's sparse tiles, masks, and 64x64 thumbnails
     // using the user-configured CPU worker thread pool (`system_perf::run_on_worker_pool`).
@@ -401,6 +403,7 @@ pub fn hydrate_assembled_document(
             meta.clipped = Some(al.clipped);
             meta.collapsed = Some(al.collapsed);
             meta.parent_id = al.parent_id.clone();
+            meta.rulers = rulers.layers.get(&al.id).cloned();
             meta.expression_color = expr;
             meta.mono_express_black = al.mono_express_black;
             meta.mono_express_white = al.mono_express_white;
@@ -533,6 +536,7 @@ pub fn hydrate_assembled_document(
         active_layer_id,
         max_history_steps,
     );
+    doc.perspective_ruler = rulers.take_perspective(|id| doc.is_layer_effectively_visible(id));
     doc.preview_data_url = preview_data_url.clone();
     (doc, preview_data_url)
 }
@@ -3151,6 +3155,7 @@ mod tests {
             stroke_color: Some("#000000".to_string()),
         };
         let parsed = ParsedDocumentAssembled {
+            rulers: Default::default(),
             width: 256,
             height: 256,
             dpi: 300,
@@ -3269,6 +3274,7 @@ mod tests {
         rgba[0..4].copy_from_slice(&[0, 0, 0, 255]);
         let text_data = serde_json::json!({ "text": "Hi", "fontSize": 100.0, "x": 0, "y": 0 });
         let parsed = ParsedDocumentAssembled {
+            rulers: Default::default(),
             width: 256,
             height: 256,
             dpi: 600,
@@ -3346,6 +3352,7 @@ mod tests {
             tone: None,
         };
         let parsed = ParsedDocumentAssembled {
+            rulers: Default::default(),
             width: 64,
             height: 64,
             color_mode: "color".to_string(),
@@ -3390,6 +3397,7 @@ mod tests {
         mono_rgba[4..8].copy_from_slice(&[255, 255, 255, 255]);
 
         let parsed = ParsedDocumentAssembled {
+            rulers: Default::default(),
             width: 256,
             height: 256,
             dpi: 300,

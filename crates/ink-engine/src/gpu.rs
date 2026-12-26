@@ -3612,6 +3612,7 @@ impl GpuRenderer {
                     zoom: 1.0,
                     straight_ruler: None,
                     perspective_ruler: None,
+                    layer_rulers: Vec::new(),
                 };
 
                 let mut pipeline = crate::stroke::NativeStrokePipeline::new();

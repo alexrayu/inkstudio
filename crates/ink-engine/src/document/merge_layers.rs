@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use super::{BlendMode, Document, ExpressionColor, LayerId, LayerNode, LayerNodeMeta, LayerType};
 use crate::io::compositor_cpu;
+use crate::stroke::{LayerRuler, LayerRulerScope};
 use crate::tiles::{RectI32, SparseLayerGrid, TileCoord, TileData, TileFormat, TileKind};
 use crate::ScratchBackend;
 
@@ -298,6 +299,47 @@ impl Document {
         Ok(source)
     }
 
+    /// The rulers of layers that become one in this folder. The new layer is as visible as
+    /// `shown_like`. `mergedRulers` in the app does the same.
+    pub(super) fn merged_rulers(
+        &self,
+        merged: &HashSet<LayerId>,
+        parent_id: Option<&str>,
+        shown_like: Option<&str>,
+    ) -> Option<Vec<LayerRuler>> {
+        let mut rulers = Vec::new();
+        for layer in self.layers.iter().filter(|l| merged.contains(&l.meta.id)) {
+            // What still hides the new layer does not switch off its rulers
+            let is_shown = std::iter::successors(Some(layer), |l| {
+                l.meta.parent_id.as_deref().filter(|&id| Some(id) != parent_id).and_then(|id| self.layer(id))
+            })
+            .take(64)
+            .all(|l| l.meta.visible || Some(l.meta.id.as_str()) == shown_like);
+            let is_moved = layer.meta.parent_id.as_deref() != parent_id;
+            let page = self.spread_page_of(&layer.meta.id);
+            let is_off_page =
+                page.is_some() && page != parent_id.and_then(|id| self.spread_page_of(id));
+            for (i, ruler) in layer.meta.rulers.iter().flatten().enumerate() {
+                let mut ruler = LayerRuler {
+                    id: format!("{}-ruler-{i}", layer.meta.id),
+                    visible: ruler.visible && is_shown,
+                    ..ruler.clone()
+                };
+                // Where the new layer is, it would apply to other layers
+                ruler.scope = match ruler.scope {
+                    _ if is_off_page => LayerRulerScope::Layer,
+                    LayerRulerScope::Folder if is_moved => match layer.meta.parent_id {
+                        Some(_) => LayerRulerScope::Layer,
+                        None => LayerRulerScope::All,
+                    },
+                    scope => scope,
+                };
+                rulers.push(ruler);
+            }
+        }
+        (!rulers.is_empty()).then_some(rulers)
+    }
+
     /// Replaces the merged layers with one raster layer holding `rgba` (straight RGBA8 of the
     /// whole canvas), as one undo step.
     pub fn apply_merge_layers(
@@ -335,6 +377,7 @@ impl Document {
         if merged().any(|l| l.meta.is_reference == Some(true)) {
             meta.is_reference = Some(true);
         }
+        meta.rulers = self.merged_rulers(&plan.removed, meta.parent_id.as_deref(), None);
         self.keep_shared_expression(plan, &mut meta);
 
         let before_layers: Vec<LayerNodeMeta> =
@@ -717,6 +760,23 @@ mod tests {
 
         assert_eq!(order(&doc), ["merged"]);
         assert_same_picture(&before, &picture(&doc));
+    }
+
+    #[test]
+    fn the_merged_layer_keeps_the_rulers_of_all() {
+        let mut doc = blank();
+        fn ruler(x: f64) -> Option<Vec<LayerRuler>> {
+            let json = serde_json::json!([{ "id": "same", "kind": "guide", "x": x, "y": 0.0 }]);
+            Some(serde_json::from_value(json).unwrap())
+        }
+        add(&mut doc, "a", [1, 1, 1, 255], 0, 4, |m| m.rulers = ruler(1.0));
+        add(&mut doc, "b", [2, 2, 2, 255], 0, 4, |m| m.rulers = ruler(2.0));
+        merge(&mut doc, &["a", "b"]).unwrap();
+        let rulers = doc.layers[0].meta.rulers.clone().unwrap();
+        let mut places: Vec<_> = rulers.iter().map(|r| r.x).collect();
+        places.sort_by(f64::total_cmp);
+        assert_eq!(places, [1.0, 2.0]);
+        assert_ne!(rulers[0].id, rulers[1].id);
     }
 
     #[test]
