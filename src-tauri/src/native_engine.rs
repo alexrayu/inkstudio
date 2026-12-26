@@ -230,6 +230,7 @@ pub fn previous_engine_log_path() -> PathBuf {
 }
 
 pub fn reset_engine_log(header: &str) {
+    ink_engine::gpu_log::set_sink(log_engine_line);
     let path = engine_log_path();
     let _guard = ENGINE_LOG_LOCK.lock();
     if let Some(parent) = path.parent() {
