@@ -627,6 +627,7 @@ describe('Wave 1 Studio UI, Focus Mode HUD, ColorWheel & Ergonomics', () => {
     workspaceStoreActions.resetWorkspace();
     workspaceStoreActions.resetFocusHud();
     workspaceStoreActions.resetQuickBrushPanel();
+    workspaceStoreActions.setQuickBrushPanelVisible(true);
     workspaceStoreActions.setPalettesHidden(false);
     uiStoreActions.replaceAppearance({ ...DEFAULT_APPEARANCE_CONFIG }, { persist: false });
     uiStoreActions.setIsDrawing(false);

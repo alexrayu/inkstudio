@@ -759,7 +759,7 @@ function isLegacyDefaultQuickBrushIds(brushIds: BrushPresetId[]): boolean {
 
 export function createDefaultQuickBrushPanelState(): QuickBrushPanelState {
   return {
-    visible: true,
+    visible: false,
     orientation: 'vertical',
     position: null,
     locked: false,

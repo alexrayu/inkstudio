@@ -990,6 +990,7 @@ describe('Pass 5 UI Components: ToolOptionsBar Isolation, Left-Handed HUDs, Head
   });
 
   it('mirrors automatic edge anchoring for QuickBrushPanel and FloatingBrushPill when Left-Handed Mode toggles', () => {
+    workspaceStoreActions.setQuickBrushPanelVisible(true);
     act(() => {
       root = createRoot(dom.container as unknown as Element);
       root.render(
