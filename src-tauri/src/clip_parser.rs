@@ -1057,24 +1057,48 @@ const CSP_TONE_SHAPES: [ToneDotShape; 24] = [
     ToneDotShape::Spades,
 ];
 
-/// Tone effect of a layer: section `EffectTone` of `LayerEffectInfo`, big endian. After the name:
-/// u32 on, f64 resolution of the frequency, u32 dot shape, u32 density source (2 = fixed),
-/// u32 fixed density in percent, f64 lines per inch, 8 unknown bytes, u32 angle in degrees.
-/// Source: crates/csp-format/src/tone.rs in github.com/nanikasheila/CLIP_STUDIO_PAINT_Format.
-fn parse_csp_layer_tone(row: &SqlRow, dpi: u32) -> Option<LayerTone> {
-    // Switching the effect off keeps its settings in the file
+/// The data after the name of a section of `LayerEffectInfo`, `None` if the layer has no effects.
+fn csp_layer_effect<'a>(row: &'a SqlRow, name: &str) -> Option<&'a [u8]> {
+    // Switching the effects off keeps their settings in the file
     if get_i64(row, &["LayerEffectAttached"], 0) != 1 {
         return None;
     }
     let info = get_bytes(row, &["LayerEffectInfo"])?;
     // Sections start with u32 length and UTF-16 characters of their name
-    let section = |name: &str| {
-        let mut head = (name.len() as u32).to_be_bytes().to_vec();
-        head.extend(name.encode_utf16().flat_map(u16::to_be_bytes));
-        let at = info.windows(head.len()).position(|w| w == head)?;
-        info.get(at + head.len()..)
-    };
-    let tone = section("EffectTone")?.get(..44)?;
+    let mut head = (name.len() as u32).to_be_bytes().to_vec();
+    head.extend(name.encode_utf16().flat_map(u16::to_be_bytes));
+    let at = info.windows(head.len()).position(|w| w == head)?;
+    info.get(at + head.len()..)
+}
+
+/// Widest stroke of the app's panels, in pixels.
+const MAX_BORDER_WIDTH: f64 = 100.0;
+
+/// Border effect of a layer as `styles`: section `EffectEdge`, big endian. After the name:
+/// u32 on, f64 width in pixels, u32 red, green and blue over the full range.
+fn parse_csp_layer_border(row: &SqlRow) -> Option<serde_json::Value> {
+    let edge = csp_layer_effect(row, "EffectEdge")?.get(..24)?;
+    let width = read_u64_be(edge, 4).map(f64::from_bits)?;
+    if read_u32_be(edge, 0)? == 0 || !width.is_finite() || width <= 0.0 {
+        return None;
+    }
+    let channel = |off| read_u32_be(edge, off).map(|v| normalize_color_channel_u64(v.into()));
+    Some(serde_json::json!({ "stroke": {
+        "enabled": true,
+        // The panel shows tenths of a pixel
+        "size": (width.min(MAX_BORDER_WIDTH) * 10.0).round().max(1.0) / 10.0,
+        "color": rgb_to_hex(channel(12)?, channel(16)?, channel(20)?),
+        "position": "outside",
+        "opacity": 1.0,
+    }}))
+}
+
+/// Tone effect of a layer: section `EffectTone` of `LayerEffectInfo`, big endian. After the name:
+/// u32 on, f64 resolution of the frequency, u32 dot shape, u32 density source (2 = fixed),
+/// u32 fixed density in percent, f64 lines per inch, 8 unknown bytes, u32 angle in degrees.
+/// Source: crates/csp-format/src/tone.rs in github.com/nanikasheila/CLIP_STUDIO_PAINT_Format.
+fn parse_csp_layer_tone(row: &SqlRow, dpi: u32) -> Option<LayerTone> {
+    let tone = csp_layer_effect(row, "EffectTone")?.get(..44)?;
     let f64_at = |off: usize| read_u64_be(tone, off).map(f64::from_bits);
     if read_u32_be(tone, 0)? == 0 {
         return None;
@@ -1109,7 +1133,7 @@ fn parse_csp_layer_tone(row: &SqlRow, dpi: u32) -> Option<LayerTone> {
             && (!matches!(get_opt_i64(row, &["LayerColorTypeIndex"]), Some(1 | 2))
                 || get_i64(row, &["LayerColorTypeWhiteChecked"], 1) != 0),
         // After the name: u32 size of the section, u32 on
-        reflect_opacity: section("EffectApplyOpacity")
+        reflect_opacity: csp_layer_effect(row, "EffectApplyOpacity")
             .and_then(|s| read_u32_be(s, 4))
             .is_none_or(|on| on != 0),
     })
@@ -2653,6 +2677,7 @@ pub fn parse_clip_with_skipped(
         text: Option<CspText>,
         /// Further texts of the layer, with CSP's rendering of them.
         more_texts: Vec<(CspText, Option<OffscreenRecord>)>,
+        styles: Option<serde_json::Value>,
         balloon: Option<&'a Balloon>,
         /// Balloons move with the layer only. Frame panels also move with its mask.
         balloon_origin: (f64, f64),
@@ -2919,6 +2944,7 @@ pub fn parse_clip_with_skipped(
                     vector_mask: false,
                     text: None,
                     more_texts: Vec::new(),
+                    styles: None,
                     balloon: None,
                     balloon_origin: (0.0, 0.0),
                 });
@@ -2962,6 +2988,7 @@ pub fn parse_clip_with_skipped(
             vector_mask,
             text,
             more_texts,
+            styles: parse_csp_layer_border(row),
             balloon,
             balloon_origin: (base_ox, base_oy),
         };
@@ -3125,6 +3152,7 @@ pub fn parse_clip_with_skipped(
                     blend_mode: "normal".to_string(),
                     clipped: false,
                     mask_offscreen: None,
+                    styles: None,
                     is_bottom_most_root: false,
                     ..plan.clone()
                 };
@@ -3285,6 +3313,7 @@ pub fn parse_clip_with_skipped(
                     mask,
                     text_data: None,
                     tone: None,
+                    styles: plan.styles,
                 };
             }
 
@@ -3474,6 +3503,7 @@ pub fn parse_clip_with_skipped(
                 .to_string(),
                 tone: parse_csp_layer_tone(plan.row, dpi).filter(|_| !plan.is_frame_border_overlay),
                 text_data: plan.text.as_ref().map(|t| csp_text_to_text_data(t, dpi)),
+                styles: plan.styles,
                 id: plan.id,
                 name: plan.name,
                 visible: plan.visible,
@@ -8019,6 +8049,87 @@ pub(crate) mod tests {
         }
         for len in 0..image.len() - 32 {
             assert_eq!(tone_of(1, image[..len].to_vec(), 600), None, "{len} bytes");
+        }
+    }
+
+    /// `LayerEffectInfo` with the border section alone.
+    fn build_border_effect(on: u32, width: f64, rgb: [u32; 3]) -> Vec<u8> {
+        let mut info = vec![0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 10];
+        info.extend("EffectEdge".encode_utf16().flat_map(u16::to_be_bytes));
+        info.extend(on.to_be_bytes());
+        info.extend(width.to_be_bytes());
+        info.extend(rgb.map(u32::to_be_bytes).concat());
+        info
+    }
+
+    fn stroke(size: f64, color: &str) -> Option<serde_json::Value> {
+        Some(serde_json::json!({ "stroke": {
+            "enabled": true, "size": size, "color": color, "position": "outside", "opacity": 1.0,
+        }}))
+    }
+
+    #[test]
+    fn test_layer_borders_are_imported() {
+        let border_of = |attached: i64, info: Vec<u8>| {
+            parse_csp_layer_border(&SqlRow::from([
+                ("LayerEffectAttached".to_string(), Value::Integer(attached)),
+                ("LayerEffectInfo".to_string(), Value::Blob(info)),
+            ]))
+        };
+        let white = build_border_effect(1, 11.811023, [u32::MAX; 3]);
+        assert_eq!(border_of(1, white.clone()), stroke(11.8, "#ffffff"));
+        let color = build_border_effect(1, 3.0, [0xff00_0000, 0x8080_8080, 0]);
+        assert_eq!(border_of(1, color), stroke(3.0, "#ff8000"));
+        // Kept in the limits of the panels
+        assert_eq!(border_of(1, build_border_effect(1, 1e9, [0; 3])), stroke(100.0, "#000000"));
+        assert_eq!(border_of(1, build_border_effect(1, 0.01, [0; 3])), stroke(0.1, "#000000"));
+        // Switched off for the layer or in the section
+        assert_eq!(border_of(0, white.clone()), None);
+        assert_eq!(border_of(1, build_border_effect(0, 5.0, [0; 3])), None);
+        assert_eq!(border_of(1, build_tone_effect(1, 600.0, 1, 0, 85.0, 45)), None);
+        for width in [0.0, -4.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(border_of(1, build_border_effect(1, width, [0; 3])), None, "{width}");
+        }
+        for len in 0..white.len() {
+            assert_eq!(border_of(1, white[..len].to_vec()), None, "{len} bytes");
+        }
+        assert_eq!(parse_csp_layer_border(&SqlRow::new()), None);
+    }
+
+    #[test]
+    fn test_borders_reach_layers_folders_and_the_ink_file() {
+        let info: String =
+            build_border_effect(1, 6.0, [u32::MAX, 0, 0]).iter().map(|b| format!("{b:02x}")).collect();
+        let parsed = parse_balloon_document(
+            &format!(
+                "INSERT INTO Layer VALUES (4, 'Group', 1, 5, 6, 0, 1, 0, 0, NULL, 256, 0, NULL, NULL);
+                 INSERT INTO Layer VALUES (5, 'Art', 0, 0, 0, 1, 1, 0, 0, NULL, 256, 0, NULL, NULL);
+                 INSERT INTO Layer VALUES (6, 'Plain', 0, 0, 0, 1, 1, 0, 0, NULL, 256, 0, NULL, NULL);
+                 ALTER TABLE Layer ADD COLUMN LayerEffectAttached INTEGER;
+                 ALTER TABLE Layer ADD COLUMN LayerEffectInfo BLOB;
+                 UPDATE Layer SET LayerEffectAttached = 1, LayerEffectInfo = X'{info}' WHERE MainId IN (3, 4, 5);"
+            ),
+            &build_test_balloon(100),
+        );
+        let (doc, _) = crate::native_docs::hydrate_assembled_document(parsed, "d", "d", 1);
+        let bytes = ink_engine::io::serialize_ink_document(&doc, 1, None).unwrap().bytes;
+        let saved = ink_engine::io::parse_ink_document(&bytes, "d", "d", 1).unwrap();
+        for doc in [&doc, &saved] {
+            let borders: Vec<_> = doc
+                .layers
+                .iter()
+                .map(|l| (l.meta.name.as_str(), l.meta.styles.clone() == stroke(6.0, "#ff0000")))
+                .collect();
+            // One border goes around a balloon and its text
+            assert_eq!(borders, [
+                ("Plain", false),
+                ("Group", true),
+                ("Art", true),
+                ("Speech", true),
+                ("Speech (Text)", false),
+                ("Speech (Balloon)", false),
+            ]);
+            assert!(doc.layers.iter().all(|l| l.meta.styles.is_none() || l.meta.styles == stroke(6.0, "#ff0000")));
         }
     }
 

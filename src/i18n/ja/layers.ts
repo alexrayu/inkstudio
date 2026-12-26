@@ -737,6 +737,7 @@ export const JA_LAYERS: TranslationDictionary = {
   'Add {name}': '{name}を追加',
   'Update Adjustment': '色調補正を更新',
   'Layer Styles': 'レイヤースタイル',
+  'Border Effect': '境界効果',
   'Edit Text Layer': 'テキストレイヤーを編集',
   'Add Text Layer': 'テキストレイヤーを追加',
   'Frame {n}': 'コマ枠 {n}',

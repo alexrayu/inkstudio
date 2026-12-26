@@ -737,6 +737,7 @@ export const ES_LAYERS: TranslationDictionary = {
   'Add {name}': 'Añadir {name}',
   'Update Adjustment': 'Actualizar ajuste',
   'Layer Styles': 'Estilos de capa',
+  'Border Effect': 'Efecto de borde',
   'Edit Text Layer': 'Editar capa de texto',
   'Add Text Layer': 'Añadir capa de texto',
   'Frame {n}': 'Cuadro {n}',

@@ -350,6 +350,7 @@ export function computeMergeFolderLayers(
     blendMode: folder.blendMode === 'pass-through' ? 'normal' : folder.blendMode,
     locked: false,
     clipped: folder.clipped,
+    styles: folder.styles,
     parentId: folder.parentId,
     thumbnailUrl: '',
     isReference: folder.isReference,

@@ -421,6 +421,13 @@ fn layer_settings(meta: &LayerNodeMeta) -> Result<serde_json::Map<String, serde_
                 key if key.starts_with("toneTexture") => shape == "texture" || (is_mixed && shape != "noise"),
                 _ => true,
             });
+            // The panel keeps the settings of a style that is off
+            if let Some(serde_json::Value::Object(styles)) = map.get_mut("styles") {
+                styles.retain(|_, style| style["enabled"] == true);
+                if styles.is_empty() {
+                    map.remove("styles");
+                }
+            }
             if !map.contains_key("layerColorEnabled") {
                 map.retain(|key, _| !matches!(key.as_str(), "layerColor" | "layerSubColor"));
             }
@@ -1377,7 +1384,11 @@ pub(crate) mod tests {
         meta.expression_color = Some(ink_engine::ExpressionColor::Color);
         meta.mono_threshold = Some(128);
         meta.mono_express_black = Some(true);
+        meta.styles = Some(serde_json::json!({ "stroke": { "enabled": false, "size": 4 } }));
         assert!(save(&file, &doc, None).unwrap() == file);
+        let mut bordered = open_original(&file).unwrap();
+        bordered.layers[0].meta.styles = Some(serde_json::json!({ "stroke": { "enabled": true, "size": 4 } }));
+        assert!(save(&file, &bordered, None).unwrap_err().contains("\"styles\""));
         // The parts of a tone that is still on
         doc.layers[0].meta.tone_enabled = Some(true);
         doc.layers[0].meta.tone_posterize = Some(Vec::new());

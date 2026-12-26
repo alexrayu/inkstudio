@@ -1814,6 +1814,7 @@ impl Document {
             folder_meta.blend_mode
         };
         new_meta.clipped = folder_meta.clipped;
+        new_meta.styles = folder_meta.styles.clone();
         new_meta.parent_id = folder_meta.parent_id.clone();
         new_meta.has_mask = folder_meta.has_mask;
         new_meta.mask_enabled = folder_meta.mask_enabled;

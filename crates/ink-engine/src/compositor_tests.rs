@@ -1715,6 +1715,107 @@ fn test_correction_settings_are_kept_in_range() {
 }
 
 #[test]
+fn test_gpu_stroke_goes_around_a_folder_and_not_around_its_layers() {
+    let _dx12_guard = crate::lock_dx12_test();
+    let Some(mut renderer) = try_headless_renderer(128, 128) else {
+        return;
+    };
+    for folder_type in [LayerType::Folder, LayerType::FrameFolder] {
+        let mut doc = make_empty_doc("doc-folder-stroke", 128, 128);
+        let mut folder = LayerNodeMeta::new_folder("folder", "Folder");
+        folder.layer_type = folder_type;
+        folder.styles = Some(serde_json::json!({
+            "stroke": { "enabled": true, "size": 6, "color": "#ff0000", "opacity": 1.0, "position": "outside" }
+        }));
+        let mut metas = vec![folder];
+        for id in ["left", "right"] {
+            let mut meta = LayerNodeMeta::new_raster(id, id);
+            meta.parent_id = Some("folder".into());
+            metas.push(meta);
+        }
+        for meta in metas {
+            doc.layers.push(LayerNode { meta, grid: SparseLayerGrid::new(TileFormat::Color32Bit) });
+        }
+        // Two layers side by side: no stroke between them
+        fill_layer_rect(&mut doc, "left", RectI32::new(40, 40, 24, 48), [0, 0, 255, 255]);
+        fill_layer_rect(&mut doc, "right", RectI32::new(64, 40, 24, 48), [0, 255, 0, 255]);
+        let (w, _, rgba) = renderer
+            .render_document_flattened(&doc, None, &FlattenOptions::default())
+            .unwrap();
+        let row: Vec<_> = [30, 36, 62, 65, 91, 98].map(|x| pixel_at(&rgba, w, x, 64)).into();
+        let (clear, red) = ([0, 0, 0, 0], [255, 0, 0, 255]);
+        assert_eq!(row, [clear, red, [0, 0, 255, 255], [0, 255, 0, 255], red, clear], "{folder_type:?}");
+    }
+}
+
+#[test]
+fn test_gpu_stroke_of_a_masked_folder_follows_the_mask() {
+    let _dx12_guard = crate::lock_dx12_test();
+    let Some(mut renderer) = try_headless_renderer(128, 128) else {
+        return;
+    };
+    for folder_type in [LayerType::Folder, LayerType::FrameFolder] {
+        let mut doc = make_empty_doc("doc-masked-stroke", 128, 128);
+        let mut folder = LayerNodeMeta::new_folder("folder", "Folder");
+        folder.layer_type = folder_type;
+        folder.styles = Some(serde_json::json!({
+            "stroke": { "enabled": true, "size": 6, "color": "#ff0000", "opacity": 1.0, "position": "outside" }
+        }));
+        // Shows the left half of the page
+        let mut grid = SparseLayerGrid::new(TileFormat::Color32Bit);
+        let mask: Vec<u8> = (0..128 * 128).map(|i| if i % 128 < 64 { 255 } else { 0 }).collect();
+        grid.write_mask8_rect(&mask, RectI32::new(0, 0, 128, 128), None).unwrap();
+        doc.layers.push(LayerNode { meta: folder, grid });
+        let mut art = LayerNodeMeta::new_raster("art", "Art");
+        art.parent_id = Some("folder".into());
+        doc.layers.push(LayerNode { meta: art, grid: SparseLayerGrid::new(TileFormat::Color32Bit) });
+        fill_layer_rect(&mut doc, "art", RectI32::new(40, 40, 60, 48), [0, 0, 255, 255]);
+        let (w, _, rgba) = renderer
+            .render_document_flattened(&doc, None, &FlattenOptions::default())
+            .unwrap();
+        let row: Vec<_> = [30, 36, 60, 67, 73, 98].map(|x| pixel_at(&rgba, w, x, 64)).into();
+        let (clear, red) = ([0, 0, 0, 0], [255, 0, 0, 255]);
+        assert_eq!(row, [clear, red, [0, 0, 255, 255], red, clear, clear], "{folder_type:?}");
+    }
+}
+
+/// Large pages are exported in parts. The strokes of a layer and of its folders add up, and have
+/// to reach across the seams.
+#[test]
+fn test_strokes_of_nested_folders_have_no_seams_on_large_pages() {
+    let _dx12_guard = crate::lock_dx12_test();
+    let Some(mut renderer) = try_headless_renderer(256, 256) else {
+        return;
+    };
+    let mut doc = make_empty_doc("doc-stroke-seams", 2400, 400);
+    let style = |color: &str| {
+        Some(serde_json::json!({
+            "stroke": { "enabled": true, "size": 60, "color": color, "opacity": 1.0, "position": "outside" }
+        }))
+    };
+    let mut folder = LayerNodeMeta::new_folder("folder", "Folder");
+    folder.styles = style("#ff0000");
+    let mut art = LayerNodeMeta::new_raster("art", "Art");
+    art.parent_id = Some("folder".into());
+    art.styles = style("#00ff00");
+    for meta in [folder, art] {
+        doc.layers.push(LayerNode { meta, grid: SparseLayerGrid::new(TileFormat::Color32Bit) });
+    }
+    // The first part ends between x = 1780 and 1930, depending on its margin
+    for end in (1680..=1840).step_by(8) {
+        doc.layers[1].grid = SparseLayerGrid::new(TileFormat::Color32Bit);
+        fill_layer_rect(&mut doc, "art", RectI32::new(end - 20, 180, 20, 40), [0, 0, 255, 255]);
+        let (w, _, rgba) = renderer
+            .render_document_flattened(&doc, None, &FlattenOptions::default())
+            .unwrap();
+        for d in 2..118 {
+            let color = if d < 58 { [0, 255, 0, 255] } else if d < 62 { continue } else { [255, 0, 0, 255] };
+            assert_eq!(pixel_at(&rgba, w, end as u32 + d, 200), color, "paint up to {end}, {d} px beside it");
+        }
+    }
+}
+
+#[test]
 fn test_gpu_layer_styles_and_lru_cache_hits() {
     let _dx12_guard = crate::lock_dx12_test();
     let Some(mut renderer) = try_headless_renderer(256, 256) else {
