@@ -67,6 +67,8 @@ import {
   nativeRasterizeVectorLayer,
   setNativeCollabPointsEnabled,
   subscribeNativeCollabLocalPixels,
+  subscribeNativeDocPixelsChanged,
+  whenNativeCollabOpsIdle,
 } from '../utils/nativeEngineBridge';
 import {
   createCollabSessionEditChecker,
@@ -81,6 +83,7 @@ import {
   registerLayerTreeFlusher,
 } from '../utils/collabLayerTreeFlush';
 import {
+  countDocumentEdit,
   documentStoreActions,
   toolStoreActions,
   uiStoreActions,
@@ -168,13 +171,28 @@ export interface UseCollabSyncParams {
     onCommitted?: (nextLayers: LayerItem[]) => void,
     syncMode?: CanvasColorMode
   ) => void;
-  resizeCanvas?: (newDims: CanvasDimensions, options: ResizeCanvasOptions) => void;
+  resizeCanvas?: (
+    newDims: CanvasDimensions,
+    options: ResizeCanvasOptions
+  ) => { finished?: Promise<void> } | void;
   renameLayer: (id: string, newName: string) => void;
   toggleVisibility: (id: string) => void;
   setOpacity: (id: string, opacity: number) => void;
   clearActiveLayer: () => void;
   updateLayerThumbnail: (layerId: string, immediate?: boolean) => void;
   showToast: (msg: string) => void;
+}
+
+/**
+ * A guest who never saved the session has no file that could be out of date, but can be saving
+ * the first one. For the host it is the own drawing.
+ */
+function markDocumentEditedByOthers(docId: string | null, isHost: boolean): void {
+  const { activeDocumentId, documents, savedFileInfo } = useDocumentStore.getState();
+  const file =
+    docId === activeDocumentId ? savedFileInfo : documents.find((d) => d.id === docId)?.savedFileInfo;
+  if (docId?.startsWith('doc-collab-') && !file && !isHost) countDocumentEdit(docId);
+  else documentStoreActions.markDocumentDirty(docId, true);
 }
 
 export function useCollabSync({
@@ -219,6 +237,10 @@ export function useCollabSync({
   const activeRemoteStrokesRef = useRef<
     Map<string, { peerId: string | number; layerId: string }>
   >(new Map());
+  const isHostRef = useRef(false);
+  const connectionStatusRef = useRef('disconnected');
+  /** The document that the session shares, also while another tab is active. */
+  const sessionDocIdRef = useRef<string | null>(null);
   const hasPendingTilesForLayerRef = useRef<(layerId: string) => boolean>(() => false);
 
   const dimensionsRef = useRef(dimensions);
@@ -246,6 +268,23 @@ export function useCollabSync({
     lastSyncedSourceLayersRef.current = committedLayers;
     lastSyncedWireLayersRef.current = nextWire;
   }, []);
+
+  /**
+   * Edits of others count once the engine has them. After a wait the caller names the document,
+   * because another tab can be the active one by then.
+   */
+  const markRemoteEdit = useCallback((docId = useDocumentStore.getState().activeDocumentId) => {
+    void whenNativeCollabOpsIdle().then(() => markDocumentEditedByOthers(docId, isHostRef.current));
+  }, []);
+
+  // Tiles and masks: the engine can hold them back, for example while a layer is transformed
+  useEffect(
+    () =>
+      subscribeNativeDocPixelsChanged(({ docId }) =>
+        markDocumentEditedByOthers(docId, isHostRef.current)
+      ),
+    []
+  );
 
   // Follow Camera state & refs
   const [followingPeerId, setFollowingPeerId] = useState<string | number | null>(null);
@@ -615,6 +654,7 @@ export function useCollabSync({
         const dims = dimensionsRef.current;
         if (targetLayer && targetLayer.type === 'vector' && dims.width > 0 && dims.height > 0) {
           const targetLayerId = targetLayer.id;
+          const docId = useDocumentStore.getState().activeDocumentId;
           const beforeStrokes = [...(targetLayer.vectorStrokes || [])];
           const afterStrokes = [...beforeStrokes, msg.vectorStroke];
           targetLayer.vectorStrokes = afterStrokes;
@@ -642,11 +682,12 @@ export function useCollabSync({
             targetLayerId,
             nativePaths,
             false,
-            useDocumentStore.getState().activeDocumentId,
+            docId,
             { before: beforeStrokes, after: afterStrokes }
           )
             .then(() => {
               updateLayerThumbnail(targetLayerId, true);
+              markRemoteEdit(docId);
             })
             .finally(() => {
               // The rasterized vector stroke is on the layer now: its live draft goes.
@@ -685,7 +726,7 @@ export function useCollabSync({
 
       activeRemoteStrokesRef.current.delete(msg.strokeId);
     },
-    [pushHistoryStepRef, updateLayerThumbnail]
+    [markRemoteEdit, pushHistoryStepRef, updateLayerThumbnail]
   );
 
   const handleRemoteDocSync = useCallback(
@@ -703,7 +744,8 @@ export function useCollabSync({
       // The document is replaced: no collaborator draft may survive into it.
       activeRemoteStrokesRef.current.clear();
       remoteDraftController.clearAll();
-      const existingActiveDocId = useDocumentStore.getState().activeDocumentId;
+      const previous = useDocumentStore.getState();
+      const existingActiveDocId = previous.activeDocumentId;
       const newDocId =
         isReconnect && existingActiveDocId && existingActiveDocId.startsWith('doc-collab-')
           ? existingActiveDocId
@@ -753,6 +795,24 @@ export function useCollabSync({
         straightRuler: syncStraightRuler,
         animation: normalizedAnim,
       };
+      const isSameDocument =
+        isReconnect && existingActiveDocId !== null && existingActiveDocId === sessionDocIdRef.current;
+      const before = previous.documents.find((d) => d.id === sessionDocIdRef.current);
+      sessionDocIdRef.current = newDocId;
+      if (isSameDocument) {
+        // The same document again. Others can have drawn while the connection was down.
+        newDoc.savedFileInfo = before?.savedFileInfo;
+        newDoc.sourcePath = before?.sourcePath;
+        newDoc.isDirty = Boolean(isHostRef.current || before?.isDirty || previous.savedFileInfo);
+        // A save that is running has the drawing from before
+        countDocumentEdit(newDocId);
+      } else {
+        // The file belongs to the document that was open before. A session that comes back while
+        // another tab is active asks for a file again, so it must not count as saved.
+        documentStoreActions.setSavedFileInfo(null);
+        newDoc.isDirty =
+          isReconnect && Boolean(isHostRef.current || before?.isDirty || before?.savedFileInfo);
+      }
       documentStoreActions.setDocuments([newDoc]);
       documentStoreActions.setActiveDocumentId(newDocId);
       documentStoreActions.setDocumentName(tabName);
@@ -760,6 +820,8 @@ export function useCollabSync({
       documentStoreActions.setStraightRuler(syncStraightRuler, { recordHistory: false });
       documentStoreActions.setAnimationTimeline(normalizedAnim);
       uiStoreActions.setAppView('workspace');
+      // A save that starts before the engine has all layers misses some of them
+      markRemoteEdit(newDocId);
 
       if (!isReconnect) {
         requestAnimationFrame(() => {
@@ -767,7 +829,7 @@ export function useCollabSync({
         });
       }
     },
-    [activeLayerId, markRemoteLayersSynced, resetZoomAndCenter, syncRemoteDocument]
+    [activeLayerId, markRemoteEdit, markRemoteLayersSynced, resetZoomAndCenter, syncRemoteDocument]
   );
 
   const handleRemoteAssignedLayer = useCallback(
@@ -819,6 +881,7 @@ export function useCollabSync({
       if (msg.type === 'LAYER_TREE_SYNC') {
         const treeMsg = msg as LayerTreeSyncMessage;
         applyRemoteLayerTree(treeMsg.layers, treeMsg.removedLayerIds, markRemoteLayersSynced);
+        markRemoteEdit();
         return;
       }
 
@@ -830,6 +893,7 @@ export function useCollabSync({
           updMsg.clearedFields,
           markRemoteLayersSynced
         );
+        markRemoteEdit();
         return;
       }
 
@@ -893,6 +957,7 @@ export function useCollabSync({
           );
         }
       }
+      markRemoteEdit();
     },
     [
       addRemoteLayer,
@@ -900,6 +965,7 @@ export function useCollabSync({
       disposeLayerAwaitingSessions,
       applyRemoteLayerUpdate,
       applyRemoteLayerTree,
+      markRemoteEdit,
       markRemoteLayersSynced,
       updateLayerThumbnail,
     ]
@@ -908,19 +974,22 @@ export function useCollabSync({
   const handleRemoteMaskData = useCallback(
     (msg: LayerMaskDataMessage) => {
       applyRemoteMaskData(msg, markRemoteLayersSynced);
+      markRemoteEdit();
     },
-    [applyRemoteMaskData, markRemoteLayersSynced]
+    [applyRemoteMaskData, markRemoteEdit, markRemoteLayersSynced]
   );
 
   const handleRemotePerspectiveRuler = useCallback((ruler: PerspectiveRuler | null) => {
     lastSyncedPerspectiveRef.current = ruler;
     documentStoreActions.setPerspectiveRuler(ruler, { recordHistory: false });
-  }, []);
+    markRemoteEdit();
+  }, [markRemoteEdit]);
 
   const handleRemoteStraightRuler = useCallback((ruler: StraightRuler | null) => {
     lastSyncedStraightRef.current = ruler;
     documentStoreActions.setStraightRuler(ruler, { recordHistory: false });
-  }, []);
+    markRemoteEdit();
+  }, [markRemoteEdit]);
 
   const handleRemoteAnimationSync = useCallback((timeline: AnimationTimeline | null) => {
     let normalized = normalizeAnimForSync(timeline, null);
@@ -933,16 +1002,30 @@ export function useCollabSync({
         camera = local.camera,
         motions = local.motions,
         symbols = local.symbols,
+        trackId = local.trackId,
       } = normalized;
+      // A sender that knows rows of cels sends `trackId` whenever it has any
+      const otherTracks = normalized.trackId ? normalized.otherTracks : local.otherTracks;
       normalized = {
         ...normalized,
         ...(audioClips ? { audioClips } : {}),
         ...(camera ? { camera } : {}),
         ...(motions ? { motions } : {}),
         ...(symbols ? { symbols } : {}),
+        ...(trackId ? { trackId } : {}),
+        ...(otherTracks ? { otherTracks } : {}),
       };
     }
     if (!normalized && local && localDocId) parkAnimationTimeline(localDocId, local);
+    // Somebody who only looks at another frame changes nothing in the file
+    const isEdit =
+      !normalized ||
+      !local ||
+      !deepEqualWireValue(normalized, {
+        ...local,
+        currentFrame: normalized.currentFrame,
+        isPlaying: normalized.isPlaying,
+      });
     lastSyncedAnimationRef.current = normalized;
     documentStoreActions.setAnimationTimeline(normalized);
     const activeDocId = useDocumentStore.getState().activeDocumentId;
@@ -951,12 +1034,16 @@ export function useCollabSync({
         docs.map((d) => (d.id === activeDocId ? { ...d, animation: normalized } : d))
       );
     }
-  }, []);
+    if (isEdit) markRemoteEdit();
+  }, [markRemoteEdit]);
 
   const handleRemoteCanvasResize = useCallback(
     (newDims: CanvasDimensions, options: ResizeCanvasOptions) => {
-      resizeCanvas?.(newDims, options);
-      documentStoreActions.setDimensions(newDims, useDocumentStore.getState().activeDocumentId);
+      const docId = useDocumentStore.getState().activeDocumentId;
+      void Promise.resolve(resizeCanvas?.(newDims, options)?.finished).then(() =>
+        markRemoteEdit(docId)
+      );
+      documentStoreActions.setDimensions(newDims, docId);
       resetZoomAndCenter(newDims);
       resetHistory?.();
       lastSyncedSourceLayersRef.current = layersRef.current;
@@ -968,7 +1055,7 @@ export function useCollabSync({
         })
       );
     },
-    [resizeCanvas, resetZoomAndCenter, resetHistory, showToast]
+    [markRemoteEdit, resizeCanvas, resetZoomAndCenter, resetHistory, showToast]
   );
 
   const handleRemoteTileApplied = useCallback(
@@ -998,6 +1085,7 @@ export function useCollabSync({
     onRemoteAnimationSync: handleRemoteAnimationSync,
     onRemoteCanvasResize: handleRemoteCanvasResize,
     onRemoteSelectiveUndo: (strokeId, peerId) => {
+      const docId = useDocumentStore.getState().activeDocumentId;
       const pending = selectiveUndoRef.current(peerId, strokeId);
       Promise.resolve(pending).then((undone: unknown) => {
         const layerId =
@@ -1005,6 +1093,7 @@ export function useCollabSync({
             ? (undone as { layerId?: string }).layerId
             : undefined;
         if (!layerId) return;
+        markRemoteEdit(docId);
         const target = layersRef.current.find((l) => l.id === layerId);
         if (target?.type === 'vector') {
           lastSyncedWireLayersRef.current = lastSyncedWireLayersRef.current.map((wl) =>
@@ -1022,6 +1111,15 @@ export function useCollabSync({
     showToast,
   });
   hasPendingTilesForLayerRef.current = mp.hasPendingTilesForLayer;
+  isHostRef.current = mp.isHost;
+  if (connectionStatusRef.current !== mp.connectionStatus) {
+    connectionStatusRef.current = mp.connectionStatus;
+    // A lost connection is 'reconnecting' and keeps the document
+    if (mp.connectionStatus === 'connecting' || mp.connectionStatus === 'disconnected') {
+      sessionDocIdRef.current = null;
+    }
+  }
+  if (mp.isHost) sessionDocIdRef.current ??= useDocumentStore.getState().activeDocumentId;
 
   const stopFollowing = useCallback(
     (silent = false) => {

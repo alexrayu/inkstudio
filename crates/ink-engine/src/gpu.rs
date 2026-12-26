@@ -1337,11 +1337,13 @@ impl GpuRenderer {
                 // device-rebuild recovery loops!
                 if matches!(err, wgpu::Error::Validation { .. }) {
                     val_count.fetch_add(1, Ordering::Relaxed);
+                    crate::gpu_log::error("GPU validation error", &err.to_string());
                     eprintln!(
                         "[ink-engine] Non-fatal wgpu validation error (device retained): {err}"
                     );
                 } else {
                     let msg = err.to_string();
+                    crate::gpu_log::error("Fatal GPU error", &msg);
                     eprintln!("[ink-engine] Fatal wgpu device error (triggering recovery): {msg}");
                     if let Ok(mut g) = fatal_msg.lock() {
                         if g.is_none() {
@@ -1355,6 +1357,7 @@ impl GpuRenderer {
             let lost_msg = Arc::clone(&last_fatal_error);
             device.set_device_lost_callback(move |reason, message| {
                 if !matches!(reason, wgpu::DeviceLostReason::Destroyed) {
+                    crate::gpu_log::error("GPU device lost", &format!("{reason:?}: {message}"));
                     eprintln!(
                         "[ink-engine] DX12 device lost ({reason:?}): {message}"
                     );
@@ -1526,6 +1529,16 @@ impl GpuRenderer {
                 u64::from(init_w) * u64::from(init_h),
                 crate::compositor::target_policy::effective_largest_display_pixels(),
             );
+        crate::gpu_log::info(&format!(
+            "GPU adapter: '{}', driver='{}', vendor=0x{:04X}, device=0x{:04X}, type={:?}, backend={:?}, layer_targets='{}'",
+            adapter_name,
+            format!("{} {}", adapter_info.driver, adapter_info.driver_info).trim(),
+            adapter_info.vendor,
+            adapter_info.device,
+            adapter_info.device_type,
+            adapter_info.backend,
+            viewport_target_reason,
+        ));
         if profile_init {
             eprintln!("[gpu-init] compositor targets: {viewport_target_reason}");
         }

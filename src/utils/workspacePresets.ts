@@ -115,7 +115,7 @@ export const WORKSPACE_STORAGE_KEY = 'ink_studio_workspace_v1';
 
 const VALID_PANEL_SET = new Set<string>(ALL_DOCK_PANEL_IDS);
 /** Panels that stay usable in a column narrower than the others allow. */
-const SLIM_PANEL_IDS = new Set<DockPanelId>(['color-history', 'color-sets', 'pages']);
+const SLIM_PANEL_IDS = new Set<DockPanelId>(['brush-size', 'color-history', 'color-sets', 'pages']);
 const VALID_COMMAND_SET = new Set<string>(COMMAND_CATALOG.map((c) => c.id));
 
 export const DEFAULT_ILLUSTRATION_LAYOUT: WorkspaceLayout = {
@@ -180,7 +180,7 @@ export const DEFAULT_ILLUSTRATION_LAYOUT: WorkspaceLayout = {
       groups: [
         {
           id: 'grp-navigator-subview',
-          panelIds: ['navigator', 'sub-view', 'studio-3d', 'info'],
+          panelIds: ['navigator', 'sub-view', 'studio-3d', 'materials-3d', 'info'],
           activePanelId: 'navigator',
           heightRatio: 0.26,
         },
@@ -192,7 +192,7 @@ export const DEFAULT_ILLUSTRATION_LAYOUT: WorkspaceLayout = {
         },
         {
           id: 'grp-layers-history',
-          panelIds: ['layers', 'history', 'auto-actions'],
+          panelIds: ['layers', 'objects-3d', 'history', 'auto-actions'],
           activePanelId: 'layers',
           heightRatio: 0.48,
         },
@@ -276,13 +276,13 @@ export const MANGA_STUDIO_LAYOUT: WorkspaceLayout = {
       groups: [
         {
           id: 'grp-manga-nav-subview',
-          panelIds: ['navigator', 'sub-view', 'studio-3d', 'info'],
+          panelIds: ['navigator', 'sub-view', 'studio-3d', 'materials-3d', 'info'],
           activePanelId: 'navigator',
           heightRatio: 0.26,
         },
         {
           id: 'grp-manga-layers',
-          panelIds: ['layers'],
+          panelIds: ['layers', 'objects-3d'],
           activePanelId: 'layers',
           heightRatio: 0.5,
         },
@@ -334,7 +334,7 @@ export const MINIMALIST_TABLET_LAYOUT: WorkspaceLayout = {
       groups: [
         {
           id: 'grp-tablet-layers',
-          panelIds: ['navigator', 'sub-view', 'studio-3d', 'info', 'layers', 'history', 'auto-actions', 'quick-access'],
+          panelIds: ['navigator', 'sub-view', 'studio-3d', 'materials-3d', 'info', 'layers', 'objects-3d', 'history', 'auto-actions', 'quick-access'],
           activePanelId: 'layers',
           heightRatio: 1,
         },
@@ -372,7 +372,7 @@ export const PHOTOSHOP_STUDIO_LAYOUT: WorkspaceLayout = {
       groups: [
         {
           id: 'grp-ps-util',
-          panelIds: ['navigator', 'sub-view', 'studio-3d', 'info', 'history', 'quick-access', 'auto-actions'],
+          panelIds: ['navigator', 'sub-view', 'studio-3d', 'materials-3d', 'info', 'history', 'quick-access', 'auto-actions'],
           activePanelId: 'navigator',
           heightRatio: 1,
         },
@@ -397,7 +397,7 @@ export const PHOTOSHOP_STUDIO_LAYOUT: WorkspaceLayout = {
         },
         {
           id: 'grp-ps-layers',
-          panelIds: ['layers'],
+          panelIds: ['layers', 'objects-3d'],
           activePanelId: 'layers',
           heightRatio: 0.42,
         },
@@ -473,13 +473,13 @@ export const CLIP_STUDIO_LAYOUT: WorkspaceLayout = {
       groups: [
         {
           id: 'grp-csp-navigator',
-          panelIds: ['navigator', 'sub-view', 'studio-3d', 'info'],
+          panelIds: ['navigator', 'sub-view', 'studio-3d', 'materials-3d', 'info'],
           activePanelId: 'navigator',
           heightRatio: 0.28,
         },
         {
           id: 'grp-csp-layers',
-          panelIds: ['layers'],
+          panelIds: ['layers', 'objects-3d'],
           activePanelId: 'layers',
           heightRatio: 0.72,
         },
@@ -503,7 +503,7 @@ export const ANIMATE_STUDIO_LAYOUT: WorkspaceLayout = {
       groups: [
         {
           id: 'grp-an-util',
-          panelIds: ['navigator', 'sub-view', 'studio-3d', 'info', 'history', 'quick-access', 'auto-actions'],
+          panelIds: ['navigator', 'sub-view', 'studio-3d', 'materials-3d', 'info', 'history', 'quick-access', 'auto-actions'],
           activePanelId: 'navigator',
           heightRatio: 1,
         },
@@ -528,7 +528,7 @@ export const ANIMATE_STUDIO_LAYOUT: WorkspaceLayout = {
         },
         {
           id: 'grp-an-layers',
-          panelIds: ['layers'],
+          panelIds: ['layers', 'objects-3d'],
           activePanelId: 'layers',
           heightRatio: 0.38,
         },
@@ -604,7 +604,7 @@ export const TOONZ_STUDIO_LAYOUT: WorkspaceLayout = {
         },
         {
           id: 'grp-tz-layers',
-          panelIds: ['layers', 'navigator', 'sub-view', 'studio-3d', 'info', 'history', 'quick-access', 'auto-actions'],
+          panelIds: ['layers', 'objects-3d', 'navigator', 'sub-view', 'studio-3d', 'materials-3d', 'info', 'history', 'quick-access', 'auto-actions'],
           activePanelId: 'layers',
           heightRatio: 0.44,
         },
@@ -759,7 +759,7 @@ function isLegacyDefaultQuickBrushIds(brushIds: BrushPresetId[]): boolean {
 
 export function createDefaultQuickBrushPanelState(): QuickBrushPanelState {
   return {
-    visible: true,
+    visible: false,
     orientation: 'vertical',
     position: null,
     locked: false,
@@ -1501,8 +1501,9 @@ export function movePanelInLayout(
         activePanelId: panelId,
         heightRatio: newRatio,
       });
-      if (col.width < meta.minWidth) {
-        col.width = meta.defaultWidth;
+      const { min } = getColumnWidthBounds(col);
+      if (col.width < Math.max(meta.minWidth, min)) {
+        col.width = Math.max(meta.defaultWidth, min);
       }
       return next;
     }
@@ -2591,22 +2592,26 @@ function sanitizeCommandBarIds(raw: unknown): CommandActionId[] {
   return out;
 }
 
-const AUTO_MIGRATED_PANELS: DockPanelId[] = ['info', 'studio-3d'];
+const AUTO_MIGRATED_PANELS: DockPanelId[] = ['info', 'studio-3d', 'materials-3d', 'objects-3d'];
 
 function attachMigratedPanelToLayout(
   layout: WorkspaceLayout,
   panelId: DockPanelId
 ): WorkspaceLayout {
   if (findPanelLocation(layout, panelId) || findFloatingPanelLocation(layout, panelId)) return layout;
-  const anchor =
-    findPanelLocation(layout, 'navigator') ?? findPanelLocation(layout, 'sub-view');
+  const anchorId = (panelId === 'objects-3d' ? (['layers'] as const) : (['navigator', 'sub-view'] as const)).find(
+    (id) => findPanelLocation(layout, id)
+  );
+  const anchor = anchorId && findPanelLocation(layout, anchorId);
   if (anchor) {
-    return movePanelInLayout(layout, panelId, {
+    const moved = movePanelInLayout(layout, panelId, {
       side: anchor.side,
       targetColId: anchor.colId,
       targetGroupId: anchor.groupId,
       ...(anchor.cellId ? { targetCellId: anchor.cellId } : {}),
     });
+    // A panel that arrives with an update must not cover the one the user works with
+    return setGroupActivePanelInLayout(moved, anchor.colId, anchor.groupId, anchorId, anchor.cellId);
   }
   return togglePanelInLayout(layout, panelId);
 }

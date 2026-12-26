@@ -128,6 +128,30 @@ it('draws the text of a peer at once and again when its font is loaded', async (
   }
 });
 
+it('holds what comes after a text of a peer back until the text is drawn', async () => {
+  ink = 255;
+  const receive: Array<(api: ReturnType<typeof mount>) => void> = [
+    (api) => api.syncRemoteDocument([textLayer(textData('new'))], 't', 'doc'),
+    (api) => api.addRemoteLayer(textLayer(textData('new'))),
+    (api) => api.applyRemoteLayerUpdate('t', { textData: textData('new') }),
+    (api) => api.applyRemoteLayerTree([textLayer(textData('new'))] as never),
+  ];
+  for (const [i, send] of receive.entries()) {
+    native.calls = [];
+    let release = () => {};
+    native.pixels = new Promise((resolve) => {
+      release = resolve;
+    });
+    send(mount(i < 2 ? [] : [textLayer(textData('old'))]));
+    void runSerializedNativeCollabOp(() => native.calls.push('next'));
+    await settle();
+    expect(native.calls).toEqual(['draw']);
+    release();
+    await settle();
+    expect(native.calls).toEqual(['draw', 'pixels', 'next']);
+  }
+});
+
 it('leaves a layer alone that does not use the font any more once it is loaded', async () => {
   const changed: Array<[string, (api: ReturnType<typeof mount>) => void]> = [
     ['set in another font', (api) => (api.layersRef.current = [textLayer(textData('new', 'serif'))])],

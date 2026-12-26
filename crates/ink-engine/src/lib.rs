@@ -22,6 +22,7 @@ pub mod gpu;
 pub mod gpu_adapters;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use gpu_adapters::{enumerate_gpu_adapters, GpuAdapterKind, GpuAdapterSummary};
+pub mod gpu_log;
 pub mod gpu_sync;
 mod gpu_texture;
 pub mod gpu_timing;

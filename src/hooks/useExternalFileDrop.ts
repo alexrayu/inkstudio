@@ -123,8 +123,8 @@ export function useExternalFileDrop({
         const model3D = filterDropped3DModelFiles(fileList);
         if (model3D.accepted.length > 0) {
           try {
-            await import3DModelFile(model3D.accepted[0]);
-            return 1;
+            for (const file of model3D.accepted) await import3DModelFile(file);
+            return model3D.accepted.length;
           } catch (err) {
             console.warn('Dropped 3D model import failed:', err);
             showToast(t('Failed to import dropped 3D model.'));
@@ -215,9 +215,10 @@ export function useExternalFileDrop({
         const model3DPaths = filterDropped3DModelPaths(paths);
         if (model3DPaths.accepted.length > 0) {
           try {
-            const modelFile = await readTauriDropped3DModelFile(model3DPaths.accepted[0]);
-            await import3DModelFile(modelFile);
-            return 1;
+            for (const path of model3DPaths.accepted) {
+              await import3DModelFile(await readTauriDropped3DModelFile(path));
+            }
+            return model3DPaths.accepted.length;
           } catch (err) {
             console.warn('Failed to read or load dropped 3D model file:', err);
             showToast(t('Failed to read dropped 3D model file.'));

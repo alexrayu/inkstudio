@@ -56,6 +56,7 @@ import { multiplayerService } from '../services/multiplayerService';
 import {
   colorSetsStoreActions,
   documentStoreActions,
+  getDocumentEditCount,
   toolStoreActions,
   uiStoreActions,
   useDocumentStore,
@@ -1925,6 +1926,9 @@ export function useDocumentLifecycle({
       if (!targetDoc) return 'error';
 
       savingDocIdsRef.current.add(docId);
+      // Edits that arrive while the save runs may be missing in the file
+      const editCount = getDocumentEditCount(docId);
+      const isUpToDate = () => getDocumentEditCount(docId) === editCount;
       try {
         const isActive = storeState.activeDocumentId === docId;
         const docLayers = isActive ? layersRef.current : targetDoc.layers;
@@ -2002,12 +2006,13 @@ export function useDocumentLifecycle({
                     colorMode: docColorMode,
                     ...(updateHandle ? { savedFileInfo: info } : {}),
                     ...(info.path ? { sourcePath: info.path } : {}),
-                    isDirty: false,
+                    isDirty: !isUpToDate(),
                     workTimeMs: docWorkTimeMs,
                   }
                 : d
             )
           );
+          if (isUpToDate()) void recoveryService.markCleanSaved(docId).catch(console.warn);
           globalTimelapseManager.linkDocumentSave(docId, {
             documentName: info.name,
             sourcePath: info.path || `InkStudio\\${info.name}`,
@@ -2071,7 +2076,6 @@ export function useDocumentLifecycle({
               },
               false
             );
-            void recoveryService.markCleanSaved(docId);
             return 'saved';
           } catch (err: unknown) {
             uiStoreActions.setLoading(false, '');
@@ -2132,7 +2136,6 @@ export function useDocumentLifecycle({
               },
               true
             );
-            void recoveryService.markCleanSaved(docId);
             return 'saved';
           } catch (err: unknown) {
             const msg = err instanceof Error ? err.message : String(err);
@@ -2224,6 +2227,9 @@ export function useDocumentLifecycle({
     const onProgress = (p: SaveProgress) => {
       uiStoreActions.setLoading(true, `${p.message} (${p.percent}%)`);
     };
+    const targetDocId = currentId || activeDocumentId;
+    const editCount = getDocumentEditCount(targetDocId ?? '');
+    const isUpToDate = () => getDocumentEditCount(targetDocId ?? '') === editCount;
     const docData = buildSaveData(onProgress);
 
     try {
@@ -2234,7 +2240,6 @@ export function useDocumentLifecycle({
       const initialDir = getParentDirectory(savedFileInfo?.path ?? activeDoc?.sourcePath);
 
       const info = await promptSaveAs(docData, defaultExt, true, { initialDir });
-      const targetDocId = currentId || activeDocumentId;
       if (useDocumentStore.getState().activeDocumentId === targetDocId) {
         documentStoreActions.setSavedFileInfo(info);
         documentStoreActions.setDocumentName(info.name);
@@ -2249,13 +2254,13 @@ export function useDocumentLifecycle({
                 colorMode: docData.colorMode,
                 savedFileInfo: info,
                 ...(info.path ? { sourcePath: info.path } : {}),
-                isDirty: false,
+                isDirty: !isUpToDate(),
                 workTimeMs: docData.workTimeMs,
               }
             : d
         )
       );
-      if (targetDocId) {
+      if (targetDocId && isUpToDate()) {
         void recoveryService.markCleanSaved(targetDocId).catch(console.warn);
       }
       globalTimelapseManager.linkDocumentSave(targetDocId, {
@@ -2307,6 +2312,8 @@ export function useDocumentLifecycle({
     const onProgress = (p: SaveProgress) => {
       uiStoreActions.setLoading(true, `${p.message} (${p.percent}%)`);
     };
+    const editCount = getDocumentEditCount(currentId);
+    const isUpToDate = () => getDocumentEditCount(currentId) === editCount;
     const docData = buildSaveData(onProgress);
 
     try {
@@ -2341,13 +2348,13 @@ export function useDocumentLifecycle({
                   colorMode: docData.colorMode,
                   savedFileInfo: info,
                   ...(info.path ? { sourcePath: info.path } : {}),
-                  isDirty: false,
+                  isDirty: !isUpToDate(),
                   workTimeMs: docData.workTimeMs,
                 }
               : d
           )
         );
-        void recoveryService.markCleanSaved(currentId).catch(console.warn);
+        if (isUpToDate()) void recoveryService.markCleanSaved(currentId).catch(console.warn);
         globalTimelapseManager.linkDocumentSave(currentId, {
           documentName: info.name,
           sourcePath: info.path || `InkStudio\\${info.name}`,

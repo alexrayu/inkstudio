@@ -45,6 +45,8 @@ import {
   Droplets,
   Menu,
   BookOpen,
+  PersonStanding,
+  Boxes,
 } from 'lucide-react';
 import { CspBrush, MenuItem, MenuSection, ToolType, isBrushLikeTool } from '../types/editor';
 import { ThemePreset } from '../types/settings';
@@ -271,6 +273,10 @@ function renderPanelIcon(panelId: QuickAccessPanelTargetId): React.ReactNode {
       return <Images className={cls} />;
     case 'studio-3d':
       return <Box className={cls} />;
+    case 'objects-3d':
+      return <Boxes className={cls} />;
+    case 'materials-3d':
+      return <PersonStanding className={cls} />;
     case 'info':
       return <Info className={cls} />;
     case 'layers':
