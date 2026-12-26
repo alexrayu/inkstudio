@@ -647,6 +647,8 @@ export const ES_MANGA_AND_3D: TranslationDictionary = {
   'Fine-Tuning': 'Ajuste fino',
   'Reset Whole Face': 'Restablecer todo el rostro',
   'Reset Body Shape': 'Restablecer la forma del cuerpo',
+  'Figure View': 'Vista de la figura',
+  '3dView::Bones': 'Huesos',
   'All Fingers': 'Todos los dedos',
   '3dFace::Both': 'Ambos',
   '3dBody::Female': 'Mujer',

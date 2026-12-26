@@ -157,7 +157,7 @@ export function presetThumbnail(obj: StageObject, { kind, side = 'left' }: Prese
       let part = shareGeometry(geometry);
       if (mesh.isSkinnedMesh) {
         // Measured again in the current pose
-        Object.assign(mesh, { boundingBox: null, boundingSphere: null });
+        if (!mesh.userData.isSkeleton) Object.assign(mesh, { boundingBox: null, boundingSphere: null });
         if (kind === 'hand') {
           const inHand = new RegExp(`^(hand|thumb|index|middle|ring|pinky)_.*${side === 'left' ? 'l' : 'r'}$`);
           part = onlyHand(geometry, new Set(mesh.skeleton.bones.flatMap((b, i) => (inHand.test(b.name) ? [i] : []))));

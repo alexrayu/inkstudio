@@ -647,6 +647,8 @@ export const JA_MANGA_AND_3D: TranslationDictionary = {
   'Fine-Tuning': '細かい調整',
   'Reset Whole Face': '顔全体をリセット',
   'Reset Body Shape': '体型をリセット',
+  'Figure View': '人体の表示',
+  '3dView::Bones': '骨格',
   'All Fingers': 'すべての指',
   '3dFace::Both': '両方',
   '3dBody::Female': '女性',

@@ -45,7 +45,7 @@ On Windows and Linux, if your graphics card can't run the canvas, the app draws 
 
 **Comics.** Keep a whole comic in one project: a `Pages` panel with facing pages and spreads, print guides for bleed and trim, page numbers, and export to PNG, JPEG, CBZ or PDF. Clip Studio multi-page works (`.cmc`) open as projects too. For the pages themselves there are frame border folders with panels you can reshape by dragging (the gutters stay even), horizontal and vertical text (with tate-chu-yoko, 縦中横), your own font files without installing them, screentones that follow Clip Studio's rules, perspective rulers (1, 2 or 3 points) with brush snapping, symmetry ruler.
 
-**3D figures.** Drag a mannequin, a hand or a head from the `3D Materials` panel onto the canvas and draw over it. You pose them by hand: pull the limbs, turn single joints, bend the fingers, and elbows and knees only bend the way they should. Sliders change the body (gender, age, muscle, weight), and the heads have over 100 more for the face and expression. Save your own poses, faces and bodies as presets. Several models can stand in one scene, and there are simple shapes for blocking out perspective, or bring your own `.glb`, `.gltf` or `.obj`.
+**3D figures.** Drag a mannequin, a hand or a head from the `3D Materials` panel onto the canvas and draw over it. You pose them by hand: pull the limbs, turn single joints, bend the fingers, and elbows and knees only bend the way they should. Sliders change the body (gender, age, muscle, weight), and one click shows the same figure in the same pose as a skeleton. The heads have over 100 more sliders for the face and expression. Save your own poses, faces and bodies as presets. Several models can stand in one scene, and there are simple shapes for blocking out perspective, or bring your own `.glb`, `.gltf` or `.obj`.
 
 **3D Studio.** A separate panel for studying light. Two Asaro heads made of planes (male and female) or your own model, up to 8 lights, PBR / ink / B&W shading, and the result goes straight onto a layer or into References.
 
@@ -125,5 +125,12 @@ cargo test --workspace
 ## License
 
 [GPL-3.0](./LICENSE). Copyright (c) 2026 Sora.
+
+### 3D model credits
+
+- The mannequin, hands and heads with sliders are made from the [MakeHuman](https://github.com/makehumancommunity/makehuman) base mesh and targets, [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/).
+- The skeleton is made from [BodyParts3D](https://dbarchive.biosciencedbc.jp/en/bodyparts3d/desc.html), © The Database Center for Life Science licensed under [CC Attribution 4.0 International](https://creativecommons.org/licenses/by/4.0/). Changes: the meshes are simplified, reshaped to fit the mannequin's joints and body, and attached to it so it follows the pose and sliders.
+
+These are drawing references, not medical models. The credits are about the model files. They put no conditions on the drawings you make with them.
 
 For what the app does and doesn't send over the network, see [PRIVACY.md](./PRIVACY.md).
