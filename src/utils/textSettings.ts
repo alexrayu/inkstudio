@@ -61,6 +61,18 @@ export const TEXT_FONT_PRESETS: ReadonlyArray<TextFontOption> = [
     category: 'Manga',
   },
   {
+    value:
+      "'Walrus Manga Compact', 'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Yu Gothic', 'Meiryo', 'Noto Sans JP', sans-serif",
+    label: 'Walrus Manga Compact',
+    category: 'Manga',
+  },
+  {
+    value:
+      "'Walrus Comic', 'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Yu Gothic', 'Meiryo', 'Noto Sans JP', sans-serif",
+    label: 'Walrus Comic',
+    category: 'Manga',
+  },
+  {
     value: "'Neucha', 'Anime Ace', 'Comic Sans MS', sans-serif",
     label: 'Manga / Comic',
     category: 'Manga',
