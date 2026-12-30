@@ -139,11 +139,6 @@ export interface AdjustmentModalState {
   initialType?: AdjustmentType;
 }
 
-export interface LayerStylesModalState {
-  isOpen: boolean;
-  layerId?: string;
-}
-
 export type AppClosePromptStep = 'confirm-quit' | 'summary' | 'per-canvas';
 export type AppClosePromptMode = 'app' | 'document';
 
@@ -205,7 +200,6 @@ export interface UiStoreState {
   tonalModalState: TonalModalState;
   filterModalState: FilterModalState;
   adjustmentModalState: AdjustmentModalState;
-  layerStylesModalState: LayerStylesModalState;
   appClosePrompt: AppClosePromptState;
   appDialog: AppDialogState;
 
@@ -289,7 +283,6 @@ const createInitialUiState = (): UiStoreState => {
     tonalModalState: { ...DEFAULT_TONAL_MODAL_STATE },
     filterModalState: { ...INITIAL_FILTER_MODAL_STATE },
     adjustmentModalState: { isOpen: false },
-    layerStylesModalState: { isOpen: false },
     appClosePrompt: { ...INITIAL_APP_CLOSE_PROMPT_STATE },
     appDialog: { ...INITIAL_APP_DIALOG_STATE },
 
@@ -725,10 +718,6 @@ export const uiStoreActions = {
     useUiStore.setState({ adjustmentModalState });
   },
 
-  setLayerStylesModalState(layerStylesModalState: LayerStylesModalState): void {
-    useUiStore.setState({ layerStylesModalState });
-  },
-
   setAppClosePrompt(
     updater: AppClosePromptState | ((prev: AppClosePromptState) => AppClosePromptState)
   ): void {
@@ -929,7 +918,6 @@ export function selectIsAnyModalOpen(
     state.tonalModalState.isOpen ||
     state.filterModalState.isOpen ||
     state.adjustmentModalState.isOpen ||
-    state.layerStylesModalState.isOpen ||
     state.appClosePrompt.isOpen ||
     state.appDialog.isOpen ||
     isHostModalOpen ||

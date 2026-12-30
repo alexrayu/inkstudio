@@ -33,6 +33,7 @@ export const ES_WORKSPACE: TranslationDictionary = {
   'panelShort::Sliders': 'Desliz.',
   'panelShort::Sets': 'Conj.',
   'panelShort::Recent': 'Reciente',
+  'panelShort::Layer Prop': 'Prop. capa',
   'panelShort::Layer': 'Capa',
   'panelShort::Hist': 'Hist.',
   'panelShort::Quick': 'Rápido',

@@ -169,15 +169,12 @@ export const ES_LAYERS: TranslationDictionary = {
   'Black': 'Negro',
   'White': 'Blanco',
   'Apply Expression Color': 'Aplicar color de expresión',
-  'Tone & Tint': 'Tramado y color de capa',
-  'Tint': 'Color de capa',
   'New Screentone Layer...': 'Nueva capa de tramado...',
   'Frequency': 'Frecuencia',
   'Diamond': 'Rombo',
-  'Layer Tint': 'Color de capa',
+  'Layer Color': 'Color de capa',
   'Main': 'Principal',
   'Sub': 'Secundario',
-  'Swatches': 'Muestras',
   'Add current colors as swatch': 'Añadir los colores actuales como muestra',
   'Remove swatch': 'Quitar muestra',
   'Apply Tint': 'Aplicar color de capa',
@@ -195,7 +192,6 @@ export const ES_LAYERS: TranslationDictionary = {
   'New posterization...': 'Nueva posterización...',
   'New binarization...': 'Nueva binarización...',
   'New reverse gradient...': 'Nueva inversión del degradado...',
-  'Layer Styles (fx)': 'Estilos de capa (fx)',
   'Duplicate Layer (Ctrl+J)': 'Duplicar capa (Ctrl+J)',
   'Delete Layer': 'Eliminar la capa',
   'Unlock layer to delete': 'Desbloquea la capa para eliminarla',
@@ -212,7 +208,6 @@ export const ES_LAYERS: TranslationDictionary = {
   'Edit Adjustment...': 'Editar ajuste...',
   'Edit Text...': 'Editar texto...',
   'Rasterize Layer': 'Rasterizar la capa',
-  'Layer Styles...': 'Estilos de capa...',
   'Merge Folder': 'Combinar carpeta',
   'Group (Ctrl+G)': 'Agrupar (Ctrl+G)',
 
@@ -226,20 +221,12 @@ export const ES_LAYERS: TranslationDictionary = {
   'Purple': 'Morado',
 
   // =========================================================================
-  // LayerStylesModal
+  // LayerPropertyPanel (styles)
   // =========================================================================
-  'Layer Style — {name}': 'Estilo de capa — {name}',
   'Cancel (Esc)': 'Cancelar (Esc)',
-  'Styles': 'Estilos',
-  'Stroke Options': 'Opciones de contorno',
-  'Enable Stroke': 'Activar contorno',
-  'Drop Shadow Options': 'Opciones de sombra paralela',
-  'Enable Shadow': 'Activar sombra',
   'Distance': 'Distancia',
   'Spread': 'Expansión',
   'Size (Blur)': 'Tamaño (desenfoque)',
-  'Outer Glow Options': 'Opciones de resplandor exterior',
-  'Enable Glow': 'Activar resplandor',
   'Reset Category': 'Restablecer esta sección',
 
   // =========================================================================
@@ -553,7 +540,6 @@ export const ES_LAYERS: TranslationDictionary = {
   // =========================================================================
   'Updated {type} adjustment layer': 'Se actualizó la capa de ajuste {type}',
   'Created new {type} adjustment layer': 'Se creó una nueva capa de ajuste {type}',
-  'Updated Layer Styles': 'Se actualizaron los estilos de capa',
   'Select an unlocked raster layer to apply filter': 'Selecciona una capa de mapa de bits desbloqueada para aplicar el filtro',
   'Filter applied: {name}': 'Filtro aplicado: {name}',
   'Brightness/Contrast': 'Brillo/contraste',
@@ -743,6 +729,7 @@ export const ES_LAYERS: TranslationDictionary = {
   'Add {name}': 'Añadir {name}',
   'Update Adjustment': 'Actualizar ajuste',
   'Layer Styles': 'Estilos de capa',
+  'Border Effect': 'Efecto de borde',
   'Edit Text Layer': 'Editar capa de texto',
   'Add Text Layer': 'Añadir capa de texto',
   'Frame {n}': 'Cuadro {n}',

@@ -192,7 +192,7 @@ export const DEFAULT_ILLUSTRATION_LAYOUT: WorkspaceLayout = {
         },
         {
           id: 'grp-layers-history',
-          panelIds: ['layers', 'objects-3d', 'history', 'auto-actions'],
+          panelIds: ['layers', 'layer-property', 'objects-3d', 'history', 'auto-actions'],
           activePanelId: 'layers',
           heightRatio: 0.48,
         },
@@ -278,19 +278,25 @@ export const MANGA_STUDIO_LAYOUT: WorkspaceLayout = {
           id: 'grp-manga-nav-subview',
           panelIds: ['navigator', 'sub-view', 'studio-3d', 'materials-3d', 'info'],
           activePanelId: 'navigator',
-          heightRatio: 0.26,
+          heightRatio: 0.24,
+        },
+        {
+          id: 'grp-manga-layer-property',
+          panelIds: ['layer-property'],
+          activePanelId: 'layer-property',
+          heightRatio: 0.18,
         },
         {
           id: 'grp-manga-layers',
           panelIds: ['layers', 'objects-3d'],
           activePanelId: 'layers',
-          heightRatio: 0.5,
+          heightRatio: 0.38,
         },
         {
           id: 'grp-manga-history',
           panelIds: ['history'],
           activePanelId: 'history',
-          heightRatio: 0.24,
+          heightRatio: 0.2,
         },
       ],
     },
@@ -334,7 +340,7 @@ export const MINIMALIST_TABLET_LAYOUT: WorkspaceLayout = {
       groups: [
         {
           id: 'grp-tablet-layers',
-          panelIds: ['navigator', 'sub-view', 'studio-3d', 'materials-3d', 'info', 'layers', 'objects-3d', 'history', 'auto-actions', 'quick-access'],
+          panelIds: ['navigator', 'sub-view', 'studio-3d', 'materials-3d', 'info', 'layers', 'layer-property', 'objects-3d', 'history', 'auto-actions', 'quick-access'],
           activePanelId: 'layers',
           heightRatio: 1,
         },
@@ -397,7 +403,7 @@ export const PHOTOSHOP_STUDIO_LAYOUT: WorkspaceLayout = {
         },
         {
           id: 'grp-ps-layers',
-          panelIds: ['layers', 'objects-3d'],
+          panelIds: ['layers', 'layer-property', 'objects-3d'],
           activePanelId: 'layers',
           heightRatio: 0.42,
         },
@@ -478,10 +484,16 @@ export const CLIP_STUDIO_LAYOUT: WorkspaceLayout = {
           heightRatio: 0.28,
         },
         {
+          id: 'grp-csp-layer-property',
+          panelIds: ['layer-property'],
+          activePanelId: 'layer-property',
+          heightRatio: 0.2,
+        },
+        {
           id: 'grp-csp-layers',
           panelIds: ['layers', 'objects-3d'],
           activePanelId: 'layers',
-          heightRatio: 0.72,
+          heightRatio: 0.52,
         },
       ],
     },
@@ -528,7 +540,7 @@ export const ANIMATE_STUDIO_LAYOUT: WorkspaceLayout = {
         },
         {
           id: 'grp-an-layers',
-          panelIds: ['layers', 'objects-3d'],
+          panelIds: ['layers', 'layer-property', 'objects-3d'],
           activePanelId: 'layers',
           heightRatio: 0.38,
         },
@@ -604,7 +616,7 @@ export const TOONZ_STUDIO_LAYOUT: WorkspaceLayout = {
         },
         {
           id: 'grp-tz-layers',
-          panelIds: ['layers', 'objects-3d', 'navigator', 'sub-view', 'studio-3d', 'materials-3d', 'info', 'history', 'quick-access', 'auto-actions'],
+          panelIds: ['layers', 'layer-property', 'objects-3d', 'navigator', 'sub-view', 'studio-3d', 'materials-3d', 'info', 'history', 'quick-access', 'auto-actions'],
           activePanelId: 'layers',
           heightRatio: 0.44,
         },
@@ -2242,6 +2254,88 @@ export function closeFloatingPanelInLayout(
   );
 }
 
+/** Share of the column that the layers need before their properties get a place of their own. */
+const MIN_LAYERS_RATIO_TO_SPLIT = 0.5;
+
+/**
+ * Puts the Layer Property panel above the layers. Where the layers have little height, it becomes
+ * a tab behind them. Returns null when the layers are not on screen. The height comes from the
+ * layers, or from the whole column, where closing the panel gives it back.
+ */
+function attachLayerPropertyToLayers(
+  layout: WorkspaceLayout,
+  isFromWholeColumn = false
+): WorkspaceLayout | null {
+  const floating = findFloatingPanelLocation(layout, 'layers');
+  if (floating) {
+    return {
+      ...layout,
+      floatingPanels: (layout.floatingPanels ?? []).map((f) =>
+        f.id === floating.floatingId ? { ...f, panelIds: [...f.panelIds, 'layer-property'] } : f
+      ),
+    };
+  }
+  const loc = findPanelLocation(layout, 'layers');
+  if (!loc) return null;
+
+  const cols = loc.side === 'left' ? layout.leftDocks : layout.rightDocks;
+  const col = loc.side === 'bottom' ? undefined : cols.find((c) => c.id === loc.colId);
+  const index = col ? col.groups.findIndex((g) => g.id === loc.groupId) : -1;
+  if (col && index >= 0 && !col.collapsed && !loc.cellId && !col.groups[index].collapsed) {
+    const group = col.groups[index];
+    const total = col.groups.reduce((sum, g) => sum + g.heightRatio, 0) || 1;
+    if (group.heightRatio / total >= MIN_LAYERS_RATIO_TO_SPLIT) {
+      const heightRatio = group.heightRatio * 0.3;
+      const groups = [...col.groups];
+      groups.splice(
+        index,
+        1,
+        {
+          id: makeUid('grp'),
+          panelIds: ['layer-property'],
+          activePanelId: 'layer-property',
+          heightRatio,
+        },
+        { ...group, heightRatio: group.heightRatio - (isFromWholeColumn ? 0 : heightRatio) }
+      );
+      if (isFromWholeColumn) {
+        const rest = 1 - heightRatio / total;
+        groups.forEach((g, i) => {
+          if (i !== index) groups[i] = { ...g, heightRatio: g.heightRatio * rest };
+        });
+      }
+      const nextCols = cols.map((c) => (c === col ? { ...c, groups } : c));
+      return loc.side === 'left'
+        ? { ...layout, leftDocks: nextCols }
+        : { ...layout, rightDocks: nextCols };
+    }
+  }
+
+  // The tab in front and collapsed panels stay as the user left them
+  const addTab = <T extends { panelIds: DockPanelId[] }>(holder: T): T =>
+    holder.panelIds.includes('layers')
+      ? { ...holder, panelIds: [...holder.panelIds, 'layer-property'] }
+      : holder;
+  if (loc.side === 'bottom') {
+    return layout.bottomDock
+      ? { ...layout, bottomDock: { ...layout.bottomDock, cells: layout.bottomDock.cells.map(addTab) } }
+      : null;
+  }
+  const nextCols = cols.map((c) =>
+    c.id === loc.colId
+      ? {
+          ...c,
+          groups: c.groups.map((g) =>
+            g.splitCells ? { ...addTab(g), splitCells: g.splitCells.map(addTab) } : addTab(g)
+          ),
+        }
+      : c
+  );
+  return loc.side === 'left'
+    ? { ...layout, leftDocks: nextCols }
+    : { ...layout, rightDocks: nextCols };
+}
+
 export function togglePanelInLayout(
   layout: WorkspaceLayout,
   panelId: DockPanelId,
@@ -2251,6 +2345,19 @@ export function togglePanelInLayout(
   const existingFloating = findFloatingPanelLocation(layout, panelId);
   if (existingDocked || existingFloating) {
     return removePanelFromLayout(layout, panelId);
+  }
+  if (panelId === 'layer-property') {
+    const attached = attachLayerPropertyToLayers(layout, true);
+    const loc = attached && findPanelLocation(attached, panelId);
+    if (loc) return setGroupActivePanelInLayout(attached, loc.colId, loc.groupId, panelId, loc.cellId);
+    if (attached) {
+      return {
+        ...attached,
+        floatingPanels: attached.floatingPanels?.map((f) =>
+          f.panelIds.includes(panelId) ? { ...f, activePanelId: panelId } : f
+        ),
+      };
+    }
   }
   const meta = DOCK_PANEL_META[panelId];
   const targetSide: DockSide =
@@ -2595,13 +2702,15 @@ function sanitizeCommandBarIds(raw: unknown): CommandActionId[] {
   return out;
 }
 
-const AUTO_MIGRATED_PANELS: DockPanelId[] = ['info', 'studio-3d', 'materials-3d', 'objects-3d'];
+const AUTO_MIGRATED_PANELS: DockPanelId[] = ['info', 'studio-3d', 'materials-3d', 'objects-3d', 'layer-property'];
 
 function attachMigratedPanelToLayout(
   layout: WorkspaceLayout,
   panelId: DockPanelId
 ): WorkspaceLayout {
   if (findPanelLocation(layout, panelId) || findFloatingPanelLocation(layout, panelId)) return layout;
+  // Without the layers on screen their properties were not there either
+  if (panelId === 'layer-property') return attachLayerPropertyToLayers(layout) ?? layout;
   const anchorId = (panelId === 'objects-3d' ? (['layers'] as const) : (['navigator', 'sub-view'] as const)).find(
     (id) => findPanelLocation(layout, id)
   );
@@ -2888,6 +2997,7 @@ export function serializeWorkspaceBundle(input: SerializeWorkspaceBundleInput): 
         ? input.createdAt.trim().slice(0, 64)
         : new Date().toISOString(),
     layout: cloneLayout(input.layout),
+    migratedPanels: ['layer-property'],
     leftHandedMode: Boolean(input.leftHandedMode),
     showToolOptionsBar: Boolean(input.showToolOptionsBar),
     showStatusBar: Boolean(input.showStatusBar),
@@ -2949,9 +3059,13 @@ export function parseWorkspaceBundle(rawJson: string): ParseWorkspaceBundleResul
     return { ok: false, error: t('Workspace file must include a non-empty "name" string.') };
   }
 
-  const layout = sanitizeLayout(root.layout);
+  let layout = sanitizeLayout(root.layout);
   if (!layout) {
     return { ok: false, error: t('Workspace file contains no valid dock or floating panels.') };
+  }
+  // In older files the layer properties are part of the layers panel
+  if (!Array.isArray(root.migratedPanels) || !root.migratedPanels.includes('layer-property')) {
+    layout = attachMigratedPanelToLayout(layout, 'layer-property');
   }
 
   const warnings: string[] = [];
@@ -3062,6 +3176,8 @@ export function loadWorkspaceState(): PersistedWorkspaceState {
 
     let layout = sanitizeLayout(parsed.layout) ?? fallback.layout;
     let savedCustomLayout = sanitizeLayout(parsed.savedCustomLayout);
+    // Its controls were part of the layers panel, so every saved workspace needs it
+    const needsLayerProperty = !existingMigrated.has('layer-property');
     for (const panelId of AUTO_MIGRATED_PANELS) {
       if (!existingMigrated.has(panelId)) {
         layout = attachMigratedPanelToLayout(layout, panelId);
@@ -3072,7 +3188,11 @@ export function loadWorkspaceState(): PersistedWorkspaceState {
       }
     }
 
-    const savedWorkspaces = sanitizeSavedWorkspaces(parsed.savedWorkspaces);
+    const savedWorkspaces = sanitizeSavedWorkspaces(parsed.savedWorkspaces).map((ws) =>
+      needsLayerProperty
+        ? { ...ws, layout: attachMigratedPanelToLayout(ws.layout, 'layer-property') }
+        : ws
+    );
     const activeSavedWorkspaceId =
       typeof parsed.activeSavedWorkspaceId === 'string' &&
       savedWorkspaces.some((ws) => ws.id === parsed.activeSavedWorkspaceId)

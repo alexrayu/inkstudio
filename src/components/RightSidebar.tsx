@@ -44,6 +44,7 @@ import {
   HistoryItemMeta,
   LayerColorLabel,
   LayerItem,
+  LayerStyles,
   BlendMode,
   ToolType,
   CanvasColorMode,
@@ -52,7 +53,6 @@ import {
 } from '../types/editor';
 import { ADJUSTMENT_TYPES } from '../utils/adjustmentTypes';
 import type { ToneLayerSettings } from '../types/editor';
-import { ToneSettingsPanel } from './tone/ToneSettingsPanel';
 import { BLEND_MODES } from '../utils/canvasUtils';
 import {
   areDeleteTargetsBlockedByLock,
@@ -72,14 +72,6 @@ import {
   filterLayerTree,
   getLayerColorLabelPreset,
 } from '../utils/layerOrganization';
-import {
-  LayerTintSwatch,
-  addLayerTintSwatch,
-  isSameTintSwatchPair,
-  loadLayerTintSwatches,
-  removeLayerTintSwatch,
-  saveLayerTintSwatches,
-} from '../utils/layerTintSwatches';
 import { ColorPanel } from './ColorPanel';
 import { notifyOccludersDirty } from './focus/focusHudUtils';
 import { acquireWorkspaceInteractionLock } from '../utils/workspacePointerGuard';
@@ -92,15 +84,11 @@ import {
   useWorkspaceStore,
   workspaceStoreActions,
 } from '../stores';
-import { toggleToneMove, useToneMoveStore } from '../stores/useToneMoveStore';
 import type { LayerThumbSize } from '../types/appearance';
 import {
   HairlineTabs,
   IconButton,
   ScrubSlider,
-  SectionDisclosure,
-  SegmentedControl,
-  ToggleSwitch,
 } from './ui';
 import { isImeComposing, useI18n } from '../i18n';
 import { displayLayerName } from '../hooks/layerManager/layerTreeOps';
@@ -226,7 +214,8 @@ export interface RightSidebarProps {
     layerId?: string,
     initialType?: AdjustmentType
   ) => void;
-  onOpenLayerStylesModal?: (layerId: string) => void;
+  onOpenLayerProperty?: (layerId: string) => void;
+  onUpdateLayerStyles?: (layerId: string, styles: LayerStyles) => void;
   onEditVectorLayer?: (layer: LayerItem) => void;
   onRasterizeLayer?: (layerId: string) => void;
   onMergeFolder?: (folderId: string) => void;
@@ -419,7 +408,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
   onToggleLayerMask,
   onToggleMaskLinked,
   onOpenAdjustmentModal,
-  onOpenLayerStylesModal,
+  onOpenLayerProperty,
   onEditVectorLayer,
   onRasterizeLayer,
   onMergeFolder,
@@ -427,17 +416,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
   onSelectLayerPixels,
   onTransformLayer,
   onToggleReferenceLayer,
-  onToggleTone,
-  onSetToneSettings,
   onCreateToneLayer,
-  onToggleLayerColor,
-  onSetLayerColor,
-  onSetLayerSubColor,
-  onSetLayerExpressionColor,
-  onSetLayerMonoThreshold,
-  onSetLayerMonoExpressMode,
-  onApplyExpressionColor,
-  onApplyLayerColor,
   width = 176,
   onWidthChange,
   hasOpenDocument = true,
@@ -463,10 +442,6 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
     visualRowId?: string;
     targetDepth?: number;
   } | null>(null);
-
-  // Tucked collapsible accordions for advanced layer settings
-  const [isExpressionAccordionOpen, setIsExpressionAccordionOpen] = useState(false);
-  const [isEffectsAccordionOpen, setIsEffectsAccordionOpen] = useState(false);
 
   // Layer Organization: Search/Filter state + active-layer color label popover
   const [layerFilter, setLayerFilter] = useState<LayerFilterCriteria>(
@@ -494,28 +469,6 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
     x: number;
     y: number;
   } | null>(null);
-
-  const [layerTintSwatches, setLayerTintSwatches] = useState<LayerTintSwatch[]>(() =>
-    loadLayerTintSwatches()
-  );
-
-  const handleAddLayerTintSwatch = useCallback((mainColor: string, subColor: string) => {
-    setLayerTintSwatches((prev) => {
-      const next = addLayerTintSwatch(prev, mainColor, subColor);
-      if (next.length !== prev.length) {
-        saveLayerTintSwatches(next);
-      }
-      return next;
-    });
-  }, []);
-
-  const handleRemoveLayerTintSwatch = useCallback((swatchId: string) => {
-    setLayerTintSwatches((prev) => {
-      const next = removeLayerTintSwatch(prev, swatchId);
-      saveLayerTintSwatches(next);
-      return next;
-    });
-  }, []);
 
   // Custom accessible Blend Mode popover with live canvas hover preview & mouse-wheel cycling
   const [blendMenuOpen, setBlendMenuOpen] = useState(false);
@@ -897,7 +850,6 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
     (s) => s.appSettings.appearance.layerThumbSize ?? 'standard'
   );
   const density = useUiStore((s) => s.appSettings.appearance.density ?? 'balanced');
-  const movingToneLayerId = useToneMoveStore((s) => s.layerId);
   const layerActionBarPosition = useWorkspaceStore((s) => s.layerActionBarPosition);
   const thumbMetrics = LAYER_THUMB_METRICS[layerThumbSize] ?? LAYER_THUMB_METRICS.standard;
 
@@ -956,9 +908,6 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
   );
   const activeLayerProtectedFromFolderMerge = isLayerProtectedFromDelete(layers, activeLayer?.id);
   const activeLayerCanHaveMask = Boolean(activeLayer && !isFolderLikeLayer(activeLayer));
-  const activeLayerCanHaveStyles = Boolean(
-    activeLayer && !isFolderLikeLayer(activeLayer) && activeLayer.type !== 'adjustment'
-  );
 
   // Build ancestor depth + collapsed visibility map for nested folder trees
   const layerMapById = new Map(displayLayers.map((l) => [l.id, l]));
@@ -1376,12 +1325,12 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
           icon={<LayerMaskIcon className="w-3 h-3" />}
         />
       )}
-      {onOpenLayerStylesModal && (
+      {onOpenLayerProperty && (
         <IconButton
           size="xs"
-          disabled={!activeLayerCanHaveStyles || activeLayerEffectivelyLocked}
-          onClick={() => activeLayer && onOpenLayerStylesModal(activeLayer.id)}
-          title={activeLayerEffectivelyLocked ? activeLayerLockTooltip : t('Layer Styles (fx)')}
+          disabled={!activeLayer}
+          onClick={() => activeLayer && onOpenLayerProperty(activeLayer.id)}
+          title={t('Layer Property')}
           label="fx"
           className="px-1 font-ui-mono"
         />
@@ -2843,267 +2792,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                   })}
                 </div>
 
-                {/* Tucked Collapsible Accordions for Advanced Layer Settings */}
-                {activeLayer && !isFolderLikeLayer(activeLayer) && (
-                  <div className="shrink-0 border-t border-ui-subtle bg-ui-panel max-h-[45%] overflow-y-auto">
-                    {/* Accordion 1: Monochrome Expression Color & Color Threshold */}
-                    <SectionDisclosure
-                      title={t('Expression Color')}
-                      dense
-                      open={isExpressionAccordionOpen}
-                      onToggle={() => setIsExpressionAccordionOpen((p) => !p)}
-                      summary={
-                        activeLayer.expressionColor === 'monochrome'
-                          ? tc('expressionColor', 'Mono')
-                          : activeLayer.expressionColor === 'gray'
-                            ? t('Gray')
-                            : t('Color')
-                      }
-                    >
-                      <SegmentedControl<ExpressionColor>
-                        size="xs"
-                        fullWidth
-                        aria-label={t('Expression Color')}
-                        value={activeLayer.expressionColor || 'color'}
-                        onChange={(mode) => onSetLayerExpressionColor?.(activeLayer.id, mode)}
-                        options={[
-                          { value: 'color', label: t('Color') },
-                          { value: 'gray', label: t('Gray') },
-                          { value: 'monochrome', label: tc('expressionColor', 'Mono') },
-                        ]}
-                      />
-
-                      {(activeLayer.expressionColor || 'color') === 'monochrome' && (
-                        <div className="space-y-2">
-                          <ScrubSlider
-                            label={t('Threshold')}
-                            size="xs"
-                            min={1}
-                            max={255}
-                            step={1}
-                            defaultValue={128}
-                            value={activeLayer.monoThreshold ?? 128}
-                            onChange={(v) => onSetLayerMonoThreshold?.(activeLayer.id, Math.round(v))}
-                          />
-
-                          <div className="flex items-center justify-between text-[10px]">
-                            <span className="text-ui-muted">{t('Express')}</span>
-                            <div className="flex items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  onSetLayerMonoExpressMode?.(
-                                    activeLayer.id,
-                                    !(activeLayer.monoExpressBlack ?? true),
-                                    activeLayer.monoExpressWhite ?? true
-                                  )
-                                }
-                                className={`px-1.5 py-0.5 rounded-ui-xs border cursor-pointer transition-colors ${
-                                  (activeLayer.monoExpressBlack ?? true)
-                                    ? 'bg-ui-control-active text-ui-primary border-ui-default'
-                                    : 'bg-ui-input text-ui-muted border-ui-subtle hover:text-ui-primary'
-                                }`}
-                              >
-                                {t('Black')}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  onSetLayerMonoExpressMode?.(
-                                    activeLayer.id,
-                                    activeLayer.monoExpressBlack ?? true,
-                                    !(activeLayer.monoExpressWhite ?? true)
-                                  )
-                                }
-                                className={`px-1.5 py-0.5 rounded-ui-xs border cursor-pointer transition-colors ${
-                                  (activeLayer.monoExpressWhite ?? true)
-                                    ? 'bg-ui-control-active text-ui-primary border-ui-default'
-                                    : 'bg-ui-input text-ui-muted border-ui-subtle hover:text-ui-primary'
-                                }`}
-                              >
-                                {t('White')}
-                              </button>
-                            </div>
-                          </div>
-                        </div>
-                      )}
-
-                      {(activeLayer.expressionColor || 'color') !== 'color' && (
-                        <button
-                          type="button"
-                          onClick={() => onApplyExpressionColor?.(activeLayer.id)}
-                          className="w-full py-1 rounded-ui-xs bg-ui-control hover:bg-ui-control-hover border border-ui-subtle text-[10px] text-ui-secondary hover:text-ui-primary transition-colors cursor-pointer"
-                        >
-                          {t('Apply Expression Color')}
-                        </button>
-                      )}
-                    </SectionDisclosure>
-
-                    {/* Accordion 2: Screentone & Layer Tint */}
-                    <SectionDisclosure
-                      title={t('Tone & Tint')}
-                      dense
-                      open={isEffectsAccordionOpen}
-                      onToggle={() => setIsEffectsAccordionOpen((p) => !p)}
-                      summary={
-                        activeLayer.toneEnabled
-                          ? `${activeLayer.toneFrequency ?? 60}L`
-                          : activeLayer.layerColorEnabled
-                            ? t('Tint')
-                            : undefined
-                      }
-                      summaryTone={
-                        activeLayer.toneEnabled || activeLayer.layerColorEnabled
-                          ? 'accent'
-                          : 'muted'
-                      }
-                    >
-                      <ToggleSwitch
-                        size="xs"
-                        label={t('Screentone')}
-                        checked={Boolean(activeLayer.toneEnabled)}
-                        onChange={() => onToggleTone?.(activeLayer.id)}
-                      />
-                      {activeLayer.toneEnabled && onSetToneSettings && (
-                        <ToneSettingsPanel
-                          value={activeLayer}
-                          onChange={(patch) => onSetToneSettings(activeLayer.id, patch)}
-                          onMovePattern={() =>
-                            toggleToneMove(activeLayer.id, (toneOffsetX, toneOffsetY, isPreview) =>
-                              onSetToneSettings(activeLayer.id, { toneOffsetX, toneOffsetY }, isPreview)
-                            )
-                          }
-                          isMovingPattern={movingToneLayerId === activeLayer.id}
-                        />
-                      )}
-
-                      <ToggleSwitch
-                        size="xs"
-                        label={t('Layer Tint')}
-                        checked={Boolean(activeLayer.layerColorEnabled)}
-                        onChange={() => onToggleLayerColor?.(activeLayer.id)}
-                      />
-
-                      {activeLayer.layerColorEnabled && (() => {
-                        const currentMainTint = activeLayer.layerColor || '#1c73c2';
-                        const currentSubTint = activeLayer.layerSubColor || '#ffffff';
-                        const currentPairExists = layerTintSwatches.some((s) =>
-                          isSameTintSwatchPair(s, currentMainTint, currentSubTint)
-                        );
-                        return (
-                          <div className="space-y-1.5" data-testid="layer-tint-controls">
-                            <div className="flex items-center justify-between text-[10px]">
-                              <span className="text-ui-muted">{t('Main')}</span>
-                              <input
-                                type="color"
-                                aria-label={t('Main')}
-                                value={currentMainTint}
-                                onChange={(e) => onSetLayerColor?.(activeLayer.id, e.target.value)}
-                                className="w-5 h-4 bg-transparent cursor-pointer"
-                              />
-                            </div>
-                            <div className="flex items-center justify-between text-[10px]">
-                              <span className="text-ui-muted">{t('Sub')}</span>
-                              <input
-                                type="color"
-                                aria-label={t('Sub')}
-                                value={currentSubTint}
-                                onChange={(e) => onSetLayerSubColor?.(activeLayer.id, e.target.value)}
-                                className="w-5 h-4 bg-transparent cursor-pointer"
-                              />
-                            </div>
-
-                            {/* Custom Layer Tint Swatches (Main / Sub pairs) */}
-                            <div className="space-y-1 pt-0.5" data-testid="layer-tint-swatches">
-                              <div className="flex items-center justify-between text-[10px]">
-                                <span className="text-ui-muted">{t('Swatches')}</span>
-                                <button
-                                  type="button"
-                                  data-testid="layer-tint-add-swatch"
-                                  disabled={currentPairExists}
-                                  onClick={() =>
-                                    handleAddLayerTintSwatch(currentMainTint, currentSubTint)
-                                  }
-                                  title={t('Add current colors as swatch')}
-                                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-ui-xs bg-ui-control hover:bg-ui-control-hover border border-ui-subtle text-[9.5px] text-ui-secondary hover:text-ui-primary disabled:opacity-45 disabled:cursor-default transition-colors cursor-pointer"
-                                >
-                                  <Plus className="w-2.5 h-2.5" />
-                                  <span>{t('Add')}</span>
-                                </button>
-                              </div>
-                              {layerTintSwatches.length > 0 && (
-                                <div className="flex flex-wrap items-center gap-1">
-                                  {layerTintSwatches.map((swatch) => {
-                                    const isActive = isSameTintSwatchPair(
-                                      swatch,
-                                      currentMainTint,
-                                      currentSubTint
-                                    );
-                                    const swatchTitle = `${t('Main')}: ${swatch.mainColor.toUpperCase()} / ${t('Sub')}: ${swatch.subColor.toUpperCase()}`;
-                                    return (
-                                      <div
-                                        key={swatch.id}
-                                        data-testid={`layer-tint-swatch-${swatch.id}`}
-                                        className={`group inline-flex items-center rounded-ui-xs border transition-colors ${
-                                          isActive
-                                            ? 'border-ui-accent bg-ui-control-hover ring-1 ring-ui-accent/50'
-                                            : 'border-ui-subtle bg-ui-control hover:border-ui-default'
-                                        }`}
-                                      >
-                                        <button
-                                          type="button"
-                                          data-testid={`layer-tint-swatch-apply-${swatch.id}`}
-                                          title={swatchTitle}
-                                          aria-label={swatchTitle}
-                                          aria-pressed={isActive}
-                                          onClick={() => {
-                                            onSetLayerColor?.(activeLayer.id, swatch.mainColor);
-                                            onSetLayerSubColor?.(activeLayer.id, swatch.subColor);
-                                          }}
-                                          className="flex items-center gap-1 pl-1 pr-0.5 py-0.5 cursor-pointer"
-                                        >
-                                          <span
-                                            className="w-4 h-3.5 rounded-[2px] border border-black/30 shrink-0"
-                                            style={{
-                                              background: `linear-gradient(135deg, ${swatch.mainColor} 50%, ${swatch.subColor} 50%)`,
-                                            }}
-                                          />
-                                        </button>
-                                        <button
-                                          type="button"
-                                          data-testid={`layer-tint-swatch-remove-${swatch.id}`}
-                                          title={t('Remove swatch')}
-                                          aria-label={t('Remove swatch')}
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            handleRemoveLayerTintSwatch(swatch.id);
-                                          }}
-                                          className="px-0.5 py-0.5 text-ui-muted hover:text-ui-danger transition-colors cursor-pointer"
-                                        >
-                                          <X className="w-2.5 h-2.5" />
-                                        </button>
-                                      </div>
-                                    );
-                                  })}
-                                </div>
-                              )}
-                            </div>
-
-                            <button
-                              type="button"
-                              onClick={() => onApplyLayerColor?.(activeLayer.id)}
-                              className="w-full py-1 rounded-ui-xs bg-ui-control hover:bg-ui-control-hover border border-ui-subtle text-[10px] text-ui-secondary hover:text-ui-primary transition-colors cursor-pointer"
-                            >
-                              {t('Apply Tint')}
-                            </button>
-                          </div>
-                        );
-                      })()}
-                    </SectionDisclosure>
-                  </div>
-                )}
-
-                {/* Crisp Action Bar (bottom position; when set to 'top', rendered above layer properties) */}
+                {/* Crisp Action Bar (bottom position; when set to 'top', rendered above the layer list) */}
                 {layerActionBarPosition !== 'top' && layerActionBarNode}
               </>
             )}
@@ -3424,18 +3113,16 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                   </button>
                 )}
 
-              {!isFolderLikeLayer(targetLayer) &&
-                targetLayer.type !== 'adjustment' &&
-                onOpenLayerStylesModal && (
+              {onOpenLayerProperty && (
                   <button
                     type="button"
                     onClick={() => {
-                      onOpenLayerStylesModal(targetLayer.id);
+                      onOpenLayerProperty(targetLayer.id);
                       setContextMenu(null);
                     }}
                     className="w-full text-left px-2.5 py-1 rounded-ui-xs hover:bg-ui-control-hover cursor-pointer"
                   >
-                    {t('Layer Styles...')}
+                    {t('Layer Property')}
                   </button>
                 )}
 

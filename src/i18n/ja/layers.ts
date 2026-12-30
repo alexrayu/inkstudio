@@ -169,15 +169,12 @@ export const JA_LAYERS: TranslationDictionary = {
   'Black': '黒',
   'White': '白',
   'Apply Expression Color': 'プレビュー中の表現色を適用',
-  'Tone & Tint': 'トーン・レイヤーカラー',
-  'Tint': 'レイヤーカラー',
   'New Screentone Layer...': '新規トーンレイヤー...',
   'Frequency': '線数',
   'Diamond': 'ひし形',
-  'Layer Tint': 'レイヤーカラー',
+  'Layer Color': 'レイヤーカラー',
   'Main': 'メイン',
   'Sub': 'サブ',
-  'Swatches': 'スウォッチ',
   'Add current colors as swatch': '現在の色をスウォッチに追加',
   'Remove swatch': 'スウォッチを削除',
   'Apply Tint': 'レイヤーカラーを確定',
@@ -195,7 +192,6 @@ export const JA_LAYERS: TranslationDictionary = {
   'New posterization...': '新規階調化...',
   'New binarization...': '新規二値化...',
   'New reverse gradient...': '新規階調の反転...',
-  'Layer Styles (fx)': 'レイヤースタイル (fx)',
   'Duplicate Layer (Ctrl+J)': 'レイヤーを複製 (Ctrl+J)',
   'Delete Layer': 'レイヤーを削除',
   'Unlock layer to delete': '削除するにはレイヤーのロックを解除してください',
@@ -212,7 +208,6 @@ export const JA_LAYERS: TranslationDictionary = {
   'Edit Adjustment...': '色調補正を編集...',
   'Edit Text...': 'テキストを編集...',
   'Rasterize Layer': 'レイヤーをラスタライズ',
-  'Layer Styles...': 'レイヤースタイル...',
   'Merge Folder': 'フォルダーを結合',
   'Group (Ctrl+G)': 'フォルダーにまとめる (Ctrl+G)',
 
@@ -226,20 +221,12 @@ export const JA_LAYERS: TranslationDictionary = {
   'Purple': 'パープル',
 
   // =========================================================================
-  // LayerStylesModal
+  // LayerPropertyPanel (styles)
   // =========================================================================
-  'Layer Style — {name}': 'レイヤースタイル — {name}',
   'Cancel (Esc)': 'キャンセル (Esc)',
-  'Styles': 'スタイル',
-  'Stroke Options': '境界線オプション',
-  'Enable Stroke': '境界線を有効化',
-  'Drop Shadow Options': 'ドロップシャドウオプション',
-  'Enable Shadow': 'ドロップシャドウを有効化',
   'Distance': '距離',
   'Spread': 'スプレッド',
   'Size (Blur)': 'サイズ（ぼかし）',
-  'Outer Glow Options': '光彩（外側）オプション',
-  'Enable Glow': '光彩（外側）を有効化',
   'Reset Category': 'この項目をリセット',
 
   // =========================================================================
@@ -553,7 +540,6 @@ export const JA_LAYERS: TranslationDictionary = {
   // =========================================================================
   'Updated {type} adjustment layer': '色調補正レイヤー（{type}）を更新しました',
   'Created new {type} adjustment layer': '新規色調補正レイヤー（{type}）を作成しました',
-  'Updated Layer Styles': 'レイヤースタイルを更新しました',
   'Select an unlocked raster layer to apply filter': 'フィルターを適用するロック解除済みラスターレイヤーを選択してください',
   'Filter applied: {name}': 'フィルターを適用しました: {name}',
   'Brightness/Contrast': '明るさ・コントラスト',
@@ -743,6 +729,7 @@ export const JA_LAYERS: TranslationDictionary = {
   'Add {name}': '{name}を追加',
   'Update Adjustment': '色調補正を更新',
   'Layer Styles': 'レイヤースタイル',
+  'Border Effect': '境界効果',
   'Edit Text Layer': 'テキストレイヤーを編集',
   'Add Text Layer': 'テキストレイヤーを追加',
   'Frame {n}': 'コマ枠 {n}',

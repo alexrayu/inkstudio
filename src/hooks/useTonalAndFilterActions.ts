@@ -8,7 +8,6 @@ import {
   ExpressionColor,
   FilterType,
   LayerItem,
-  LayerStyles,
   LayerTreeDelta,
   TileDelta,
 } from '../types/editor';
@@ -40,7 +39,12 @@ import { findSameToneLayer } from '../utils/toneCatalog';
 import { HalftoneDotShape } from '../utils/screentoneEngine';
 import type { ToneLayerSettings } from '../types/editor';
 import { SimpleToneSettings } from '../components/SimpleToneModal';
-import { documentStoreActions, useUiStore, uiStoreActions } from '../stores';
+import {
+  documentStoreActions,
+  useUiStore,
+  uiStoreActions,
+  workspaceStoreActions,
+} from '../stores';
 import { t, tc, td } from '../i18n';
 import { getEffectiveLockReason, getLockToastMessage } from './layerManager/layerTreeOps';
 import { PushHistoryStepFn } from './drawing';
@@ -92,8 +96,6 @@ export interface UseTonalAndFilterActionsParams {
     data: AdjustmentLayerData
   ) => void;
   updateAdjustmentData: (layerId: string, data: AdjustmentLayerData) => void;
-  updateLayerStyles: (layerId: string, styles: LayerStyles) => void;
-  previewLayerStyles: (layerId: string | undefined, styles: LayerStyles | null) => void;
   fillScreentoneSelection: (
     selection: CanvasSelection | null,
     density: number,
@@ -132,8 +134,6 @@ export function useTonalAndFilterActions({
   pasteLayerFromCanvas,
   addAdjustmentLayer,
   updateAdjustmentData,
-  updateLayerStyles,
-  previewLayerStyles,
   fillScreentoneSelection,
   applyExpressionColorOfPreview,
   applyLayerColorPermanently,
@@ -173,37 +173,12 @@ export function useTonalAndFilterActions({
     [updateAdjustmentData, addAdjustmentLayer, showToast]
   );
 
-  const handleOpenLayerStylesModal = useCallback(
+  const handleOpenLayerProperty = useCallback(
     (layerId?: string) => {
-      const targetId = layerId || activeLayerId;
-      if (targetId && guardCollabEdit(targetId)) {
-        uiStoreActions.setLayerStylesModalState({
-          isOpen: true,
-          layerId: targetId,
-        });
-      }
+      if (layerId && layerId !== activeLayerId) setActiveLayerId(layerId);
+      workspaceStoreActions.focusOrOpenPanel('layer-property');
     },
-    [activeLayerId]
-  );
-
-  const handleApplyLayerStyles = useCallback(
-    (styles: LayerStyles) => {
-      const targetId = useUiStore.getState().layerStylesModalState.layerId;
-      if (targetId && !guardCollabEdit(targetId)) return;
-      if (targetId) {
-        updateLayerStyles(targetId, styles);
-        showToast(t('Updated Layer Styles'));
-      }
-      uiStoreActions.setLayerStylesModalState({ isOpen: false });
-    },
-    [updateLayerStyles, showToast]
-  );
-
-  const handlePreviewLayerStyles = useCallback(
-    (styles: LayerStyles | null) => {
-      previewLayerStyles(useUiStore.getState().layerStylesModalState.layerId, styles);
-    },
-    [previewLayerStyles]
+    [activeLayerId, setActiveLayerId]
   );
 
   /** Tells the user what is wrong and returns false when `type` can't run on the active layer. */
@@ -653,9 +628,7 @@ export function useTonalAndFilterActions({
   return {
     handleOpenAdjustmentModal,
     handleApplyAdjustment,
-    handleOpenLayerStylesModal,
-    handleApplyLayerStyles,
-    handlePreviewLayerStyles,
+    handleOpenLayerProperty,
     handleOpenFilter,
     handleFilterPreviewChange,
     handleFilterClose,

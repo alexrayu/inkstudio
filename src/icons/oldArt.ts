@@ -256,6 +256,8 @@ export const OLD_ART: Record<string, string> = {
   Circle: 'lB:@8 8 6',
   CircleDot: 'lB:@8 8 6.3|B-:@8 8 2.7',
   Diamond: 'lB:M8 1.5L14.5 8 8 14.5 1.5 8z',
+  Grip: 'c-:@3.5 3.5 1.4|c-:@8 3.5 1.4|c-:@12.5 3.5 1.4|c-:@3.5 8 1.4|c-:@8 8 1.4|c-:@12.5 8 1.4|c-:@3.5 12.5 1.4|c-:@8 12.5 1.4|c-:@12.5 12.5 1.4',
+  SquareStack: 'Gk:#5.5 5.5 9 9|wk:#1.5 1.5 9 9',
   Square: 'lB:#2.5 2.5 11 11',
   SquareDashed: '-c1.4:M2.5 5V2.5H5M7 2.5h2M11 2.5h2.5V5M13.5 7v2M13.5 11v2.5H11M9 13.5H7M5 13.5H2.5V11M2.5 9V7',
   BoxSelect: 'l-:#2.5 2.5 11 11|-B1.4:M2.5 5V2.5H5M7 2.5h2M11 2.5h2.5V5M13.5 7v2M13.5 11v2.5H11M9 13.5H7M5 13.5H2.5V11M2.5 9V7',

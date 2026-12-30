@@ -989,7 +989,7 @@ describe('Pass 7 Signature Craft Surfaces', () => {
 
     const onAddLayer = vi.fn();
     const onDeleteLayer = vi.fn();
-    const onOpenLayerStylesModal = vi.fn();
+    const onOpenLayerProperty = vi.fn();
 
     root = createRoot(container as unknown as HTMLElement);
     act(() => {
@@ -1022,7 +1022,7 @@ describe('Pass 7 Signature Craft Surfaces', () => {
           onMoveLayerToFolder={vi.fn()}
           onAddLayerMask={vi.fn()}
           onOpenAdjustmentModal={vi.fn()}
-          onOpenLayerStylesModal={onOpenLayerStylesModal}
+          onOpenLayerProperty={onOpenLayerProperty}
         />
       );
     });
@@ -1058,7 +1058,7 @@ describe('Pass 7 Signature Craft Surfaces', () => {
     const bottomBar = byTestId(container, 'layers-action-bar')!;
     const addLayerBtn = walk(bottomBar, (el) => el.getAttribute('title') === 'New Layer (Ctrl+Shift+N)')[0];
     const addFolderBtn = walk(bottomBar, (el) => el.getAttribute('title') === 'New Folder / Group (Ctrl+G)')[0];
-    const stylesBtn = walk(bottomBar, (el) => el.getAttribute('title') === 'Layer Styles (fx)')[0];
+    const stylesBtn = walk(bottomBar, (el) => el.getAttribute('title') === 'Layer Property')[0];
     expect(addLayerBtn).toBeDefined();
     expect(addFolderBtn).toBeDefined();
     expect(stylesBtn).toBeDefined();
@@ -1070,7 +1070,7 @@ describe('Pass 7 Signature Craft Surfaces', () => {
     });
     expect(onAddLayer).toHaveBeenCalledWith('raster');
     expect(onAddLayer).toHaveBeenCalledWith('folder');
-    expect(onOpenLayerStylesModal).toHaveBeenCalledWith('layer-child');
+    expect(onOpenLayerProperty).toHaveBeenCalledWith('layer-child');
   });
 
   it('WelcomeScreen renders Atelier Hub with Quick-Start Sheets and recent dimensions', async () => {

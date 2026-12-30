@@ -1,4 +1,4 @@
-import React, { act } from 'react';
+import { act } from 'react';
 import { createRoot, Root } from 'react-dom/client';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
@@ -11,7 +11,7 @@ import {
   removeLayerTintSwatch,
   saveLayerTintSwatches,
 } from '../layerTintSwatches';
-import { RightSidebar } from '../../components/RightSidebar';
+import { LayerPropertyPanel } from '../../components/LayerPropertyPanel';
 import { LayerItem } from '../../types/editor';
 
 class MemoryStorage {
@@ -260,7 +260,7 @@ describe('layerTintSwatches utility', () => {
   });
 });
 
-describe('RightSidebar Layer Tint custom swatches UI', () => {
+describe('LayerPropertyPanel Layer Tint custom swatches UI', () => {
   const storage = new MemoryStorage();
   const prevGlobals: Record<string, unknown> = {};
   let doc: MiniDoc;
@@ -345,7 +345,7 @@ describe('RightSidebar Layer Tint custom swatches UI', () => {
     (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = prevGlobals.IS_REACT_ACT_ENVIRONMENT;
   });
 
-  function renderSidebar(layerOverrides: Partial<LayerItem> = {}) {
+  function renderPanel(layerOverrides: Partial<LayerItem> = {}) {
     const onSetLayerColor = vi.fn();
     const onSetLayerSubColor = vi.fn();
     const layer: LayerItem = {
@@ -365,69 +365,22 @@ describe('RightSidebar Layer Tint custom swatches UI', () => {
     };
 
     const props = {
-      hasOpenDocument: true,
       layers: [layer],
       activeLayerId: layer.id,
-      onSelectLayer: vi.fn(),
-      onAddLayer: vi.fn(),
-      onDeleteLayer: vi.fn(),
-      onDuplicateLayer: vi.fn(),
-      onToggleVisibility: vi.fn(),
-      onToggleLock: vi.fn(),
-      onToggleAlphaLock: vi.fn(),
-      onToggleClipping: vi.fn(),
-      onToggleReference: vi.fn(),
-      onToggleLayerColor: vi.fn(),
       onSetLayerColor,
       onSetLayerSubColor,
-      onApplyLayerColor: vi.fn(),
-      onSetOpacity: vi.fn(),
-      onSetBlendMode: vi.fn(),
-      onRenameLayer: vi.fn(),
-      onReorderLayers: vi.fn(),
-      historyList: [],
-      historyIndex: -1,
-      onJumpToHistory: vi.fn(),
-      onUndo: vi.fn(),
-      onRedo: vi.fn(),
-      primaryColor: '#000000',
-      secondaryColor: '#ffffff',
-      onPrimaryColorChange: vi.fn(),
-      onSecondaryColorChange: vi.fn(),
-      onSwapColors: vi.fn(),
-      isTransparentInk: false,
-      onToggleTransparentInk: vi.fn(),
-      colorHistory: [],
-      onSelectColorFromHistory: vi.fn(),
-      activeTool: 'brush' as const,
-      isMaskMode: false,
-      onSetMaskMode: vi.fn(),
-      embeddedSection: 'layers' as const,
     };
 
     root = createRoot(container as unknown as HTMLElement);
     act(() => {
-      root!.render(React.createElement(RightSidebar, props as never));
+      root!.render(<LayerPropertyPanel {...props} />);
     });
 
-    // Open the "Tone & Tint" disclosure if it is collapsed
-    const tintControls = findByTestId(container, 'layer-tint-controls');
-    if (!tintControls) {
-      const disclosureBtn = findAll(
-        container,
-        (el) => el.tagName === 'BUTTON' && el.textContent.includes('Tone & Tint')
-      )[0];
-      expect(disclosureBtn).toBeTruthy();
-      act(() => {
-        clickEl(disclosureBtn);
-      });
-    }
-
-    return { onSetLayerColor, onSetLayerSubColor, props };
+    return { onSetLayerColor, onSetLayerSubColor };
   }
 
   it('applies Blue/White or Red/White swatches, adds custom swatches, and removes swatches', () => {
-    const { onSetLayerColor, onSetLayerSubColor } = renderSidebar({
+    const { onSetLayerColor, onSetLayerSubColor } = renderPanel({
       layerColor: '#2e9e5b',
       layerSubColor: '#fef9c3',
     });

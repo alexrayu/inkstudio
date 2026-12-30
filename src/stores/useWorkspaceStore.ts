@@ -888,6 +888,11 @@ export const workspaceStoreActions = {
 
     // Panel is currently absent from layout -> add/dock it in its default slot
     workspaceStoreActions.togglePanelVisibility(panelId);
+    // That slot can be in a collapsed column or window
+    const { layout } = useWorkspaceStore.getState();
+    if (findPanelLocation(layout, panelId) || findFloatingPanelLocation(layout, panelId)) {
+      workspaceStoreActions.focusOrOpenPanel(panelId);
+    }
   },
 
   /**

@@ -6,7 +6,6 @@ import {
   CanvasTextureSettings,
   FilterType,
   LayerItem,
-  LayerStyles,
   NewCanvasOptions,
 } from '../types/editor';
 import { AppSettings, ResizeCanvasOptions } from '../types/settings';
@@ -71,9 +70,6 @@ const TonalCorrectionModal = React.lazy(() =>
 );
 const AdjustmentModal = React.lazy(() =>
   import('./AdjustmentModal').then((m) => ({ default: m.AdjustmentModal }))
-);
-const LayerStylesModal = React.lazy(() =>
-  import('./LayerStylesModal').then((m) => ({ default: m.LayerStylesModal }))
 );
 const SimpleToneModal = React.lazy(() =>
   import('./SimpleToneModal').then((m) => ({ default: m.SimpleToneModal }))
@@ -142,8 +138,6 @@ export interface ModalHostProps {
     type: AdjustmentType,
     data: AdjustmentLayerData
   ) => void;
-  handleApplyLayerStyles: (styles: LayerStyles) => void;
-  handlePreviewLayerStyles: (styles: LayerStyles | null) => void;
   handleConfirmTone: (settings: SimpleToneSettings) => void;
   // Multiplayer modal props
   isHostModalOpen: boolean;
@@ -229,8 +223,6 @@ export const ModalHost: React.FC<ModalHostProps> = React.memo(
     handleFilterPreviewChange,
     handleFilterClose,
     handleApplyAdjustment,
-    handleApplyLayerStyles,
-    handlePreviewLayerStyles,
     handleConfirmTone,
     isHostModalOpen,
     setIsHostModalOpen,
@@ -300,7 +292,6 @@ export const ModalHost: React.FC<ModalHostProps> = React.memo(
       },
       [handleFilterPreviewChange, filterModalState.type]
     );
-    const layerStylesModalState = useUiStore((s) => s.layerStylesModalState);
     const isToneModalOpen = useUiStore((s) => s.isToneModalOpen);
     const isTimelapseExportModalOpen = useUiStore((s) => s.isTimelapseExportModalOpen);
     const isBrushStudioModalOpen = useUiStore((s) => s.isBrushStudioModalOpen);
@@ -504,21 +495,6 @@ export const ModalHost: React.FC<ModalHostProps> = React.memo(
               editingLayerId={adjustmentModalState.layerId}
               onApply={handleApplyAdjustment}
               onClose={() => uiStoreActions.setAdjustmentModalState({ isOpen: false })}
-            />
-          </React.Suspense>
-        )}
-
-        {layerStylesModalState.isOpen && (
-          <React.Suspense fallback={null}>
-            <LayerStylesModal
-              isOpen={layerStylesModalState.isOpen}
-              layerName={
-                layers.find((l) => l.id === layerStylesModalState.layerId)?.name || t('Layer')
-              }
-              initialStyles={layers.find((l) => l.id === layerStylesModalState.layerId)?.styles}
-              onClose={() => uiStoreActions.setLayerStylesModalState({ isOpen: false })}
-              onApply={handleApplyLayerStyles}
-              onPreview={handlePreviewLayerStyles}
             />
           </React.Suspense>
         )}

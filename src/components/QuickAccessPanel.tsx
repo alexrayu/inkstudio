@@ -41,10 +41,10 @@ import {
   Ruler,
   Film,
   FileText,
-  Blend,
   MousePointer2,
   Droplets,
   Menu,
+  Blend,
   BookOpen,
   PersonStanding,
   Boxes,
@@ -283,6 +283,8 @@ function renderPanelIcon(panelId: QuickAccessPanelTargetId): React.ReactNode {
       return <PersonStanding className={cls} />;
     case 'info':
       return <Info className={cls} />;
+    case 'layer-property':
+      return <Blend className={cls} />;
     case 'layers':
       return <Layers className={cls} />;
     case 'history':

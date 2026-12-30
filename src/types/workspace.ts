@@ -16,6 +16,7 @@ export type DockPanelId =
   | 'color-sets'
   | 'color-history'
   | 'layers'
+  | 'layer-property'
   | 'objects-3d'
   | 'history'
   | 'quick-access'
@@ -114,6 +115,8 @@ export interface InkWorkspaceBundleFile {
   author?: string;
   createdAt?: string;
   layout: WorkspaceLayout;
+  /** Panels the layout knows about, even when they are closed in it */
+  migratedPanels?: DockPanelId[];
   leftHandedMode: boolean;
   showToolOptionsBar: boolean;
   showStatusBar: boolean;
@@ -381,6 +384,7 @@ export const ALL_DOCK_PANEL_IDS: DockPanelId[] = [
   'color-sliders',
   'color-sets',
   'color-history',
+  'layer-property',
   'layers',
   'objects-3d',
   'history',
@@ -557,6 +561,18 @@ export const DOCK_PANEL_META: Record<DockPanelId, DockPanelMeta> = {
     defaultFloatWidth: 236,
     defaultFloatHeight: 240,
     minFloatHeight: 130,
+  },
+  'layer-property': {
+    id: 'layer-property',
+    title: 'Layer Property',
+    shortTitle: 'Layer Prop',
+    defaultSide: 'right',
+    defaultWidth: 224,
+    minWidth: 140,
+    maxWidth: 380,
+    defaultFloatWidth: 256,
+    defaultFloatHeight: 320,
+    minFloatHeight: 100,
   },
   layers: {
     id: 'layers',

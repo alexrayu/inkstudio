@@ -41,7 +41,6 @@ export type {
   TonalModalState,
   FilterModalState,
   AdjustmentModalState,
-  LayerStylesModalState,
   AppClosePromptMode,
   AppClosePromptStep,
   AppClosePromptState,

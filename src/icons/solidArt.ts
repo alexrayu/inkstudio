@@ -233,6 +233,8 @@ export const SOLID_ART: Record<string, string> = {
   CircleDot: 'A2.4:@12 12 8.8|a:@12 12 4',
   Diamond: 'A2.4:M12 3l9 9-9 9-9-9z',
   DiamondOn: 'a:M12 1.5L22.5 12 12 22.5 1.5 12z',
+  Grip: 'a:@5 5 2.2|a:@12 5 2.2|a:@19 5 2.2|a:@5 12 2.2|a:@12 12 2.2|a:@19 12 2.2|a:@5 19 2.2|a:@12 19 2.2|a:@19 19 2.2',
+  SquareStack: 'b:#8 8 14 14 1|a:#2 2 14 14 1',
   Square: 'A2.4:#4 4 16 16 1',
   SquareOn: 'a:#3 3 18 18 1.5',
   SquareDashed: DASHED,

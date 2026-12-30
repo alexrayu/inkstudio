@@ -32,6 +32,7 @@ import {
   PinOff,
   Minus,
   Keyboard,
+  Blend,
   BookOpen,
   PersonStanding,
   Boxes,
@@ -92,6 +93,7 @@ import type { Studio3DPanelProps } from './studio3d';
 import { InfoPanel } from './InfoPanel';
 import { AutoActionPanel, AutoActionPanelProps } from './AutoActionPanel';
 import { PagesPanel, PagesPanelProps } from './PagesPanel';
+import { LayerPropertyPanel } from './LayerPropertyPanel';
 import { WorkspaceCommandHandlers } from './CommandBar';
 import { FloatingPanelWindow, FLOATING_HEADER_HEIGHT } from './FloatingPanelWindow';
 import { FocusModeOverlay } from './focus';
@@ -147,6 +149,8 @@ export function renderPanelIcon(panelId: DockPanelId, className = 'w-3.5 h-3.5')
       return <SwatchBook className={className} />;
     case 'color-history':
       return <Clock className={className} />;
+    case 'layer-property':
+      return <Blend className={className} />;
     case 'layers':
       return <Layers className={className} />;
     case 'history':
@@ -3298,6 +3302,8 @@ export const DockWorkspace: React.FC<DockWorkspaceProps> = React.memo(({
               containerWidth={containerWidth}
             />
           );
+        case 'layer-property':
+          return <LayerPropertyPanel {...layerSidebarProps} />;
         case 'layers':
           return (
             <RightSidebar

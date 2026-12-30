@@ -166,7 +166,7 @@ export interface UseAppMenuSectionsParams {
   duplicateLayer: (layerId: string) => void;
   handleMergeDown: () => void;
   handleMergeFolder?: (folderId?: string) => void;
-  handleOpenLayerStylesModal: (layerId?: string) => void;
+  handleOpenLayerProperty: (layerId?: string) => void;
   toggleLayerColor: (layerId: string) => void;
   handleConvertLayer: (layerId: string, mode: ExpressionColor) => void;
   deleteLayer: (layerId: string) => void;
@@ -272,7 +272,7 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
     duplicateLayer,
     handleMergeDown,
     handleMergeFolder,
-    handleOpenLayerStylesModal,
+    handleOpenLayerProperty,
     toggleLayerColor,
     handleConvertLayer,
     deleteLayer,
@@ -1081,13 +1081,8 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
           {
             id: 'layer-styles',
             label: t('Layer Style (Stroke, Shadow, Glow)...'),
-            disabled:
-              !hasOpenDocument ||
-              !activeLayer ||
-              activeLayerEffectivelyLocked ||
-              isFolderLikeLayer(activeLayer) ||
-              activeLayer.type === 'adjustment',
-            onClick: () => handleOpenLayerStylesModal(activeLayerId),
+            disabled: !hasOpenDocument || !activeLayer,
+            onClick: () => handleOpenLayerProperty(activeLayerId),
           },
           {
             id: 'layer-toggle-tone',
@@ -2450,7 +2445,7 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
       handleMoveSelectionToNewLayer,
       handleOpenAdjustmentModal,
       handleOpenFilter,
-      handleOpenLayerStylesModal,
+      handleOpenLayerProperty,
       handleOpenTonalModal,
       handlePasteSelectedLayer,
       handleRasterizeLayer,

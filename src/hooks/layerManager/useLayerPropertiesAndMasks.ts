@@ -34,6 +34,16 @@ import { LayerCanvasRegistryApi, LayerManagerContext } from './types';
 import { documentStoreActions } from '../../stores';
 import { t, tc } from '../../i18n';
 
+/** The values that differ, for example `stroke.size`. */
+function findChangedStyleSettings(before: LayerStyles | undefined, after: LayerStyles): string[] {
+  return (['stroke', 'dropShadow', 'outerGlow'] as const).flatMap((kind) => {
+    const old: Record<string, unknown> = { ...before?.[kind] };
+    return Object.entries(after[kind] ?? {})
+      .filter(([field, value]) => value !== old[field])
+      .map(([field]) => `${kind}.${field}`);
+  });
+}
+
 export function useLayerPropertiesAndMasks(
   ctx: LayerManagerContext,
   _canvasRegistry: Pick<LayerCanvasRegistryApi, 'updateLayerThumbnail'>
@@ -602,78 +612,38 @@ export function useLayerPropertiesAndMasks(
     [activeSessionIdRef, layersRef, setLayers]
   );
 
-  // Styles the layer had before the Layer Style dialog started to preview others
-  const stylesPreviewRef = useRef<{
-    docId: string | null;
-    layerId: string;
-    original: LayerStyles | undefined;
-    latest: LayerStyles | undefined;
-  } | null>(null);
-
-  const setStylesInState = useCallback(
-    (id: string, styles: LayerStyles | undefined) => {
-      const next = layersRef.current.map((l) => (l.id === id ? { ...l, styles } : l));
-      layersRef.current = next;
-      setLayers(next);
-    },
-    [layersRef, setLayers]
-  );
-
-  /** Shows `styles` on the canvas without an Undo entry; `null` brings back the ones from before. */
-  const previewLayerStyles = useCallback(
-    (id: string | undefined, styles: LayerStyles | null) => {
-      const docId = activeSessionIdRef.current;
-      let preview = stylesPreviewRef.current;
-      if (preview && (preview.docId !== docId || (id && preview.layerId !== id))) preview = null;
-      if (!preview) {
-        const prev = layersRef.current;
-        const target = prev.find((l) => l.id === id);
-        if (!styles || !target || isFolderLikeLayer(target) || isLayerEffectivelyLocked(prev, target.id)) return;
-        preview = { docId, layerId: target.id, original: target.styles, latest: undefined };
-      }
-      stylesPreviewRef.current = styles ? preview : null;
-      const shown = styles ?? preview.original;
-      preview.latest = shown;
-      const { layerId } = preview;
-      setStylesInState(layerId, shown);
-      if (!docId) return;
-      const current = preview;
-      enqueuePreviewSync(() => {
-        // A newer change is already waiting
-        if (current.latest !== shown) return;
-        return updateNativeLayer(docId, layerId, { styles: shown ?? {}, recordHistory: false });
-      });
-    },
-    [activeSessionIdRef, enqueuePreviewSync, layersRef, setStylesInState]
-  );
-
+  const lastStyleEditRef = useRef<{ key?: string; isOutdated: boolean } | null>(null);
   const updateLayerStyles = useCallback(
     (id: string, styles: LayerStyles) => {
       const prev = layersRef.current;
       const target = prev.find((l) => l.id === id);
       if (!target || isFolderLikeLayer(target) || isLayerEffectivelyLocked(prev, id)) return;
+      const changed = findChangedStyleSettings(target.styles, styles);
+      if (changed.length === 0) return;
       const docId = activeSessionIdRef.current;
-      const preview = stylesPreviewRef.current;
-      stylesPreviewRef.current = null;
-      setStylesInState(id, styles);
+      const next = prev.map((l) => (l.id === id ? { ...l, styles } : l));
+      layersRef.current = next;
+      setLayers(next);
       if (!docId) return;
+
+      // Only a slider that is dragged makes one undo step of many changes
+      const isSlider = changed.length === 1 && !changed[0].endsWith('.enabled');
+      const setting = isSlider ? changed[0] : undefined;
+      const edit = { key: setting && `${docId}:${id}:${setting}`, isOutdated: false };
+      const before = lastStyleEditRef.current;
+      if (before?.key && before.key === edit.key) before.isOutdated = true;
+      lastStyleEditRef.current = edit;
       enqueuePreviewSync(async () => {
-        // Undo has to bring back the styles from before the preview
-        if (preview && preview.docId === docId && preview.layerId === id) {
-          await updateNativeLayer(docId, id, {
-            styles: preview.original ?? {},
-            recordHistory: false,
-          });
-        }
+        if (edit.isOutdated) return;
         await updateNativeLayer(docId, id, {
           styles,
           recordHistory: true,
           historyLabel: t('Layer Styles'),
-          coalesceKey: `styles:${id}`,
+          coalesceKey: setting && `styles:${id}:${setting}`,
         });
       });
     },
-    [activeSessionIdRef, enqueuePreviewSync, layersRef, setStylesInState]
+    [activeSessionIdRef, enqueuePreviewSync, layersRef, setLayers]
   );
 
   return {
@@ -693,6 +663,5 @@ export function useLayerPropertiesAndMasks(
     addAdjustmentLayer,
     updateAdjustmentData,
     updateLayerStyles,
-    previewLayerStyles,
   };
 }

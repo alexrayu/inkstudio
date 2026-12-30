@@ -33,6 +33,7 @@ export const JA_WORKSPACE: TranslationDictionary = {
   'panelShort::Sliders': 'スライダー',
   'panelShort::Sets': 'セット',
   'panelShort::Recent': '履歴',
+  'panelShort::Layer Prop': 'レイヤー属性',
   'panelShort::Layer': 'レイヤー',
   'panelShort::Hist': '履歴',
   'panelShort::Quick': 'クイック',

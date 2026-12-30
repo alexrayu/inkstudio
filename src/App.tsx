@@ -8,6 +8,7 @@ import {
   FilterType,
   LayerColorLabel,
   LayerItem,
+  LayerStyles,
   LayerTreeDelta,
   isFolderLikeLayer,
 } from './types/editor';
@@ -1338,8 +1339,6 @@ export function App() {
     pasteLayerFromCanvas: layerMgr.pasteLayerFromCanvas,
     addAdjustmentLayer: layerMgr.addAdjustmentLayer,
     updateAdjustmentData: layerMgr.updateAdjustmentData,
-    updateLayerStyles: layerMgr.updateLayerStyles,
-    previewLayerStyles: layerMgr.previewLayerStyles,
     fillScreentoneSelection: layerMgr.fillScreentoneSelection,
     applyExpressionColorOfPreview: layerMgr.applyExpressionColorOfPreview,
     applyLayerColorPermanently: layerMgr.applyLayerColorPermanently,
@@ -2252,6 +2251,14 @@ export function App() {
     showToast,
   ]);
 
+  const handleGuardedUpdateLayerStyles = useCallback(
+    (id: string, styles: LayerStyles) => {
+      if (!checkCollabLayerEdit(id)) return;
+      layerMgr.updateLayerStyles(id, styles);
+    },
+    [checkCollabLayerEdit, layerMgr.updateLayerStyles]
+  );
+
   const handleGuardedSetLayerColorLabel = useCallback(
     (id: string, colorLabel: LayerColorLabel) => {
       if (!checkCollabLayerEdit(id)) return;
@@ -3017,7 +3024,7 @@ export function App() {
     duplicateLayer: handleRecordedDuplicateLayer,
     handleMergeDown,
     handleMergeFolder,
-    handleOpenLayerStylesModal: tonalActions.handleOpenLayerStylesModal,
+    handleOpenLayerProperty: tonalActions.handleOpenLayerProperty,
     toggleLayerColor: handleRecordedToggleLayerColor,
     handleConvertLayer: tonalActions.handleConvertLayer,
     deleteLayer: handleRecordedDeleteLayer,
@@ -3358,6 +3365,7 @@ export function App() {
       toggleTone={handleRecordedToggleTone}
       setToneSettings={layerMgr.setToneSettings}
       toggleLayerColor={handleRecordedToggleLayerColor}
+      updateLayerStyles={handleGuardedUpdateLayerStyles}
       setLayerColor={layerMgr.setLayerColor}
       setLayerSubColor={layerMgr.setLayerSubColor}
       setLayerExpressionColor={handleRecordedSetExpressionColor}
@@ -3370,7 +3378,7 @@ export function App() {
       toggleLayerMask={handleGuardedToggleLayerMask}
       toggleMaskLinked={handleGuardedToggleMaskLinked}
       handleOpenAdjustmentModal={tonalActions.handleOpenAdjustmentModal}
-      handleOpenLayerStylesModal={tonalActions.handleOpenLayerStylesModal}
+      handleOpenLayerProperty={tonalActions.handleOpenLayerProperty}
       onEditVectorLayer={shapeFillTools.openLayerForEditing}
       onRasterizeLayer={handleRasterizeLayer}
       onMergeFolder={handleMergeFolder}
@@ -3479,8 +3487,6 @@ export function App() {
         handleFilterPreviewChange={tonalActions.handleFilterPreviewChange}
         handleFilterClose={tonalActions.handleFilterClose}
         handleApplyAdjustment={tonalActions.handleApplyAdjustment}
-        handleApplyLayerStyles={tonalActions.handleApplyLayerStyles}
-        handlePreviewLayerStyles={tonalActions.handlePreviewLayerStyles}
         handleConfirmTone={tonalActions.handleConfirmTone}
         isHostModalOpen={collab.isHostModalOpen}
         setIsHostModalOpen={collab.setIsHostModalOpen}

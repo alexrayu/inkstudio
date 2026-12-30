@@ -219,6 +219,7 @@ const PANEL_KEYWORDS: Record<DockPanelId, string[]> = {
   'color-sliders': ['rgb', 'hsv', 'hsl', 'cmyk', 'sliders'],
   'color-sets': ['swatches', 'palette'],
   'color-history': ['recent colors', 'swatches'],
+  'layer-property': ['effects', 'fx', 'border', 'stroke', 'outline', 'shadow', 'glow', 'tone', 'screentone', 'tint', 'monochrome'],
   layers: ['layer stack', 'opacity', 'blend mode', 'mask'],
   history: ['undo', 'redo', 'timeline', 'steps'],
   'quick-access': ['shortcuts', 'favorites', 'macros'],

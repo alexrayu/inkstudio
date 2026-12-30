@@ -601,7 +601,7 @@ describe('Wave 3 Studio UI Pro Controls', () => {
         toggleMaskLinked: vi.fn(),
         duplicateLayer: vi.fn(),
         handleMergeDown: vi.fn(),
-        handleOpenLayerStylesModal: vi.fn(),
+        handleOpenLayerProperty: vi.fn(),
         toggleLayerColor: vi.fn(),
         handleConvertLayer: vi.fn(),
         deleteLayer: vi.fn(),
