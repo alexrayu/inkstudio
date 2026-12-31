@@ -108,7 +108,20 @@ export function installNativePenActivityBridge(): () => void {
   );
 }
 
-/** The same for `EVENT_PEN_HOVER`. */
+/**
+ * Stops native drags (HTML drag and drop, links, images, selected text) while the pen is in use.
+ * GTK 3 starts them on the window under the mouse; with a pen there is none, and the NULL surface
+ * it sends instead breaks the Wayland connection, which ends the app.
+ */
+export function installPenDragGuard(): () => void {
+  const onDragStart = (e: DragEvent) => {
+    if (isPenNearby()) e.preventDefault();
+  };
+  window.addEventListener('dragstart', onDragStart, { capture: true });
+  return () => window.removeEventListener('dragstart', onDragStart, { capture: true });
+}
+
+/** Subscribes to `EVENT_PEN_HOVER`; returns the unsubscribe function. */
 export function installNativePenHoverBridge(): () => void {
   return listenNative<unknown>(EVENT_PEN_HOVER, notePenHover);
 }

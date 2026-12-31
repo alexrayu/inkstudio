@@ -27,8 +27,13 @@ export const ScrollableTabRow: React.FC<ScrollableTabRowProps> = ({ stripRef, en
     const row = rowRef.current;
     const strip = stripRef.current;
     if (!row || !strip) return;
-    // Compared with the whole row: the arrows themselves take room from the strip
-    setOverflows(strip.scrollWidth > row.clientWidth);
+    // Rounding can add a pixel to tabs that fit. The arrows take room from the strip, so they
+    // go only when the tabs fit beside them: with one limit for both they could come and go
+    // without end.
+    const tabsWidth = strip.scrollWidth - 1;
+    const besideArrows = strip.clientWidth;
+    const wholeRow = row.clientWidth;
+    setOverflows((shown) => tabsWidth > (shown ? besideArrows : wholeRow));
     setAtStart(strip.scrollLeft <= 1);
     setAtEnd(strip.scrollLeft + strip.clientWidth >= strip.scrollWidth - 1);
   }, [stripRef]);

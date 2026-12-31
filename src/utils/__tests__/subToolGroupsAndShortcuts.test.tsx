@@ -1559,6 +1559,38 @@ describe('UI & GlobalShortcutListener Integration for Custom Groups, SubTool Sho
     expect(scrollBy).toHaveBeenLastCalledWith({ left: -150, behavior: 'smooth' });
   });
 
+  it('does not show and hide the arrows without end', () => {
+    const render = (customBrushes: CspBrush[]) =>
+      act(() => {
+        root ??= createRoot(dom.container as unknown as Element);
+        root.render(<SubToolList customBrushes={customBrushes} setCustomBrushes={() => {}} />);
+      });
+    render([]);
+    const arrow = () => dom.container.findByAttr('data-testid', 'tab-row-scroll-left');
+    const strip = dom.container.findByAttr('data-testid', 'subtool-tab-strip')!;
+    const stripWidth = () => (arrow() ? 200 : 240);
+    let tabsWidth = 0;
+    Object.defineProperties(strip, {
+      clientWidth: { get: stripWidth },
+      // WebKit reports a pixel too much at some interface scales
+      scrollWidth: { get: () => Math.max(stripWidth(), tabsWidth) + 1 },
+    });
+    Object.assign(strip.parentNode as object, { clientWidth: 240 });
+
+    for (const [width, hasArrows] of [
+      [95, false],
+      [240, false],
+      [241, true],
+      [230, true],
+      [200, false],
+      [230, false],
+    ] as const) {
+      tabsWidth = width;
+      render(width % 2 ? [customBrush] : []);
+      expect([width, arrow() !== null]).toEqual([width, hasArrows]);
+    }
+  });
+
   it('leaves sideways wheel movement to the browser', () => {
     act(() => {
       root = createRoot(dom.container as unknown as Element);

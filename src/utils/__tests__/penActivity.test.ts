@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  PEN_SIDE_BUTTON_WINDOW_MS,
   TOUCH_NAV_PEN_LIFT_DEBOUNCE_MS,
   clearPenContact,
   getPenActivity,
+  installPenDragGuard,
   isPenBlockingTouchGestures,
   notePenActivity,
   resetPenActivity,
@@ -74,5 +76,28 @@ describe('pen activity shared by palm rejection and touch gestures', () => {
     };
     expect(shouldRejectTouchDrawingStroke({ ...palm, mode: 'smart' })).toBe(true);
     expect(shouldRejectTouchDrawingStroke({ ...palm, mode: 'off' })).toBe(false);
+  });
+
+  it('stops native drags while the pen is in use, and lets the mouse drag', () => {
+    vi.stubGlobal('window', new EventTarget());
+    const isStopped = () => !window.dispatchEvent(new Event('dragstart', { cancelable: true }));
+    const remove = installPenDragGuard();
+    expect(isStopped()).toBe(false);
+
+    // The report of the press may come later than the drag, the one of the hover does not
+    notePenActivity('hover', 'native');
+    expect(isStopped()).toBe(true);
+    notePenActivity('down', 'native');
+    now += PEN_SIDE_BUTTON_WINDOW_MS * 10;
+    expect(isStopped()).toBe(true);
+
+    notePenActivity('up', 'native');
+    now += PEN_SIDE_BUTTON_WINDOW_MS + 1;
+    expect(isStopped()).toBe(false);
+
+    notePenActivity('down', 'native');
+    remove();
+    expect(isStopped()).toBe(false);
+    vi.unstubAllGlobals();
   });
 });

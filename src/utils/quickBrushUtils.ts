@@ -23,7 +23,6 @@ import { isEraserSubTool } from './subToolGroups';
 import { toolStoreActions, useSubToolGroupStore } from '../stores';
 
 export const DND_BRUSH_MIME = 'application/x-inkstudio-brush';
-export const DND_QUICK_BRUSH_REORDER_MIME = 'application/x-inkstudio-quick-brush-reorder';
 
 export type QuickBrushCategory = BrushCategory | 'custom';
 

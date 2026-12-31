@@ -7,6 +7,8 @@ import { ColorHistoryPanel } from '../ColorHistoryPanel';
 import { ColorPanel } from '../ColorPanel';
 import { hexToOklch } from '../../utils/themeEngine';
 import { renderPanelIcon } from '../DockWorkspace';
+import { installReorderEscape } from '../../hooks/usePointerReorder';
+import { isWorkspaceInteractionActive } from '../../utils/workspacePointerGuard';
 import {
   COLOR_HISTORY_STORAGE_KEY,
   COLOR_SETS_STORAGE_KEY,
@@ -313,6 +315,39 @@ function triggerContextMenu(el: MiniEl | null, clientX = 200, clientY = 120) {
   });
 }
 
+/** A pointer drag from one reorderable item to another; `via` runs before the release. */
+function dragItem(from: MiniEl, over: MiniEl, opts: { distance?: number; pointerType?: string; buttons?: number; via?: () => void } = {}) {
+  const send = (type: string, x: number, pointerId = 1) =>
+    window.dispatchEvent(Object.assign(new Event(type), { pointerId, clientX: x, clientY: 0, buttons: opts.buttons ?? 0 }));
+  document.elementFromPoint = () =>
+    ({
+      closest: () => ({
+        parentElement: over.parentNode,
+        dataset: { reorderKey: over.getAttribute('data-reorder-key') ?? undefined },
+      }),
+    }) as unknown as Element;
+  act(() => {
+    getReactProps(from)!.onPointerDown({
+      button: 0,
+      pointerId: 1,
+      pointerType: opts.pointerType ?? 'mouse',
+      buttons: opts.buttons ?? 0,
+      clientX: 0,
+      clientY: 0,
+      currentTarget: { parentElement: from.parentNode },
+    });
+  });
+  act(() => {
+    send('pointermove', 300, 2);
+    send('pointermove', opts.distance ?? 40);
+  });
+  act(() => opts.via?.());
+  act(() => {
+    send('pointerup', 300, 2);
+    send('pointerup', opts.distance ?? 40);
+  });
+}
+
 function triggerChange(el: MiniEl | null, value: string) {
   expect(el).not.toBeNull();
   const props = getReactProps(el!);
@@ -411,6 +446,9 @@ function installMiniDom() {
     },
   };
 }
+
+/** Lets the click guard of a finished drag run out. */
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe('Color Palette Ecosystem Upgrade', () => {
   const prevStorage = (globalThis as unknown as Record<string, unknown>).localStorage;
@@ -1035,5 +1073,171 @@ describe('Color Palette Ecosystem Upgrade', () => {
     expect(importedPngSet).toBeDefined();
     expect(importedPngSet!.swatches.map((s) => s.hex)).toEqual(['#fed7aa', '#bfdbfe']);
     expect(useColorSetsStore.getState().activeSetId).toBe(importedPngSet!.id);
+  });
+
+  it('reorders swatches by dragging them, and leaves the order alone otherwise', async () => {
+    installReorderEscape();
+    act(() => {
+      root = createRoot(dom.container as unknown as Element);
+      root.render(<ColorSetsPanel colorMode="color" containerWidth={224} />);
+    });
+    const swatch = (i: number) => dom.container.findByAttr('data-testid', `color-set-swatch-${i}`)!;
+    const order = () => {
+      const { sets, activeSetId } = useColorSetsStore.getState();
+      return sets.find((s) => s.id === activeSetId)!.swatches.map((s) => s.id);
+    };
+    const [a, b, c, ...rest] = order();
+
+    // No native drag may start here: with a pen on Wayland it ends the app
+    expect(getReactProps(swatch(0))!.draggable).toBeUndefined();
+
+    dragItem(swatch(0), swatch(2), {
+      via: () => {
+        expect(swatch(0).getAttribute('class')).toContain('opacity-45');
+        expect(swatch(2).getAttribute('class')).toContain('ring-inset');
+        // The canvas must not react to the pointer in the meantime
+        expect(isWorkspaceInteractionActive()).toBe(true);
+      },
+    });
+    expect(order()).toEqual([b, c, a, ...rest]);
+    expect(swatch(2).getAttribute('class')).not.toContain('opacity-45');
+    expect(isWorkspaceInteractionActive()).toBe(false);
+    dragItem(swatch(2), swatch(0), { pointerType: 'pen' });
+    expect(order()).toEqual([a, b, c, ...rest]);
+
+    // A slight slide, a release on the same swatch and a drop on another list
+    dragItem(swatch(0), swatch(2), { distance: 4 });
+    dragItem(swatch(0), swatch(0));
+    dragItem(swatch(0), swatch(2), { pointerType: 'touch' });
+    const stranger = new MiniEl('div', dom.doc);
+    stranger.setAttribute('data-reorder-key', c);
+    dragItem(swatch(0), stranger);
+    // Ended before the release
+    const escape = Object.assign(new Event('keydown', { cancelable: true }), { key: 'Escape' });
+    const cancel = Object.assign(new Event('pointercancel'), { pointerId: 1 });
+    for (const event of [escape, cancel, new Event('blur')]) {
+      dragItem(swatch(0), swatch(2), { via: () => void window.dispatchEvent(event) });
+    }
+    expect(escape.defaultPrevented).toBe(true);
+    expect(order()).toEqual([a, b, c, ...rest]);
+    expect(isWorkspaceInteractionActive()).toBe(false);
+
+    // Escape reaches no canvas tool, and the release after it or after a detour is no click
+    const toolKeyDown = vi.fn();
+    window.addEventListener('keydown', toolKeyDown, { capture: true });
+    const click = () => window.dispatchEvent(new Event('click', { cancelable: true }));
+    await settle();
+    dragItem(swatch(0), swatch(0));
+    expect(click()).toBe(true);
+    dragItem(swatch(0), swatch(0), {
+      via: () => {
+        const esc = Object.assign(new Event('keydown', { cancelable: true }), { key: 'Escape' });
+        window.dispatchEvent(esc);
+        expect(isWorkspaceInteractionActive()).toBe(false);
+        const repeated = Object.assign(new Event('keydown'), { key: 'Escape', repeat: true });
+        window.dispatchEvent(repeated);
+      },
+    });
+    expect(toolKeyDown).not.toHaveBeenCalled();
+    window.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape', repeat: false }));
+    expect(toolKeyDown).toHaveBeenCalledTimes(1);
+    expect(click()).toBe(false);
+    await settle();
+    expect(click()).toBe(true);
+    window.removeEventListener('keydown', toolKeyDown, { capture: true });
+
+    // A lost release: the next move without a button ends the drag
+    dragItem(swatch(0), swatch(0), {
+      buttons: 1,
+      via: () => {
+        window.dispatchEvent(
+          Object.assign(new Event('pointermove'), { pointerId: 1, clientX: 40, clientY: 0, buttons: 0 })
+        );
+        expect(isWorkspaceInteractionActive()).toBe(false);
+      },
+    });
+
+    // A lost release without a move: the next press ends the drag, also a cancelled one
+    const nextDown = () =>
+      window.dispatchEvent(Object.assign(new Event('pointerdown'), { pointerId: 1, button: 0 }));
+    await settle();
+    for (const isEscaped of [false, true]) {
+      dragItem(swatch(0), swatch(2), {
+        via: () => {
+          if (isEscaped) {
+            window.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape' }));
+          }
+          nextDown();
+          expect(isWorkspaceInteractionActive()).toBe(false);
+        },
+      });
+      expect(click()).toBe(true);
+    }
+    expect(order()).toEqual([a, b, c, ...rest]);
+
+    // The list scrolled under a resting pointer: what counts is the swatch there now
+    dragItem(swatch(0), swatch(2), {
+      via: () => {
+        document.elementFromPoint = () =>
+          ({
+            closest: () => ({ parentElement: swatch(1).parentNode, dataset: { reorderKey: b } }),
+          }) as unknown as Element;
+        window.dispatchEvent(new Event('scroll'));
+      },
+    });
+    expect(order()).toEqual([b, a, c, ...rest]);
+    await settle();
+  });
+
+  it('scrolls the list while a swatch is held at its edge, and lets only the pen drag there', () => {
+    act(() => {
+      root = createRoot(dom.container as unknown as Element);
+      root.render(<ColorSetsPanel colorMode="color" containerWidth={224} />);
+    });
+    const swatch = dom.container.findByAttr('data-testid', 'color-set-swatch-0')!;
+    const list = Object.assign(swatch.parentNode!, { scrollHeight: 900, scrollTop: 0, scrollLeft: 0 });
+    let onFrame = (_now: number) => {};
+    let now = 1000;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    const nextFrame = (ms: number) => onFrame((now += ms));
+    Object.assign(dom.win, {
+      getComputedStyle: () => ({ overflowX: 'hidden', overflowY: 'auto' }),
+      requestAnimationFrame: (fn: (now: number) => void) => ((onFrame = fn), 1),
+    });
+    const box = { left: 0, right: 224, top: -100, bottom: 10 };
+    list.getBoundingClientRect = () => box as ReturnType<MiniEl['getBoundingClientRect']>;
+    dragItem(swatch, swatch, {
+      via: () => {
+        // Passing along the edge does not scroll, resting there does
+        nextFrame(300);
+        expect(list.scrollTop).toBe(0);
+        nextFrame(60);
+        nextFrame(20);
+        expect(list.scrollTop).toBe(21);
+        box.bottom = 100;
+        nextFrame(20);
+        expect(list.scrollTop).toBe(21);
+      },
+    });
+
+    // Text that is 1px too tall in a list that only scrolls sideways
+    Object.assign(list, { scrollWidth: 900, scrollLeft: 0, scrollTop: 0 });
+    dom.win.getComputedStyle = () => ({ overflowX: 'auto', overflowY: 'hidden' });
+    Object.assign(box, { right: 50, bottom: 10 });
+    dragItem(swatch, swatch, {
+      via: () => {
+        nextFrame(360);
+        expect([list.scrollLeft, list.scrollTop]).toEqual([15, 0]);
+      },
+    });
+    vi.restoreAllMocks();
+
+    const props = getReactProps(swatch)!;
+    props.onPointerEnter({ pointerType: 'touch', currentTarget: swatch });
+    expect(swatch.style.touchAction).not.toBe('none');
+    props.onPointerEnter({ pointerType: 'pen', currentTarget: swatch });
+    expect(swatch.style.touchAction).toBe('none');
+    props.onPointerLeave({ pointerType: 'pen', currentTarget: swatch });
+    expect(swatch.style.touchAction).toBe('');
   });
 });

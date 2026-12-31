@@ -2812,7 +2812,7 @@ pub fn parse_clip_with_skipped(
     let mut seq: usize = 0;
 
     /// Correction layers that Clip Studio lets act on more than the app does: the app draws a
-    /// pass-through folder on its own if it has a mask, an opacity or clipped layers, or is a frame
+    /// pass-through folder on its own if it has a mask, a border, an opacity or clipped layers, or is a frame
     /// inside another frame. First the ones with nothing left to act on, also clipped ones without
     /// a layer to clip to, then the number of those that miss the art below the folder.
     fn limited_corrections(plans: &[LayerPlan<'_>]) -> (HashSet<String>, usize) {
@@ -2854,7 +2854,14 @@ pub fn parse_clip_with_skipped(
             let has_clipped = clipped_run.entry(parent).or_insert(false);
             let has_mask = p.mask_enabled && (p.mask_offscreen.is_some() || p.vector_mask);
             let nested = parent.is_some_and(|id| in_frame.contains(id));
-            if is_clipped[i] || *has_clipped || has_mask || p.opacity < 1.0 || (nested && p.native_frames) {
+            let has_border = p.is_folder && p.styles.is_some();
+            if is_clipped[i]
+                || *has_clipped
+                || has_mask
+                || has_border
+                || p.opacity < 1.0
+                || (nested && p.native_frames)
+            {
                 isolated.insert(i);
             }
             // Only a frame that clips isolates the frames in it, and only through open folders
@@ -9059,6 +9066,22 @@ pub(crate) mod tests {
             let (found, skipped) = layers(&rows, None);
             assert_eq!(skipped, warned, "{rows}");
             assert_eq!(found.iter().any(|(name, ..)| name == "Invert"), kept, "{rows}");
+        }
+        // A folder with a border is drawn on its own too
+        let mut effect = 10u32.to_be_bytes().to_vec();
+        effect.extend("EffectEdge".encode_utf16().flat_map(u16::to_be_bytes));
+        effect.extend([&1u32.to_be_bytes()[..], &4f64.to_be_bytes(), &[0; 12]].concat());
+        let effect: String = effect.iter().map(|b| format!("{b:02x}")).collect();
+        for (first, kept) in [(6, false), (5, true)] {
+            for (attached, warned) in [(1, 1), (0, 0)] {
+                let rows = with_art_below(in_folder(1, 0, 256, 30, first))
+                    + &format!("; ALTER TABLE Layer ADD COLUMN LayerEffectAttached INTEGER;
+                        ALTER TABLE Layer ADD COLUMN LayerEffectInfo BLOB;
+                        UPDATE Layer SET LayerEffectAttached = {attached}, LayerEffectInfo = x'{effect}' WHERE MainId = 4");
+                let (found, skipped) = layers(&rows, None);
+                assert_eq!(skipped, warned, "{rows}");
+                assert_eq!(found.iter().any(|(name, ..)| name == "Invert"), kept || attached == 0, "{rows}");
+            }
         }
         // A mask that hides nothing leaves the folder open
         let sql = clip_sql(&open_mask);

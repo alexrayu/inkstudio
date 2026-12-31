@@ -298,6 +298,39 @@ function invokeReactProp(el: MiniEl | null, propName: string, eventArg?: unknown
   );
 }
 
+/** A pointer drag from one reorderable item to another; `via` runs before the release. */
+function dragItem(from: MiniEl, over: MiniEl, opts: { target?: unknown; pointerType?: string; via?: () => void } = {}) {
+  const send = (type: string, x: number, pointerId = 1) =>
+    window.dispatchEvent(Object.assign(new Event(type), { pointerId, clientX: x, clientY: 0 }));
+  document.elementFromPoint = () =>
+    ({
+      closest: () => ({
+        parentElement: over.parentNode,
+        dataset: { reorderKey: over.getAttribute('data-reorder-key') ?? undefined },
+      }),
+    }) as unknown as Element;
+  act(() => {
+    invokeReactProp(from, 'onPointerDown', {
+      button: 0,
+      pointerId: 1,
+      pointerType: opts.pointerType ?? 'mouse',
+      clientX: 0,
+      clientY: 0,
+      currentTarget: { parentElement: from.parentNode },
+      target: opts.target,
+    });
+  });
+  act(() => {
+    send('pointermove', 300, 2);
+    send('pointermove', 40);
+  });
+  act(() => opts.via?.());
+  act(() => {
+    send('pointerup', 300, 2);
+    send('pointerup', 40);
+  });
+}
+
 describe('Quick-Access Brush Panel State, Persistence, Shortcuts & UI', () => {
   const prevStorage = (globalThis as unknown as Record<string, unknown>).localStorage;
 
@@ -608,6 +641,44 @@ describe('Quick-Access Brush Panel State, Persistence, Shortcuts & UI', () => {
       });
       expect(useWorkspaceStore.getState().quickBrushPanel.visible).toBe(false);
       expect(dom.container.findByAttr('data-testid', 'quick-brush-panel')).toBeNull();
+    });
+
+    it('reorders tiles by dragging them, but not while the panel is locked', async () => {
+      act(() => {
+        workspaceStoreActions.setQuickBrushPanelVisible(true);
+        for (const id of ['g-pen', 'real-g-pen', 'calligraphy']) workspaceStoreActions.addQuickBrush(id);
+        root = createRoot(dom.container as unknown as Element);
+        root.render(<QuickBrushPanel customBrushes={[]} />);
+      });
+      const tile = (id: string) => dom.container.findByAttr('data-testid', `quick-brush-tile-${id}`)!;
+      const order = () => useWorkspaceStore.getState().quickBrushPanel.brushIds;
+
+      dragItem(tile('g-pen'), tile('calligraphy'), {
+        via: () => {
+          expect(tile('g-pen').getAttribute('class')).toContain('opacity-45');
+          expect(tile('calligraphy').getAttribute('class')).toContain('ring-ui-accent');
+        },
+      });
+      expect(order()).toEqual(['real-g-pen', 'calligraphy', 'g-pen']);
+
+      // A press on the remove button that slides off it neither drags nor clicks the tile
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const click = () => window.dispatchEvent(new Event('click', { cancelable: true }));
+      const release = (isOnButton: boolean) => {
+        const button = { contains: () => isOnButton };
+        dragItem(tile('g-pen'), tile('real-g-pen'), { target: { closest: () => button } });
+        return click();
+      };
+      expect(release(true)).toBe(true);
+      expect(release(false)).toBe(false);
+      expect(order()).toEqual(['real-g-pen', 'calligraphy', 'g-pen']);
+
+      act(() => workspaceStoreActions.updateQuickBrushPanelSettings({ locked: true }));
+      const props = Object.entries(tile('g-pen')).find(([k]) => k.startsWith('__reactProps'))![1];
+      expect(props).not.toHaveProperty('onPointerDown');
+      expect(props).not.toHaveProperty('draggable');
+      // Lets the click guard of the drag run out
+      await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
     it('adds and removes builtin and custom brushes from SubToolList directly into QuickBrushPanel', () => {

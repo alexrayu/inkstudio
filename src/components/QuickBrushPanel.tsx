@@ -15,7 +15,7 @@ import {
   Unlock,
   X,
 } from '../icons';
-import { BrushPresetId, CspBrush, isBrushLikeTool } from '../types/editor';
+import { CspBrush, isBrushLikeTool } from '../types/editor';
 import { QuickBrushTileSize } from '../types/workspace';
 import { migrateLegacyPresetId } from '../utils/brushPresetManager';
 import { subscribeDeletedBuiltinBrushesChanged } from '../utils/brushStorage';
@@ -30,7 +30,6 @@ import {
 import { resolveAppearanceTokens } from '../utils/themeEngine';
 import {
   DND_BRUSH_MIME,
-  DND_QUICK_BRUSH_REORDER_MIME,
   ResolvedQuickBrush,
   activateQuickBrush,
   clampQuickBrushPosition,
@@ -43,6 +42,7 @@ import { notifyOccludersDirty } from './focus/focusHudUtils';
 import { acquireWorkspaceInteractionLock } from '../utils/workspacePointerGuard';
 import { isNativeCanvasActive, subscribeNativeCanvasActive } from '../utils/nativeEngineBridge';
 import { isImeComposing, useI18n } from '../i18n';
+import { usePointerReorder } from '../hooks/usePointerReorder';
 
 export interface QuickBrushPanelProps {
   customBrushes: CspBrush[];
@@ -224,8 +224,7 @@ export const QuickBrushPanel: React.FC<QuickBrushPanelProps> = React.memo(({ cus
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<'settings' | 'brushes'>('settings');
   const [isDropTargetOver, setIsDropTargetOver] = useState(false);
-  const [draggedTileId, setDraggedTileId] = useState<BrushPresetId | null>(null);
-  const [dragOverTileId, setDragOverTileId] = useState<BrushPresetId | null>(null);
+  const reorder = usePointerReorder(workspaceStoreActions.reorderQuickBrush);
   const [tileContextMenu, setTileContextMenu] = useState<{
     brush: ResolvedQuickBrush;
     index: number;
@@ -448,7 +447,6 @@ export const QuickBrushPanel: React.FC<QuickBrushPanelProps> = React.memo(({ cus
       e.preventDefault();
       e.stopPropagation();
       setIsDropTargetOver(false);
-      setDragOverTileId(null);
       if (config.locked) return;
 
       const incomingBrushId = e.dataTransfer.getData(DND_BRUSH_MIME);
@@ -462,7 +460,6 @@ export const QuickBrushPanel: React.FC<QuickBrushPanelProps> = React.memo(({ cus
           uiStoreActions.showToast(t('"{name}" is already in Quick Brushes', { name: brushLabel }));
         }
       }
-      setDraggedTileId(null);
     },
     [config.locked, customBrushes, t, td]
   );
@@ -615,21 +612,15 @@ export const QuickBrushPanel: React.FC<QuickBrushPanelProps> = React.memo(({ cus
       onWheel={(e) => e.stopPropagation()}
       onDragOver={(e) => {
         if (config.locked) return;
-        if (
-          e.dataTransfer.types.includes(DND_BRUSH_MIME) ||
-          e.dataTransfer.types.includes(DND_QUICK_BRUSH_REORDER_MIME)
-        ) {
+        if (e.dataTransfer.types.includes(DND_BRUSH_MIME)) {
           e.preventDefault();
-          e.dataTransfer.dropEffect = e.dataTransfer.types.includes(DND_BRUSH_MIME) ? 'copy' : 'move';
-          if (e.dataTransfer.types.includes(DND_BRUSH_MIME)) {
-            setIsDropTargetOver(true);
-          }
+          e.dataTransfer.dropEffect = 'copy';
+          setIsDropTargetOver(true);
         }
       }}
       onDragLeave={(e) => {
         if (!panelRef.current?.contains(e.relatedTarget as Node)) {
           setIsDropTargetOver(false);
-          setDragOverTileId(null);
         }
       }}
       onDrop={handleDropOnPanel}
@@ -722,8 +713,8 @@ export const QuickBrushPanel: React.FC<QuickBrushPanelProps> = React.memo(({ cus
               const accent = config.showCategoryColors
                 ? getCategoryAccentStyle(brush.category)
                 : { barColor: null, cardTint: null, label: '' };
-              const isBeingDragged = draggedTileId === brush.id;
-              const isDragTarget = dragOverTileId === brush.id && draggedTileId !== brush.id;
+              const isBeingDragged = reorder.draggedKey === brush.id;
+              const isDragTarget = reorder.targetKey === brush.id;
 
               const cardBg = isSelected
                 ? 'var(--ui-bg-control-active)'
@@ -736,38 +727,7 @@ export const QuickBrushPanel: React.FC<QuickBrushPanelProps> = React.memo(({ cus
                   key={brush.id}
                   data-testid={`quick-brush-tile-${brush.id}`}
                   data-selected={String(isSelected)}
-                  draggable={!config.locked}
-                  onDragStart={(e) => {
-                    if (config.locked) return;
-                    e.stopPropagation();
-                    e.dataTransfer.setData(DND_QUICK_BRUSH_REORDER_MIME, brush.id);
-                    e.dataTransfer.effectAllowed = 'move';
-                    setDraggedTileId(brush.id);
-                  }}
-                  onDragOver={(e) => {
-                    if (config.locked) return;
-                    if (e.dataTransfer.types.includes(DND_QUICK_BRUSH_REORDER_MIME)) {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      e.dataTransfer.dropEffect = 'move';
-                      setDragOverTileId(brush.id);
-                    }
-                  }}
-                  onDrop={(e) => {
-                    if (config.locked) return;
-                    const reorderedId = e.dataTransfer.getData(DND_QUICK_BRUSH_REORDER_MIME);
-                    if (reorderedId) {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      workspaceStoreActions.reorderQuickBrush(reorderedId, brush.id);
-                      setDraggedTileId(null);
-                      setDragOverTileId(null);
-                    }
-                  }}
-                  onDragEnd={() => {
-                    setDraggedTileId(null);
-                    setDragOverTileId(null);
-                  }}
+                  {...(config.locked ? {} : reorder.itemProps(brush.id))}
                   onContextMenu={(e) => {
                     e.preventDefault();
                     e.stopPropagation();

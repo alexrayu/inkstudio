@@ -2,7 +2,7 @@
  * Desktop window integration; renders nothing on Windows and the web.
  * On Windows: the hover of a WinTab pen, for its side buttons (see `penActivity`).
  * On Linux (WebKitGTK):
- * - The pen position for palm rejection (see `penActivity`).
+ * - The pen position for palm rejection, and no native drags with the pen (see `penActivity`).
  * - Pointer events for touches on the canvas (see `webkitTouchPointers`).
  * - Eight invisible resize zones along the edges and corners of the frameless window
  *   (`decorations: false`), shown while the window is neither maximized nor fullscreen.
@@ -25,6 +25,7 @@ import { installNativeCanvasPointerDownBridge } from '../utils/nativeCanvasPoint
 import {
   installNativePenActivityBridge,
   installNativePenHoverBridge,
+  installPenDragGuard,
 } from '../utils/penActivity';
 import { isTauriEnvironment } from '../utils/tauriEnv';
 import { installWebKitTouchPointers } from '../utils/webkitTouchPointers';
@@ -168,9 +169,11 @@ export const LinuxWindowIntegration: React.FC = () => {
   useEffect(() => {
     if (linux) {
       const removePenBridge = installNativePenActivityBridge();
+      const removePenDragGuard = installPenDragGuard();
       const removeTouchPointers = installWebKitTouchPointers();
       return () => {
         removePenBridge();
+        removePenDragGuard();
         removeTouchPointers();
       };
     }

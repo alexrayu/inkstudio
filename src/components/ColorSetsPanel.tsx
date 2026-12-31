@@ -39,6 +39,7 @@ import {
   readTauriFileBytes,
 } from '../utils/fileDropImport';
 import { isImeComposing, useI18n } from '../i18n';
+import { usePointerReorder } from '../hooks/usePointerReorder';
 import { getEffectivePhysicalDpr } from '../utils/interfaceScale';
 
 export interface ColorSetsPanelProps {
@@ -98,8 +99,11 @@ export const ColorSetsPanel: React.FC<ColorSetsPanelProps> = React.memo(
     const swatchMenuRef = useRef<HTMLDivElement | null>(null);
 
     // Drag-to-reorder state
-    const [dragIndex, setDragIndex] = useState<number | null>(null);
-    const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
+    const reorder = usePointerReorder((from, to) => {
+      if (!activeSet) return;
+      const indexOf = (id: string) => activeSet.swatches.findIndex((s) => s.id === id);
+      colorSetsStoreActions.reorderSwatch(activeSet.id, indexOf(from), indexOf(to));
+    });
 
     // External file drop state
     const panelRef = useRef<HTMLDivElement | null>(null);
@@ -691,7 +695,7 @@ export const ColorSetsPanel: React.FC<ColorSetsPanelProps> = React.memo(
             >
               {activeSet.swatches.map((swatch, idx) => {
                 const isActive = swatch.hex.toLowerCase() === normalizedPrimary;
-                const isDragTarget = dragOverIndex === idx && dragIndex !== null && dragIndex !== idx;
+                const isDragTarget = reorder.targetKey === swatch.id;
                 const swatchDisplayName = swatch.name ? td(swatch.name) : '';
                 const label = swatchDisplayName
                   ? `${swatchDisplayName} (${swatch.hex.toUpperCase()})`
@@ -701,7 +705,7 @@ export const ColorSetsPanel: React.FC<ColorSetsPanelProps> = React.memo(
                   <button
                     key={swatch.id}
                     type="button"
-                    draggable
+                    {...reorder.itemProps(swatch.id)}
                     data-testid={`color-set-swatch-${idx}`}
                     data-hex={swatch.hex}
                     data-active={isActive ? 'true' : undefined}
@@ -714,42 +718,13 @@ export const ColorSetsPanel: React.FC<ColorSetsPanelProps> = React.memo(
                     onClick={(e) => handleSwatchClick(e, swatch)}
                     onAuxClick={(e) => handleSwatchAuxClick(e, swatch)}
                     onContextMenu={(e) => handleSwatchContextMenu(e, swatch)}
-                    onDragStart={(e) => {
-                      setDragIndex(idx);
-                      e.dataTransfer.effectAllowed = 'move';
-                      e.dataTransfer.setData('text/plain', String(idx));
-                    }}
-                    onDragOver={(e) => {
-                      e.preventDefault();
-                      e.dataTransfer.dropEffect = 'move';
-                      if (dragOverIndex !== idx) setDragOverIndex(idx);
-                    }}
-                    onDragLeave={() => {
-                      if (dragOverIndex === idx) setDragOverIndex(null);
-                    }}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      const from =
-                        dragIndex !== null
-                          ? dragIndex
-                          : Number.parseInt(e.dataTransfer.getData('text/plain'), 10);
-                      if (Number.isFinite(from) && from !== idx) {
-                        colorSetsStoreActions.reorderSwatch(activeSet.id, from, idx);
-                      }
-                      setDragIndex(null);
-                      setDragOverIndex(null);
-                    }}
-                    onDragEnd={() => {
-                      setDragIndex(null);
-                      setDragOverIndex(null);
-                    }}
                     style={{
                       backgroundColor: swatch.hex,
                       boxShadow: isActive ? ACTIVE_SWATCH_SHADOW : undefined,
                     }}
                     className={`relative w-full ${swatchHeightClass} border-r border-b border-ui-subtle cursor-pointer transition-opacity focus:outline-none focus-visible:z-20 focus-visible:ring-1 focus-visible:ring-ui-focus ${
                       isActive ? 'z-10' : 'hover:z-10'
-                    } ${dragIndex === idx ? 'opacity-45' : ''} ${
+                    } ${reorder.draggedKey === swatch.id ? 'opacity-45' : ''} ${
                       isDragTarget ? 'ring-1 ring-inset ring-ui-accent z-20' : ''
                     }`}
                   />
