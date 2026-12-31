@@ -1,6 +1,8 @@
 /** Rows of the camera, layers and sounds that show without resizing; more of them scroll */
 const DEFAULT_ROWS = 6;
 const CEL_TRACK_HEIGHT = 42;
+/** What the cel track gets on top when its cels show their drawings, px */
+export const CEL_PICTURE_HEIGHT = 30;
 const MAX_CEL_TRACK_GROWTH = 120;
 /** Header, bar below the tracks and paddings, px */
 const CHROME_HEIGHT = 80;
@@ -23,6 +25,8 @@ export function getTimelineLayout(options: {
   fixedHeight: number;
   /** `null` when it isn't known */
   workspaceHeight: number | null;
+  /** Whether the cels show their drawings */
+  hasPictures?: boolean;
 }): { visibleRows: number; celTrackHeight: number } {
   const { rowCount, rowHeight, fixedHeight, workspaceHeight } = options;
   const height = clampTimelineHeight(options.height, rowCount, rowHeight);
@@ -39,6 +43,10 @@ export function getTimelineLayout(options: {
   const isAllShown = wantedRows === rowCount;
   return {
     visibleRows,
-    celTrackHeight: CEL_TRACK_HEIGHT + Math.round(isAllShown ? Math.min(growth, free) : 0),
+    celTrackHeight:
+      CEL_TRACK_HEIGHT +
+      Math.round(
+        Math.min((options.hasPictures ? CEL_PICTURE_HEIGHT : 0) + (isAllShown ? growth : 0), free)
+      ),
   };
 }

@@ -14,6 +14,7 @@ const MAX_TIMELAPSE_EXPORT_FRAMES: usize = 100_000;
 const MAX_TIMELAPSE_BATCH_FRAMES: usize = 2048;
 const MAX_TIMELAPSE_BATCH_BYTES: usize = 64 * 1024 * 1024; // 64 MB ceiling per batch IPC
 const MAX_WATERMARK_PNG_BYTES: usize = 8 * 1024 * 1024; // 8 MB ceiling for watermark overlay PNG
+const MAX_FINAL_ART_PNG_BYTES: usize = 64 * 1024 * 1024; // 64 MB ceiling for the finished artwork PNG
 const MIN_BATCH_RECORD_BYTES: usize = 4 + 1 + 4; // frame_index(u32) + ext_code(u8) + data_len(u32)
 
 static TMP_META_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -110,6 +111,18 @@ pub struct FfmpegExportParams<'a> {
     pub watermark_png: Option<&'a [u8]>,
     pub watermark_x: i32,
     pub watermark_y: i32,
+    pub final_art: Option<FinalArtOverlay<'a>>,
+}
+
+/// Finished artwork (PNG at the output size) held at the start and / or end of the video.
+/// Lengths are in output frames; a zero hold means that edge is not shown.
+#[derive(Debug, Clone)]
+pub struct FinalArtOverlay<'a> {
+    pub png: &'a [u8],
+    pub intro_hold: u32,
+    pub intro_fade: u32,
+    pub outro_fade: u32,
+    pub outro_hold: u32,
 }
 
 fn ext_to_code(ext: &str) -> Result<u8, String> {
@@ -447,6 +460,70 @@ pub fn build_ffmpeg_filtergraph(
         );
         (false, vf)
     }
+}
+
+/// Same as `build_ffmpeg_filtergraph`, with the finished artwork (input 1, looped) cross-fading over
+/// the recording at the edges. The watermark (input 2) stays on top. Always a `-filter_complex` graph.
+#[allow(clippy::too_many_arguments)]
+pub fn build_ffmpeg_final_art_filtergraph(
+    width: u32,
+    height: u32,
+    bg_color: &str,
+    bg_blur: bool,
+    has_watermark: bool,
+    watermark_x: i32,
+    watermark_y: i32,
+    art: &FinalArtOverlay<'_>,
+    fps: u32,
+    total_frames: usize,
+) -> String {
+    let (complex, base) =
+        build_ffmpeg_filtergraph(width, height, bg_color, bg_blur, false, 0, 0);
+    let base = if complex {
+        base.trim_end_matches("[out]").to_string()
+    } else {
+        format!("[0:v]{base}")
+    };
+    let secs = |frames: u32| frames as f64 / fps.max(1) as f64;
+    let outro_start =
+        secs((total_frames as u32).saturating_sub(art.outro_fade.saturating_add(art.outro_hold)));
+
+    let mut fades = Vec::new();
+    if art.intro_hold > 0 {
+        fades.push(format!(
+            "fade=t=out:st={:.6}:d={:.6}:alpha=1",
+            secs(art.intro_hold),
+            secs(art.intro_fade.max(1))
+        ));
+    }
+    if art.outro_hold > 0 {
+        fades.push(format!(
+            "fade=t=in:st={:.6}:d={:.6}:alpha=1",
+            outro_start,
+            secs(art.outro_fade.max(1))
+        ));
+    }
+
+    let mut graph = format!("{base},fps={fps}[v0];[1:v]format=yuva420p,split={}", fades.len());
+    for i in 0..fades.len() {
+        graph.push_str(&format!("[a{i}]"));
+    }
+    for (i, fade) in fades.iter().enumerate() {
+        // The looped artwork never ends by itself, so the recording decides the length (shortest=1).
+        graph.push_str(&format!(
+            ";[a{i}]{fade}[f{i}];[v{i}][f{i}]overlay=0:0:shortest=1[v{}]",
+            i + 1
+        ));
+    }
+    let last = fades.len();
+    if has_watermark {
+        let wx = watermark_x.clamp(0, width as i32);
+        let wy = watermark_y.clamp(0, height as i32);
+        graph.push_str(&format!(";[v{last}][2:v]overlay={wx}:{wy}:format=auto[out]"));
+    } else {
+        graph.push_str(&format!(";[v{last}]null[out]"));
+    }
+    graph
 }
 
 /// Persistent root directory for external time-lapse storage (survives app restarts & OS temp cleanup).
@@ -948,15 +1025,18 @@ async fn export_ffmpeg_to_temp_file(
     let list_path = dir.join(format!("concat_list_{}.txt", seq));
     let out_path = dir.join(format!("timelapse_out_{}.mp4", seq));
     let wm_path = dir.join(format!("watermark_{}.png", seq));
+    let art_path = dir.join(format!("final_art_{}.png", seq));
 
     let mut manifest = String::new();
     let frame_dur = 1.0 / (safe_fps as f64);
     let mut last_escaped: Option<String> = None;
+    let mut written_frames = 0usize;
     for idx in &params.frame_indices {
         if let Some(fpath) = resolve_frame_path(&dir, *idx, safe_ext) {
             let escaped = escape_ffmpeg_concat_path(&fpath);
             manifest.push_str(&format!("file '{}'\nduration {:.6}\n", escaped, frame_dur));
             last_escaped = Some(escaped);
+            written_frames += 1;
         }
     }
     // FFmpeg concat demuxer requires repeating the final file directive so the last frame keeps its duration.
@@ -984,15 +1064,42 @@ async fn export_ffmpeg_to_temp_file(
         false
     };
 
-    let (use_complex, filter_expr) = build_ffmpeg_filtergraph(
-        safe_w,
-        safe_h,
-        params.bg_color,
-        params.bg_blur,
-        has_watermark,
-        params.watermark_x,
-        params.watermark_y,
-    );
+    let final_art = params.final_art.as_ref().filter(|art| {
+        !art.png.is_empty()
+            && art.png.len() <= MAX_FINAL_ART_PNG_BYTES
+            && (art.intro_hold > 0 || art.outro_hold > 0)
+    });
+    if let Some(art) = final_art {
+        tokio::fs::write(&art_path, art.png)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+
+    let (use_complex, filter_expr) = if let Some(art) = final_art {
+        let graph = build_ffmpeg_final_art_filtergraph(
+            safe_w,
+            safe_h,
+            params.bg_color,
+            params.bg_blur,
+            has_watermark,
+            params.watermark_x,
+            params.watermark_y,
+            art,
+            safe_fps,
+            written_frames,
+        );
+        (true, graph)
+    } else {
+        build_ffmpeg_filtergraph(
+            safe_w,
+            safe_h,
+            params.bg_color,
+            params.bg_blur,
+            has_watermark,
+            params.watermark_x,
+            params.watermark_y,
+        )
+    };
     // Windows keeps libx264 as always; elsewhere the first encoder this ffmpeg build has.
     #[cfg(windows)]
     let encoder = VideoEncoder::Libx264;
@@ -1001,6 +1108,7 @@ async fn export_ffmpeg_to_temp_file(
         Ok(enc) => enc,
         Err(e) => {
             let _ = tokio::fs::remove_file(&list_path).await;
+            let _ = tokio::fs::remove_file(&art_path).await;
             if has_watermark {
                 let _ = tokio::fs::remove_file(&wm_path).await;
             }
@@ -1019,6 +1127,16 @@ async fn export_ffmpeg_to_temp_file(
         "-i",
         list_path.to_string_lossy().as_ref(),
     ]);
+    if final_art.is_some() {
+        cmd.args([
+            "-loop",
+            "1",
+            "-framerate",
+            &safe_fps.to_string(),
+            "-i",
+            art_path.to_string_lossy().as_ref(),
+        ]);
+    }
     if has_watermark {
         cmd.args(["-i", wm_path.to_string_lossy().as_ref()]);
     }
@@ -1045,6 +1163,7 @@ async fn export_ffmpeg_to_temp_file(
         .map_err(|e| format!("Failed to launch ffmpeg: {}", e))?;
 
     let _ = tokio::fs::remove_file(&list_path).await;
+    let _ = tokio::fs::remove_file(&art_path).await;
     if has_watermark {
         let _ = tokio::fs::remove_file(&wm_path).await;
     }
@@ -1443,6 +1562,35 @@ mod tests {
         assert!(complex3);
         assert!(expr3.contains("boxblur=20:2"));
         assert!(expr3.contains("overlay=24:32:format=auto[out]"));
+    }
+
+    #[test]
+    fn test_final_art_filtergraph_edges_and_watermark_input() {
+        let mut art = FinalArtOverlay {
+            png: &[1],
+            intro_hold: 30,
+            intro_fade: 12,
+            outro_fade: 12,
+            outro_hold: 30,
+        };
+        let both = build_ffmpeg_final_art_filtergraph(
+            1920, 1080, "#141414", false, true, 24, 32, &art, 30, 450,
+        );
+        assert!(both.starts_with("[0:v]scale=1920:1080"));
+        assert!(both.contains("fps=30[v0];[1:v]format=yuva420p,split=2[a0][a1];"));
+        assert!(both.contains("fade=t=out:st=1.000000:d=0.400000:alpha=1"));
+        assert!(both.contains("fade=t=in:st=13.600000:d=0.400000:alpha=1"));
+        assert!(both.ends_with("[v2][2:v]overlay=24:32:format=auto[out]"));
+
+        art.intro_hold = 0;
+        art.intro_fade = 0;
+        let end_only = build_ffmpeg_final_art_filtergraph(
+            1080, 1920, "#000000", true, false, 0, 0, &art, 30, 450,
+        );
+        assert!(!end_only.contains("t=out"));
+        assert!(end_only.contains("setsar=1,fps=30[v0]"));
+        assert!(end_only.ends_with("[v1]null[out]"));
+        assert_eq!(end_only.matches("[out]").count(), 1);
     }
 
     #[test]

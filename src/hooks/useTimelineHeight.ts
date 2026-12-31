@@ -17,7 +17,8 @@ function readHeight(): number {
 export function useTimelineHeight(
   rootRef: RefObject<HTMLDivElement | null>,
   rowCount: number,
-  fixedHeight: number
+  fixedHeight: number,
+  hasPictures: boolean
 ) {
   const [height, setHeight] = useState(readHeight);
   const [workspaceHeight, setWorkspaceHeight] = useState<number | null>(null);
@@ -49,7 +50,14 @@ export function useTimelineHeight(
   };
 
   return {
-    ...getTimelineLayout({ height, rowCount, rowHeight: AUDIO_ROW_HEIGHT, fixedHeight, workspaceHeight }),
+    ...getTimelineLayout({
+      height,
+      rowCount,
+      rowHeight: AUDIO_ROW_HEIGHT,
+      fixedHeight,
+      workspaceHeight,
+      hasPictures,
+    }),
     resizeHandleProps: {
       onPointerDown: (e: PointerEvent) => {
         if (e.button !== 0) return;

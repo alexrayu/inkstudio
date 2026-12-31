@@ -41,6 +41,11 @@ import {
   loadSavedWatermarkConfig,
   saveWatermarkConfig,
 } from '../utils/timelapseWatermark';
+import {
+  loadSavedFinalArtMode,
+  saveFinalArtMode,
+  TimelapseFinalArtMode,
+} from '../utils/timelapseFinalArt';
 import { getRememberedSaveDir, rememberSaveDir, saveFileWithDialog } from '../utils/fileSaveDialog';
 import { sanitizeDocumentStem } from '../utils/saveManager/fileNameUtils';
 import { documentStoreActions, useUiStore } from '../stores';
@@ -127,6 +132,13 @@ const ASPECT_RATIO_OPTIONS: Array<{ value: TimelapseAspectRatio; label: string }
   { value: '4:5', label: '4:5' },
 ];
 
+const FINAL_ART_OPTIONS: Array<{ value: TimelapseFinalArtMode; label: string }> = [
+  { value: 'off', label: 'Off' },
+  { value: 'start', label: 'Start' },
+  { value: 'end', label: 'End' },
+  { value: 'both', label: 'Both' },
+];
+
 const SPEED_CYCLE: TimelapsePlaybackSpeed[] = [0.5, 1, 2];
 
 export const TimelapseExportModal: React.FC<TimelapseExportModalProps> = ({
@@ -163,6 +175,7 @@ export const TimelapseExportModal: React.FC<TimelapseExportModalProps> = ({
   const [resolution, setResolution] = useState<TimelapseResolution>('1080p');
   const [backgroundMode, setBackgroundMode] = useState<TimelapseBackgroundMode>('white');
   const [customBgColor, setCustomBgColor] = useState<string>('#202024');
+  const [finalArt, setFinalArt] = useState<TimelapseFinalArtMode>(loadSavedFinalArtMode);
   const [preferFfmpeg, setPreferFfmpeg] = useState(false);
   const [ffmpegAvailable, setFfmpegAvailable] = useState(false);
 
@@ -206,6 +219,7 @@ export const TimelapseExportModal: React.FC<TimelapseExportModalProps> = ({
     backgroundMode,
     backgroundColor: effectiveBgColor,
     watermark,
+    finalArt,
     playbackSpeed,
     loop,
     isFullscreen,
@@ -418,6 +432,7 @@ export const TimelapseExportModal: React.FC<TimelapseExportModalProps> = ({
           backgroundMode,
           backgroundColor: effectiveBgColor,
           watermark,
+          finalArt,
           preferFfmpeg,
           saveDialog: {
             suggestedName: suggestedMp4Name,
@@ -1073,6 +1088,34 @@ export const TimelapseExportModal: React.FC<TimelapseExportModalProps> = ({
                             }`}
                           >
                             {ar.value === 'original' ? t(ar.label) : ar.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Finished Artwork Intro / Outro */}
+                    <div className="space-y-1">
+                      <label className="text-[10px] uppercase tracking-wider text-ui-muted block">
+                        {t('Show Finished Artwork')}
+                      </label>
+                      <div className="grid grid-cols-4 gap-1 bg-ui-input border border-ui-subtle p-0.5 rounded-ui-sm">
+                        {FINAL_ART_OPTIONS.map((opt) => (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            disabled={isExporting}
+                            aria-pressed={finalArt === opt.value}
+                            onClick={() => {
+                              setFinalArt(opt.value);
+                              saveFinalArtMode(opt.value);
+                            }}
+                            className={`py-1 rounded-ui-xs text-[10px] cursor-pointer transition-colors ${
+                              finalArt === opt.value
+                                ? 'bg-ui-control-active text-ui-primary font-semibold'
+                                : 'text-ui-muted hover:text-ui-primary'
+                            }`}
+                          >
+                            {tc('finishedArtwork', opt.label)}
                           </button>
                         ))}
                       </div>

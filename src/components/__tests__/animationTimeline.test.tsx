@@ -1375,6 +1375,37 @@ describe('AnimationTimeline UI — Cel Rearrangement & Individual Frame Counts',
     expect(parseInt(height())).toBe(before);
   });
 
+  it('shows the drawings on the cels unless they are turned off', async () => {
+    const before = useUiStore.getState().appSettings;
+    const drawn = layers.map((l) =>
+      l.id === 'pose-1' ? { ...l, thumbnailUrl: 'data:image/png;base64,AA' } : l
+    );
+    let initial = setCelSpanDuration(
+      setFrameCel(createDefaultAnimationTimeline(), 0, 'pose-1'),
+      0,
+      3
+    );
+    initial = setFrameCel(initial, 3, 'pose-2');
+    const { Harness } = createHarness(initial, undefined, { layers: drawn });
+    await mount(<Harness />);
+    const find = (id: string) => dom.container.findByTestId(id);
+    try {
+      expect(find('animation-cel-picture-0')).not.toBeNull();
+      expect(find('animation-cel-picture-3')).toBeNull();
+      act(() => {
+        invokeReactProp(find('animation-cel-actions-btn'), 'onClick');
+      });
+      act(() => {
+        invokeReactProp(find('animation-show-cel-pictures'), 'onChange', {
+          target: { checked: false },
+        });
+      });
+      expect(find('animation-cel-picture-0')).toBeNull();
+    } finally {
+      act(() => uiStoreActions.updateAppSettings(before));
+    }
+  });
+
   it('collects the cels when the user wants them in a folder', async () => {
     const before = useUiStore.getState().appSettings;
     const onCollectCels = vi.fn();

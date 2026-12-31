@@ -289,6 +289,31 @@ fn raw_body<'a>(request: &'a tauri::ipc::Request<'_>) -> Result<&'a [u8], String
     }
 }
 
+/// Splits the finished-artwork PNG off the end of a time-lapse export body.
+fn split_final_art<'a>(
+    request: &tauri::ipc::Request<'_>,
+    body: &'a [u8],
+) -> Result<(&'a [u8], Option<timelapse::FinalArtOverlay<'a>>), String> {
+    let art_len: usize = header_opt_parse(request, "x-art-bytes").unwrap_or(0);
+    if art_len == 0 {
+        return Ok((body, None));
+    }
+    let rest_len = body
+        .len()
+        .checked_sub(art_len)
+        .ok_or_else(|| "Invalid finished artwork byte length header".to_string())?;
+    let (rest, png) = body.split_at(rest_len);
+    let frames = |name: &str| header_opt_parse::<u32>(request, name).unwrap_or(0);
+    let art = timelapse::FinalArtOverlay {
+        png,
+        intro_hold: frames("x-art-intro-hold"),
+        intro_fade: frames("x-art-intro-fade"),
+        outro_fade: frames("x-art-outro-fade"),
+        outro_hold: frames("x-art-outro-hold"),
+    };
+    Ok((rest, Some(art)))
+}
+
 fn has_allowed_extension(p: &Path, allowed: &[&str]) -> bool {
     p.extension()
         .and_then(|e| e.to_str())
@@ -1258,7 +1283,7 @@ async fn timelapse_export_ffmpeg(
     let wm_x: i32 = header_opt_parse(&request, "x-watermark-x").unwrap_or(0);
     let wm_y: i32 = header_opt_parse(&request, "x-watermark-y").unwrap_or(0);
 
-    let body = raw_body(&request)?;
+    let (body, final_art) = split_final_art(&request, raw_body(&request)?)?;
     if wm_len > body.len() {
         return Err("Invalid watermark byte length header".to_string());
     }
@@ -1285,6 +1310,7 @@ async fn timelapse_export_ffmpeg(
             watermark_png,
             watermark_x: wm_x,
             watermark_y: wm_y,
+            final_art,
         },
     )
     .await?;
@@ -1323,7 +1349,7 @@ async fn timelapse_export_ffmpeg_with_dialog(
     let title = header_opt_str(&request, "x-dialog-title");
     let initial_dir = header_opt_str(&request, "x-initial-dir");
 
-    let body = raw_body(&request)?;
+    let (body, final_art) = split_final_art(&request, raw_body(&request)?)?;
     if wm_len > body.len() {
         return Err("Invalid watermark byte length header".to_string());
     }
@@ -1389,6 +1415,7 @@ async fn timelapse_export_ffmpeg_with_dialog(
             watermark_png: watermark_png.as_deref(),
             watermark_x: wm_x,
             watermark_y: wm_y,
+            final_art,
         },
         &dest_path,
     )

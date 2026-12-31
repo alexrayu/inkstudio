@@ -97,6 +97,8 @@ import {
 } from '../services/animationAudio';
 import { MAX_CEL_TRACKS, getCelTrackRows, selectCelTrack } from '../utils/animationTracks';
 import { CelTrackHeader, CelTrackRow } from './AnimationCelTracks';
+import { CelPicture, useCelPictures } from './CelPicture';
+import { useCelPictureResolution } from '../hooks/useLayerThumbResolution';
 import { useTimelineHeight } from '../hooks/useTimelineHeight';
 import { useTimelineZoom } from '../hooks/useTimelineZoom';
 import { useTimelinePlayback } from '../hooks/useTimelinePlayback';
@@ -150,6 +152,8 @@ interface CelRenameState {
 const CEL_MENU_WIDTH = 224;
 /** Frame numbers over the cels, px */
 const FRAME_RULER_HEIGHT = 20;
+/** Name, borders and gaps around the drawing on a cel, px */
+const CEL_PICTURE_MARGIN = 26;
 /** Horizontal scrollbar under the last visible row, px */
 const SCROLLBAR_HEIGHT = 10;
 const MOTION_BLUR_LABELS: Array<[MotionBlurStrength, string]> = [
@@ -264,6 +268,7 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
   const exportCancelledRef = useRef<boolean>(false);
   const autoCreateCels = useUiStore((s) => s.appSettings.autoCreateAnimationCels);
   const groupCels = useUiStore((s) => s.appSettings.groupAnimationCels);
+  const showCelPictures = useUiStore((s) => s.appSettings.showCelPictures);
   const [celRename, setCelRename] = useState<CelRenameState | null>(null);
   const celRenameInputRef = useRef<HTMLInputElement | null>(null);
   const finishedCelRenameRef = useRef<CelRenameState | null>(null);
@@ -392,7 +397,13 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
   const { visibleRows, celTrackHeight, resizeHandleProps } = useTimelineHeight(
     timelineRootRef,
     rowCount,
-    FRAME_RULER_HEIGHT + celRowsHeight
+    FRAME_RULER_HEIGHT + celRowsHeight,
+    showCelPictures
+  );
+  const celPictures = useCelPictures(showCelPictures, layers, timeline.symbols, dimensions);
+  const celPictureHeight = celTrackHeight - CEL_PICTURE_MARGIN;
+  useCelPictureResolution(
+    celPictures ? celPictureHeight * Math.max(1, celPictures.aspect) : 0
   );
   const celAreaHeight = FRAME_RULER_HEIGHT + celTrackHeight + celRowsHeight;
 
@@ -764,6 +775,7 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
         layerNames={layerNameById}
         validLayerIds={validLayerIds}
         frameWidth={frameWidth}
+        pictures={celPictures}
         onSelect={(id, clientX) => selectCelRow(id, clientXToFrame(clientX))}
       />
     ));
@@ -2005,6 +2017,20 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
                   />
                   <span>{t('Keep cels in a folder')}</span>
                 </label>
+                <label className="px-3 py-1.5 flex items-center gap-2 text-[11px] font-medium text-ui-primary hover:bg-ui-control-hover cursor-pointer">
+                  <input
+                    type="checkbox"
+                    data-testid="animation-show-cel-pictures"
+                    checked={showCelPictures}
+                    onChange={(e) =>
+                      uiStoreActions.updateAppSettings({
+                        ...useUiStore.getState().appSettings,
+                        showCelPictures: e.target.checked,
+                      })
+                    }
+                  />
+                  <span>{t('Show drawings on cels')}</span>
+                </label>
               </div>
             )}
           </div>
@@ -2499,6 +2525,11 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
                     const isNarrow = spanWidth < 84;
                     const showName = !isNarrow || renamedLayerIds.has(span.layerId);
                     const showCount = !isNarrow || !showName || (span.duration > 1 && spanWidth >= 56);
+                    const picture =
+                      celPictures && spanWidth >= 16
+                        ? celPictures.get(span.layerId, span.startFrame)
+                        : null;
+                    const hasPicture = picture !== null && picture.length > 0;
                     const isCurrentSpan =
                       displayTimeline.currentFrame >= span.startFrame &&
                       displayTimeline.currentFrame < span.startFrame + span.duration;
@@ -2554,7 +2585,9 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
                         }`}
                       >
                         <div
-                          className={`relative w-full h-full rounded-ui-xs flex items-center justify-between overflow-hidden transition-colors border ${
+                          className={`relative w-full h-full rounded-ui-xs flex justify-between overflow-hidden transition-colors border ${
+                            hasPicture ? 'items-end pb-0.5' : 'items-center'
+                          } ${
                             spanWidth >= 16 ? 'pl-1 pr-2' : ''
                           } ${
                             isCurrentSpan
@@ -2576,6 +2609,22 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
                                 isCurrentSpan ? 'opacity-20' : 'opacity-10'
                               }`}
                             />
+                          )}
+
+                          {celPictures && picture && hasPicture && (
+                            <div
+                              style={{ height: celPictureHeight }}
+                              className="absolute left-0.5 top-0.5 flex items-center pointer-events-none"
+                            >
+                              <CelPicture
+                                testId={`animation-cel-picture-${span.startFrame}`}
+                                picture={picture}
+                                aspect={celPictures.aspect}
+                                paper={celPictures.paper}
+                                maxWidth={spanWidth - 10}
+                                maxHeight={celPictureHeight}
+                              />
+                            </div>
                           )}
 
                           {/* Drawing Label + Per-Cel Frame Count Badge (as much as fits) */}

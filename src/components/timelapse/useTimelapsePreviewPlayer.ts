@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   computeTimelapseDimensions,
   globalTimelapseManager,
-  resolveTimelapseTargetSeconds,
   sampleTimelapseFrameIndices,
   TimelapseAspectRatio,
   TimelapseBackgroundMode,
@@ -14,6 +13,12 @@ import {
   loadWatermarkImageElement,
   renderTimelapseOutputFrame,
 } from '../../utils/timelapseWatermark';
+import {
+  finalArtAlphaAt,
+  planShowsFinalArt,
+  planTimelapseFinalArt,
+  TimelapseFinalArtMode,
+} from '../../utils/timelapseFinalArt';
 
 export type TimelapsePlaybackSpeed = 0.5 | 1 | 2;
 
@@ -29,6 +34,7 @@ export interface UseTimelapsePreviewPlayerParams {
   backgroundMode: TimelapseBackgroundMode;
   backgroundColor: string;
   watermark: TimelapseWatermarkConfig;
+  finalArt: TimelapseFinalArtMode;
   playbackSpeed: TimelapsePlaybackSpeed;
   loop: boolean;
   isFullscreen: boolean;
@@ -58,6 +64,7 @@ export function useTimelapsePreviewPlayer({
   backgroundMode,
   backgroundColor,
   watermark,
+  finalArt,
   playbackSpeed,
   loop,
   isFullscreen,
@@ -78,16 +85,22 @@ export function useTimelapsePreviewPlayer({
   timelineIndexRef.current = timelineIndex;
 
   // Sample exact output timeline matching the export engine
-  const sampledIndices = useMemo(
-    () => sampleTimelapseFrameIndices(frameCount, duration, fps, customDurationSec),
-    [frameCount, duration, fps, customDurationSec]
+  const plan = useMemo(
+    () =>
+      planTimelapseFinalArt(
+        sampleTimelapseFrameIndices(frameCount, duration, fps, customDurationSec),
+        finalArt,
+        fps,
+        duration !== 'full'
+      ),
+    [frameCount, duration, fps, customDurationSec, finalArt]
   );
+  const sampledIndices = plan.indices;
+  const showsFinalArt = planShowsFinalArt(plan);
+  const [finalArtFrame, setFinalArtFrame] = useState<HTMLCanvasElement | null>(null);
 
   const totalTimelineFrames = sampledIndices.length;
-  const totalDurationSec = useMemo(
-    () => resolveTimelapseTargetSeconds(frameCount, duration, fps, customDurationSec),
-    [frameCount, duration, fps, customDurationSec]
-  );
+  const totalDurationSec = fps > 0 ? totalTimelineFrames / fps : 0;
 
   // Compute target export dimensions (and preview canvas resolution)
   const outputDims = useMemo(() => {
@@ -112,6 +125,38 @@ export function useTimelapsePreviewPlayer({
       height: Math.max(2, Math.round((outputDims.height * scale) / 2) * 2),
     };
   }, [outputDims.width, outputDims.height, isFullscreen]);
+
+  // Compose the finished artwork shown at the start / end of the clip
+  useEffect(() => {
+    if (!isOpen || !documentId || frameCount <= 0 || !showsFinalArt) {
+      setFinalArtFrame(null);
+      return;
+    }
+    let cancelled = false;
+    globalTimelapseManager
+      .renderFinalArtFrame(documentId, previewCanvasDims.width, previewCanvasDims.height, {
+        backgroundMode,
+        backgroundColor,
+      })
+      .then((frame) => {
+        if (!cancelled) setFinalArtFrame(frame);
+      })
+      .catch(() => {
+        if (!cancelled) setFinalArtFrame(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    isOpen,
+    documentId,
+    frameCount,
+    showsFinalArt,
+    previewCanvasDims.width,
+    previewCanvasDims.height,
+    backgroundMode,
+    backgroundColor,
+  ]);
 
   // Preserve proportional playback position whenever duration preset or FPS changes
   const prevTotalRef = useRef(totalTimelineFrames);
@@ -265,6 +310,11 @@ export function useTimelapsePreviewPlayer({
     [documentId]
   );
 
+  const finalArtAlpha = finalArtAlphaAt(
+    plan,
+    Math.max(0, Math.min(totalTimelineFrames - 1, timelineIndex))
+  );
+
   const paintCanvas = useCallback(
     (source: ImageBitmap | HTMLImageElement | null) => {
       const target = isFullscreen ? fullscreenCanvasRef.current : modalCanvasRef.current;
@@ -278,6 +328,7 @@ export function useTimelapsePreviewPlayer({
         backgroundColor,
         watermark,
         watermarkImage: watermarkImgRef.current,
+        finalArt: finalArtFrame ? { frame: finalArtFrame, alpha: finalArtAlpha } : null,
       });
     },
     [
@@ -287,6 +338,8 @@ export function useTimelapsePreviewPlayer({
       backgroundMode,
       backgroundColor,
       watermark,
+      finalArtFrame,
+      finalArtAlpha,
     ]
   );
 

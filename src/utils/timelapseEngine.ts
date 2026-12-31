@@ -25,6 +25,7 @@ import {
 import { canvasToBlob, TimelapsePersistenceProvider } from './saveManager';
 import {
   captureNativeTimelapseFrame,
+  flattenNativeDocument,
   isNativeCanvasActive,
 } from './nativeEngineBridge';
 import {
@@ -70,6 +71,13 @@ export type {
   TimelapseWatermarkConfig,
 };
 
+import {
+  finalArtAlphaAt,
+  planShowsFinalArt,
+  planTimelapseFinalArt,
+  TimelapseFinalArtMode,
+} from './timelapseFinalArt';
+
 export type TimelapseDurationPreset = '15s' | '30s' | '60s' | '120s' | 'full' | 'custom';
 export type TimelapseAspectRatio = TimelapseExportAspectRatio;
 export type TimelapseResolution = TimelapseExportResolution;
@@ -111,6 +119,8 @@ export interface TimelapseExportOptions {
   backgroundMode?: TimelapseBackgroundMode;
   backgroundColor?: string;
   watermark?: TimelapseWatermarkConfig | null;
+  /** Where the finished artwork is held for a second. Default `off`. */
+  finalArt?: TimelapseFinalArtMode;
   preferFfmpeg?: boolean;
   /** When set on desktop Tauri with FFmpeg, streams MP4 directly to the chosen path on disk (0 MB IPC/RAM peak). */
   saveDialog?: {
@@ -358,6 +368,31 @@ export function computeMediaRecorderBitrate(
           ? 2.4
           : 1.0;
   return Math.round(baseByRes * fpsFactor * qualityFactor);
+}
+
+/** Decodes an image blob, preferring an off-main-thread ImageBitmap. */
+async function decodeImageBlob(blob: Blob): Promise<ImageBitmap | HTMLImageElement | null> {
+  if (typeof createImageBitmap === 'function') {
+    try {
+      return await createImageBitmap(blob);
+    } catch {
+      // Fall back to an image element
+    }
+  }
+  if (typeof Image === 'undefined') return null;
+  const url = URL.createObjectURL(blob);
+  return new Promise<HTMLImageElement | null>((resolve) => {
+    const el = new Image();
+    el.onload = () => {
+      URL.revokeObjectURL(url);
+      resolve(el);
+    };
+    el.onerror = () => {
+      URL.revokeObjectURL(url);
+      resolve(null);
+    };
+    el.src = url;
+  });
 }
 
 function scheduleIdleYield(timeoutMs = 180): Promise<void> {
@@ -1577,6 +1612,57 @@ export class TimelapseRecorderManager {
     return new Blob([bytes as BlobPart], { type: frame.mimeType });
   }
 
+  /**
+   * The finished artwork composed at the output size, without the watermark. Artwork recordings
+   * end on it already; for canvas-view and app-window recordings the document itself is rendered,
+   * so the interface, zoom, and rotation do not end up in the picture.
+   */
+  public async renderFinalArtFrame(
+    documentId: string,
+    width: number,
+    height: number,
+    background: { backgroundMode: TimelapseBackgroundMode; backgroundColor: string }
+  ): Promise<HTMLCanvasElement | null> {
+    const frames = this.sessions.get(documentId)?.frames;
+    const last = frames?.[frames.length - 1];
+    if (!last || typeof document === 'undefined') return null;
+
+    let source: HTMLCanvasElement | ImageBitmap | HTMLImageElement | null = null;
+    if (last.captureArea === 'canvas-view' || last.captureArea === 'app-window') {
+      const flat = await flattenNativeDocument(documentId, {
+        maxDim: Math.max(width, height),
+        fillWhiteBackground: true,
+      });
+      if (flat) {
+        const art = document.createElement('canvas');
+        art.width = flat.width;
+        art.height = flat.height;
+        art
+          .getContext('2d')
+          ?.putImageData(new ImageData(flat.rgba, flat.width, flat.height), 0, 0);
+        source = art;
+      }
+    }
+    if (!source) {
+      const blob = await this.loadFrameBlob(documentId, last);
+      source = blob ? await decodeImageBlob(blob) : null;
+    }
+    if (!source) return null;
+
+    const composed = document.createElement('canvas');
+    composed.width = width;
+    composed.height = height;
+    const ctx = composed.getContext('2d');
+    if (ctx) renderTimelapseOutputFrame(ctx, source, width, height, background);
+    if ('close' in source) {
+      source.close();
+    } else if ('getContext' in source) {
+      source.width = 0;
+      source.height = 0;
+    }
+    return ctx ? composed : null;
+  }
+
   public async checkFfmpegAvailable(): Promise<boolean> {
     if (!isTauriRuntime()) return false;
     try {
@@ -1615,12 +1701,24 @@ export class TimelapseRecorderManager {
       options.aspectRatio,
       options.resolution
     );
-    const sampledIndices = sampleTimelapseFrameIndices(
-      sess.frames.length,
-      options.duration,
+    const plan = planTimelapseFinalArt(
+      sampleTimelapseFrameIndices(
+        sess.frames.length,
+        options.duration,
+        fps,
+        options.customDurationSec
+      ),
+      options.finalArt ?? 'off',
       fps,
-      options.customDurationSec
+      options.duration !== 'full'
     );
+    const sampledIndices = plan.indices;
+    const finalArtFrame = planShowsFinalArt(plan)
+      ? await this.renderFinalArtFrame(documentId, targetDims.width, targetDims.height, {
+          backgroundMode: bgMode,
+          backgroundColor: bgColor,
+        })
+      : null;
 
     // 1. Native FFmpeg hardware-friendly MP4 export in Tauri when frames are persisted on disk
     if (
@@ -1670,6 +1768,21 @@ export class TimelapseRecorderManager {
           headers['x-watermark-y'] = String(wmOverlay.y);
         } else {
           body = packedIndices;
+        }
+
+        if (finalArtFrame) {
+          const artBytes = await blobToUint8Array(await canvasToBlob(finalArtFrame, 'image/png'));
+          finalArtFrame.width = 0;
+          finalArtFrame.height = 0;
+          const withArt = new Uint8Array(body.byteLength + artBytes.byteLength);
+          withArt.set(body, 0);
+          withArt.set(artBytes, body.byteLength);
+          body = withArt;
+          headers['x-art-bytes'] = String(artBytes.byteLength);
+          headers['x-art-intro-hold'] = String(plan.introHold);
+          headers['x-art-intro-fade'] = String(plan.introFade);
+          headers['x-art-outro-fade'] = String(plan.outroFade);
+          headers['x-art-outro-hold'] = String(plan.outroHold);
         }
 
         onProgress?.(0.3);
@@ -1765,7 +1878,6 @@ export class TimelapseRecorderManager {
 
     // Bounded LRU cache of decoded frames (prefers off-main-thread ImageBitmap)
     const decodedCache = new Map<number, ImageBitmap | HTMLImageElement>();
-    const canUseBitmap = typeof createImageBitmap === 'function';
 
     const decodeSource = async (
       srcIdx: number
@@ -1777,29 +1889,7 @@ export class TimelapseRecorderManager {
       const blob = await this.loadFrameBlob(documentId, frame);
       if (!blob) return null;
 
-      let decoded: ImageBitmap | HTMLImageElement | null = null;
-      if (canUseBitmap) {
-        try {
-          decoded = await createImageBitmap(blob);
-        } catch {
-          decoded = null;
-        }
-      }
-      if (!decoded) {
-        const url = URL.createObjectURL(blob);
-        decoded = await new Promise<HTMLImageElement | null>((resolve) => {
-          const el = new Image();
-          el.onload = () => {
-            URL.revokeObjectURL(url);
-            resolve(el);
-          };
-          el.onerror = () => {
-            URL.revokeObjectURL(url);
-            resolve(null);
-          };
-          el.src = url;
-        });
-      }
+      const decoded = await decodeImageBlob(blob);
       if (decoded) {
         if (decodedCache.size >= 14) {
           const oldestKey = decodedCache.keys().next().value;
@@ -1816,27 +1906,41 @@ export class TimelapseRecorderManager {
       return decoded;
     };
 
-    recorder.start();
-    const frameIntervalMs = Math.max(16, Math.round(1000 / fps));
-    let lastDrawnSrcIdx = -1;
+    const frameIntervalMs = 1000 / fps;
+    let nextFrameAt = 0;
+    let lastDrawnKey = '';
     let blob: Blob;
 
     try {
       for (let i = 0; i < sampledIndices.length; i++) {
         const srcIdx = sampledIndices[i];
-        // Optimization: skip redundant canvas redraw when consecutive timeline frames share the same keyframe
-        if (srcIdx !== lastDrawnSrcIdx) {
-          const img = await decodeSource(srcIdx);
+        const artAlpha = finalArtFrame ? finalArtAlphaAt(plan, i) : 0;
+        const drawKey = artAlpha >= 1 ? 'art' : `${srcIdx}:${artAlpha}`;
+        const img = drawKey !== lastDrawnKey ? await decodeSource(srcIdx) : null;
+        if (i === 0) {
+          // Started only once the first picture is ready, so the video never opens on an empty frame
+          recorder.start();
+          nextFrameAt = performance.now();
+        }
+        if (drawKey === lastDrawnKey) {
+          // The canvas stream only emits frames when something is drawn, so a held picture is
+          // copied onto itself. Otherwise a still ending would be cut from the video.
+          ctx.drawImage(canvas, 0, 0);
+        } else {
           renderTimelapseOutputFrame(ctx, img, targetDims.width, targetDims.height, {
             backgroundMode: bgMode,
             backgroundColor: bgColor,
             watermark: options.watermark,
             watermarkImage: wmImg,
+            finalArt: finalArtFrame ? { frame: finalArtFrame, alpha: artAlpha } : null,
           });
-          lastDrawnSrcIdx = srcIdx;
+          lastDrawnKey = drawKey;
         }
         onProgress?.((i + 1) / sampledIndices.length);
-        await new Promise((r) => setTimeout(r, frameIntervalMs));
+        // Paced by the clock: decoding and drawing time must not make the video longer
+        nextFrameAt = Math.max(nextFrameAt + frameIntervalMs, performance.now());
+        const waitMs = nextFrameAt - performance.now();
+        await new Promise((r) => setTimeout(r, waitMs));
       }
       if (recorder.state !== 'inactive') {
         recorder.stop();
@@ -1872,6 +1976,10 @@ export class TimelapseRecorderManager {
       // Release the export-sized backing store right away instead of waiting for GC.
       canvas.width = 0;
       canvas.height = 0;
+      if (finalArtFrame) {
+        finalArtFrame.width = 0;
+        finalArtFrame.height = 0;
+      }
       chunks.length = 0;
       if (wmImg) {
         wmImg.onload = null;

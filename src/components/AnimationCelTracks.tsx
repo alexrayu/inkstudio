@@ -3,6 +3,7 @@ import { useI18n } from '../i18n';
 import type { AnimationCelTrack, AnimationTimeline } from '../types/editor';
 import { getCelSpans } from '../utils/animationEngine';
 import { AUDIO_ROW_HEIGHT } from './AnimationAudioTracks';
+import { CelPicture, type CelPictures } from './CelPicture';
 
 /** Name of a row of cels that isn't selected, to the left of the tracks */
 export const CelTrackHeader: React.FC<{
@@ -28,6 +29,7 @@ interface CelTrackRowProps {
   layerNames: ReadonlyMap<string, string>;
   validLayerIds: ReadonlySet<string>;
   frameWidth: number;
+  pictures: CelPictures | null;
   /** Selects the row and moves the playhead to the frame under the pointer */
   onSelect: (trackId: string, clientX: number) => void;
 }
@@ -39,6 +41,7 @@ export const CelTrackRow: React.FC<CelTrackRowProps> = ({
   layerNames,
   validLayerIds,
   frameWidth,
+  pictures,
   onSelect,
 }) => {
   const { t } = useI18n();
@@ -66,7 +69,16 @@ export const CelTrackRow: React.FC<CelTrackRowProps> = ({
           className="absolute top-0.5 bottom-0.5 px-0.5"
         >
           <div className="w-full h-full rounded-ui-xs border border-ui-default bg-ui-control text-ui-secondary text-[9px] leading-none flex items-center overflow-hidden">
-            {span.duration * frameWidth >= 40 && (
+            {pictures && span.duration * frameWidth >= 16 && (
+              <CelPicture
+                picture={pictures.get(span.layerId, span.startFrame)}
+                aspect={pictures.aspect}
+                paper={pictures.paper}
+                maxWidth={span.duration * frameWidth - 6}
+                maxHeight={AUDIO_ROW_HEIGHT - 7}
+              />
+            )}
+            {span.duration * frameWidth >= (pictures ? 84 : 40) && (
               <span className="truncate px-1">{layerNames.get(span.layerId)}</span>
             )}
           </div>

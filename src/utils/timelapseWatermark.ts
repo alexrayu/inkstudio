@@ -379,6 +379,8 @@ export interface RenderOutputFrameOptions {
   backgroundColor?: string;
   watermark?: TimelapseWatermarkConfig | null;
   watermarkImage?: HTMLImageElement | null;
+  /** Finished artwork, already composed at the output aspect ratio, blended under the watermark. */
+  finalArt?: { frame: HTMLCanvasElement; alpha: number } | null;
 }
 
 /**
@@ -437,6 +439,12 @@ export function renderTimelapseOutputFrame(
 
     ctx.imageSmoothingEnabled = true;
     ctx.drawImage(source, dx, dy, drawW, drawH);
+  }
+
+  if (options.finalArt && options.finalArt.alpha > 0) {
+    ctx.globalAlpha = Math.min(1, options.finalArt.alpha);
+    ctx.drawImage(options.finalArt.frame, 0, 0, targetW, targetH);
+    ctx.globalAlpha = 1;
   }
 
   if (options.watermark?.enabled) {

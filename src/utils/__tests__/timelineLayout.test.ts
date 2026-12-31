@@ -27,6 +27,21 @@ describe('getTimelineLayout', () => {
     expect(at(0, 9, 100)).toEqual([1, 42]);
   });
 
+  it('makes the cels higher for their drawings where there is room', () => {
+    const withPictures = (height: number, workspaceHeight: number | null) =>
+      getTimelineLayout({
+        height,
+        rowCount: 0,
+        rowHeight: 20,
+        fixedHeight: 20,
+        workspaceHeight,
+        hasPictures: true,
+      }).celTrackHeight;
+    expect(withPictures(0, null)).toBe(72);
+    expect(withPictures(30, null)).toBe(102);
+    expect(withPictures(0, 250)).toBe(50);
+  });
+
   it('stops where nothing more can be shown', () => {
     expect(clampTimelineHeight(9999, 9, 20)).toBe(180);
     expect(clampTimelineHeight(-9999, 0, 20)).toBe(0);

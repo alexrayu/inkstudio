@@ -326,6 +326,8 @@ export interface AppSettings {
   autoCreateAnimationCels: boolean;
   /** New cels go into a folder with the others instead of on top of the layer list. */
   groupAnimationCels: boolean;
+  /** The cels in the timeline show their drawings. */
+  showCelPictures: boolean;
   maxHistorySteps: number;
 
   // Shortcuts, Modifier Keys, Touch Gestures & Pen Pressure Calibration
@@ -405,6 +407,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   quickShapeEnabled: false,
   autoCreateAnimationCels: true,
   groupAnimationCels: false,
+  showCelPictures: true,
   maxHistorySteps: 50,
 
   shortcuts: {},
@@ -892,6 +895,7 @@ export function loadAppSettings(): AppSettings {
         quickShapeEnabled: validQuickShapeEnabled,
         autoCreateAnimationCels: parsed.autoCreateAnimationCels !== false,
         groupAnimationCels: parsed.groupAnimationCels === true,
+        showCelPictures: parsed.showCelPictures !== false,
         maxHistorySteps: validMaxHistorySteps,
         collabSignalingUrl: validCollabSignalingUrl,
         collabTurnUrl: validCollabTurnUrl,
